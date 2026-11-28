@@ -74,6 +74,7 @@ function receiverInfo(id: string, label: string, category: "whatsapp" | "downloa
 
 export const RECEIVER_CATALOG = [
   receiverInfo("whatsapp", "WhatsApp (.wastickers)", "whatsapp", "Pack files split into ≤30 stickers per part. Open in Sticker Maker Studio (iOS) or Sticker Maker (Android)."),
+  receiverInfo("mobile", "Sticker Fiesta App (.stickerfiesta)", "whatsapp", "Single file for the native Sticker Fiesta iOS/Android app — imports directly into WhatsApp (and iMessage on iOS) with no Sticker Maker needed."),
   receiverInfo("signal", "Signal (Creator ZIP)", "download", "Ordered PNG/APNG bundle with cover and pack.json for Signal Desktop."),
   receiverInfo("imessage", "Apple Messages (Xcode Catalog)", "download", "Ordered .xcstickers catalog ready to drop into an iMessage extension."),
   receiverInfo("line", "LINE Static (Creators Market ZIP)", "download", "Static PNG bundle for LINE Creators Market (8, 16, 24, 32, or 40 stickers)."),

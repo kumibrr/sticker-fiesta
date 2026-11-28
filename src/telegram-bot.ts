@@ -59,7 +59,7 @@ export function parseAllowedUsers(raw?: string | null): Set<number> {
 export function formatProvidersList(): string {
   const lines = ["Supported destination providers:"];
   for (const [category, heading] of [
-    ["whatsapp", "WhatsApp (default)"],
+    ["whatsapp", "WhatsApp / Sticker Fiesta"],
     ["download", "Downloadable packs & artwork"],
     ["publish", "Direct API publish (requires target & env token)"],
   ]) {
@@ -68,7 +68,6 @@ export function formatProvidersList(): string {
       const hint = info.target_hint ? ` (target: ${info.target_hint})` : "";
       lines.push(`• ${info.id}${hint} — ${info.label}`);
     }
-    if (category === "download") lines.push("• mobile — Sticker Fiesta Android and iOS pack file");
   }
   return lines.join("\n");
 }
@@ -158,7 +157,9 @@ export class StickerFiestaBot {
       const part = total > 1 ? `Part ${index + 1}/${total} · ` : "";
       const caption = record.receiver === "whatsapp"
         ? `${prefix}${record.title} (${part}${record.sticker_count} stickers total)\nOpen in Sticker Maker Studio (iOS) or Sticker Maker (Android) → Add to WhatsApp.`
-        : `${prefix}${record.title} — ${part}${record.receiver} export (${record.sticker_count} stickers).`;
+        : record.receiver === "mobile"
+          ? `${prefix}${record.title} (${record.sticker_count} stickers total)\nOpen in Sticker Fiesta (iPhone/Android) → Add to WhatsApp.`
+          : `${prefix}${record.title} — ${part}${record.receiver} export (${record.sticker_count} stickers).`;
       await this.client.sendDocument(chatId, file.download_name, data, caption, index === 0 ? replyTo : undefined);
     }
   }
