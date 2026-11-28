@@ -1,0 +1,369 @@
+import { open, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, extname, join, posix } from "node:path";
+import { crc32 } from "node:zlib";
+import { unzipSync, zipSync } from "fflate";
+import { rasterFormat } from "./media.ts";
+import { createPack, createSticker, MAX_ASSET_BYTES, MAX_PACK_BYTES, MAX_STICKERS, TransferError } from "./model.ts";
+import type { Pack, Sticker, StickerFormat } from "./model.ts";
+
+const RASTER = new Set([".png", ".webp", ".gif", ".apng", ".jpg", ".jpeg"]);
+const SPECIAL = new Map<string, StickerFormat>([[".tgs", "tgs"], [".webm", "webm"], [".was", "was"], [".lottie", "lottie"]]);
+const CHAT_STICKER = /(?:^STK-|(?:^|[-_])STICKER[-_]).*\.(?:webp|was)$/i;
+const UTF8 = new TextDecoder("utf-8", { fatal: true });
+
+function ordered(paths: Iterable<string>): string[] {
+  return [...paths].sort((left, right) => {
+    const a = left.toLowerCase().split(/(\d+)/);
+    const b = right.toLowerCase().split(/(\d+)/);
+    for (let index = 0; index < Math.min(a.length, b.length); index++) {
+      if (index % 2) {
+        const first = BigInt(a[index]);
+        const second = BigInt(b[index]);
+        if (first !== second) return first < second ? -1 : 1;
+      } else if (a[index] !== b[index]) {
+        return a[index] < b[index] ? -1 : 1;
+      }
+    }
+    return a.length - b.length;
+  });
+}
+
+function wanted(path: string) {
+  const extension = extname(path).toLowerCase();
+  return RASTER.has(extension) || SPECIAL.has(extension);
+}
+
+function safeMember(name: unknown): string {
+  if (typeof name !== "string" || !name || /[\\:\0]/.test(name)) {
+    throw new TransferError("The archive contains an invalid filename.");
+  }
+  if (name.replace(/\/$/, "").split("/").some((part) => !part || part === "." || part === "..")) {
+    throw new TransferError("The archive contains an unsafe filename.");
+  }
+  return name;
+}
+
+interface ZipEntry { flags: number; crc: number; size: number; compressed: number; method: number; }
+
+function zipDirectory(data: Buffer): { entries: Map<string, ZipEntry>; end: number } {
+  // Inspect the central directory before fflate allocates output buffers.
+  let end = data.length - 22;
+  const earliest = Math.max(0, end - 65_535);
+  while (end >= earliest && (data.readUInt32LE(end) !== 0x06054b50 ||
+         end + 22 + data.readUInt16LE(end + 20) !== data.length)) end--;
+  if (end < earliest || data.readUInt32LE(end + 4) !== 0 ||
+      data.readUInt16LE(end + 8) !== data.readUInt16LE(end + 10)) {
+    throw new TransferError("Invalid ZIP central directory.");
+  }
+  const count = data.readUInt16LE(end + 10);
+  let offset = data.readUInt32LE(end + 16);
+  const directoryStart = offset;
+  if (offset + data.readUInt32LE(end + 12) !== end) throw new TransferError("Invalid ZIP directory size.");
+  const entries = new Map<string, ZipEntry>();
+  for (let index = 0; index < count; index++) {
+    if (offset + 46 > end || data.readUInt32LE(offset) !== 0x02014b50) {
+      throw new TransferError("Invalid ZIP directory entry.");
+    }
+    const flags = data.readUInt16LE(offset + 8);
+    const method = data.readUInt16LE(offset + 10);
+    const crc = data.readUInt32LE(offset + 16);
+    const compressed = data.readUInt32LE(offset + 20);
+    const size = data.readUInt32LE(offset + 24);
+    const length = data.readUInt16LE(offset + 28);
+    const next = offset + 46 + length + data.readUInt16LE(offset + 30) + data.readUInt16LE(offset + 32);
+    const local = data.readUInt32LE(offset + 42);
+    if (next > end || local + 30 > directoryStart || data.readUInt32LE(local) !== 0x04034b50 ||
+        data.readUInt16LE(offset + 34) !== 0 || data.readUInt16LE(local + 26) !== length) {
+      throw new TransferError("Invalid ZIP local entry.");
+    }
+    const rawName = data.subarray(offset + 46, offset + 46 + length);
+    const body = local + 30 + length + data.readUInt16LE(local + 28);
+    if (!rawName.equals(data.subarray(local + 30, local + 30 + length)) || body + compressed > directoryStart ||
+        data.readUInt16LE(local + 6) !== flags || data.readUInt16LE(local + 8) !== method) {
+      throw new TransferError("Mismatched ZIP local entry.");
+    }
+    const name = safeMember(flags & 0x800 ? UTF8.decode(rawName) : rawName.toString("latin1"));
+    if (entries.has(name)) throw new TransferError("The archive contains duplicate entries.");
+    entries.set(name, { flags, crc, size, compressed, method });
+    offset = next;
+  }
+  if (offset !== end) throw new TransferError("Invalid ZIP central directory size.");
+  return { entries, end };
+}
+
+function extractZip(data: Buffer, options: { chatExport?: boolean; whatsapp?: boolean } = {}): Map<string, Buffer> {
+  const { entries, end } = zipDirectory(data);
+  const manifests = [...entries.keys()].filter((name) => ["contents.json", "sticker_packs.wasticker"].includes(posix.basename(name)));
+  const chatOnly = options.chatExport && !options.whatsapp && !manifests.length &&
+    !entries.has("pack.json") && !(entries.has("title.txt") && entries.has("author.txt"));
+  const selected = new Map<string, ZipEntry>();
+  let total = 0;
+  for (const [name, entry] of entries) {
+    if (name.endsWith("/") || (chatOnly && !CHAT_STICKER.test(posix.basename(name)))) continue;
+    if (entry.flags & 1) throw new TransferError("Encrypted ZIP archives are unsupported.");
+    if (entry.size > MAX_ASSET_BYTES || (entry.method === 0 && entry.compressed !== entry.size)) {
+      throw new TransferError("The archive contains an invalid entry size or a file over 16 MiB.");
+    }
+    total += entry.size;
+    if (total > MAX_PACK_BYTES || selected.size >= MAX_STICKERS + 16) {
+      throw new TransferError("The archive is too large.");
+    }
+    selected.set(name, entry);
+  }
+  // fflate scans backward for the end signature without checking the comment length.
+  const extracted = unzipSync(data.subarray(0, end + 22), { filter: ({ name }) => selected.has(name) });
+  const result = new Map<string, Buffer>();
+  for (const [name, { size, crc }] of selected) {
+    if (!Object.hasOwn(extracted, name) || extracted[name].length !== size || crc32(extracted[name]) !== crc) {
+      throw new TransferError(`Invalid ZIP entry contents for ${name}.`);
+    }
+    const bytes = extracted[name];
+    result.set(name, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+  }
+  return result;
+}
+
+function member(files: Map<string, Buffer>, path: unknown): Buffer {
+  const name = safeMember(path);
+  const file = files.get(name);
+  if (!file) throw new TransferError(`The archive is missing ${name}.`);
+  return file;
+}
+
+async function namedSticker(path: string, data: Buffer, options: {
+  name?: string; description?: string; emojis?: readonly string[];
+} = {}): Promise<Sticker> {
+  const format = SPECIAL.get(posix.extname(path).toLowerCase()) ?? await rasterFormat(data);
+  return createSticker({ name: options.name ?? posix.parse(path).name, description: options.description, emojis: options.emojis, data, format });
+}
+
+function manifestEntries(entries: unknown): unknown[] {
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > MAX_STICKERS) {
+    throw new TransferError("Invalid sticker manifest.");
+  }
+  return entries;
+}
+
+function object(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TransferError("Invalid sticker metadata.");
+  }
+  return value as Record<string, unknown>;
+}
+
+function text(value: unknown, fallback?: string): string {
+  if (value === undefined && fallback !== undefined) return fallback;
+  if (typeof value !== "string") throw new TransferError("Invalid sticker metadata text.");
+  return value;
+}
+
+function emojiList(value: unknown, maximum = 32): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > maximum) throw new TransferError("Invalid sticker emoji list.");
+  return value.map((emoji) => text(emoji));
+}
+
+async function portable(files: Map<string, Buffer>): Promise<Pack> {
+  const metadata = object(JSON.parse(UTF8.decode(member(files, "pack.json"))));
+  if (metadata.schema !== 1) throw new TransferError("Unsupported Sticker Fiesta pack schema.");
+  const stickers: Sticker[] = [];
+  for (const value of manifestEntries(metadata.stickers)) {
+    const entry = object(value);
+    const path = safeMember(entry.file);
+    const sticker = await namedSticker(path, member(files, path), {
+      name: text(entry.name), emojis: emojiList(entry.emojis), description: text(entry.description, ""),
+    });
+    if (sticker.format !== entry.format) throw new TransferError("A sticker's format does not match the manifest.");
+    stickers.push(sticker);
+  }
+  const cover = metadata.cover ? member(files, metadata.cover) : null;
+  if (cover) await rasterFormat(cover);
+  return createPack({ title: text(metadata.title), publisher: text(metadata.publisher), source: text(metadata.source, ""), stickers, cover });
+}
+
+async function staticCover(cover: Buffer | null) {
+  if (cover && await rasterFormat(cover) !== "png") throw new TransferError("The pack cover must be a static PNG.");
+  return cover;
+}
+
+async function creator(files: Map<string, Buffer>, name: string, selection: string): Promise<Pack> {
+  const metadata = object(JSON.parse(UTF8.decode(member(files, name))));
+  if (!Array.isArray(metadata.sticker_packs)) throw new TransferError("Invalid creator manifest.");
+  const packs = metadata.sticker_packs.map(object).filter((pack) => !selection || pack.identifier === selection);
+  if (packs.length !== 1) throw new TransferError("Select exactly one creator pack with ZIP_PATH#PACK_ID.");
+  const [pack] = packs;
+  const asset = (filename: unknown) => posix.join(posix.dirname(name), safeMember(filename));
+  const stickers: Sticker[] = [];
+  for (const value of manifestEntries(pack.stickers)) {
+    const entry = object(value);
+    const path = asset(entry.image_file);
+    stickers.push(await namedSticker(path, member(files, path), {
+      emojis: emojiList(entry.emojis), description: text(entry.accessibility_text, ""),
+    }));
+  }
+  const cover = await staticCover(pack.tray_image_file ? member(files, asset(pack.tray_image_file)) : null);
+  return createPack({ title: text(pack.name), publisher: text(pack.publisher, ""), stickers, cover });
+}
+
+async function stickersFrom(files: Map<string, Buffer>, names: string[]) {
+  if (names.length > MAX_STICKERS) throw new TransferError("The archive contains too many stickers.");
+  const stickers: Sticker[] = [];
+  for (const name of names) stickers.push(await namedSticker(name, member(files, name)));
+  return stickers;
+}
+
+function expandHome(path: string) {
+  return path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path;
+}
+
+async function readLimited(path: string, max: number, message: string) {
+  const handle = await open(path, "r");
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > max) throw new TransferError(message);
+    const data = Buffer.allocUnsafe(info.size);
+    let offset = 0;
+    while (offset < data.length) {
+      const { bytesRead } = await handle.read(data, offset, data.length - offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    const extra = await handle.read(Buffer.alloc(1), 0, 1);
+    // FileHandle.read with an explicit buffer reads from the current position.
+    if (extra.bytesRead) throw new TransferError(message);
+    return data.subarray(0, offset);
+  } finally {
+    await handle.close();
+  }
+}
+
+function readAsset(path: string) {
+  return readLimited(path, MAX_ASSET_BYTES, "A sticker exceeds 16 MiB.");
+}
+
+async function readMobile(path: string): Promise<Pack> {
+  const raw = await readLimited(path, MAX_PACK_BYTES, "The mobile pack exceeds 128 MiB.");
+  const pack = object(JSON.parse(UTF8.decode(raw)));
+  const id = text(pack.id);
+  if (pack.schema !== 1 || !/^[a-f0-9]{64}$/.test(id) || typeof pack.animated !== "boolean") {
+    throw new TransferError("Invalid Sticker Fiesta mobile pack schema.");
+  }
+  function decode(value: unknown, max: number): Buffer {
+    const encoded = text(value);
+    if (encoded.length > 4 * Math.ceil(max / 3)) throw new TransferError("A mobile sticker or cover is too large.");
+    if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) {
+      throw new TransferError("The mobile pack contains invalid base64.");
+    }
+    const data = Buffer.from(encoded, "base64");
+    if (!data.length || data.length > max) throw new TransferError("A mobile sticker or cover is empty or too large.");
+    return data;
+  }
+  const cover = await staticCover(decode(pack.cover, 50_000));
+  const stickers: Sticker[] = [];
+  for (const value of manifestEntries(pack.stickers)) {
+    const entry = object(value);
+    const data = decode(entry.data, pack.animated ? 500_000 : 100_000);
+    if (await rasterFormat(data) !== "webp") throw new TransferError("Mobile pack stickers must be WebP files.");
+    stickers.push(createSticker({ name: `Sticker ${stickers.length + 1}`, format: "webp", data, emojis: emojiList(entry.emojis, 3) }));
+  }
+  return createPack({ title: text(pack.title), publisher: text(pack.publisher, ""), stickers, source: `mobile:${id}`, cover });
+}
+
+export async function readArchive(reference: string, options: { chatExport?: boolean } = {}): Promise<Pack> {
+  let path = expandHome(reference);
+  let selection = "";
+  try {
+    const index = reference.lastIndexOf("#");
+    const info = await stat(path).catch((error: NodeJS.ErrnoException) => {
+      if (index < 0 || error.code !== "ENOENT") throw error;
+      selection = reference.slice(index + 1);
+      path = expandHome(reference.slice(0, index));
+      return stat(path);
+    });
+    if (info.isDirectory()) {
+      const names = ordered((await readdir(path)).filter(wanted));
+      const stickers: Sticker[] = [];
+      let total = 0;
+      for (const name of names) {
+        const file = join(path, name);
+        if (!(await stat(file)).isFile()) continue;
+        const data = await readAsset(file);
+        total += data.length;
+        if (total > MAX_PACK_BYTES || stickers.length >= MAX_STICKERS) throw new TransferError("The sticker folder is too large.");
+        stickers.push(await namedSticker(name, data));
+      }
+      return createPack({ title: basename(await realpath(path)), stickers });
+    }
+    const extension = extname(path);
+    const stem = basename(path, extension);
+    if (wanted(path)) return createPack({ title: stem, stickers: [await namedSticker(basename(path), await readAsset(path))] });
+    if (extension.toLowerCase() === ".stickerfiesta") return await readMobile(path);
+    const whatsapp = extension.toLowerCase() === ".wastickers";
+    const data = await readLimited(path, options.chatExport ? 0x7fffffff : MAX_PACK_BYTES, "The ZIP file exceeds the archive size limit.");
+    const files = extractZip(data, { ...options, whatsapp });
+    if (files.has("pack.json")) return await portable(files);
+    if (whatsapp || (files.has("title.txt") && files.has("author.txt"))) {
+      const names = ordered([...files.keys()].filter((name) => !name.includes("/") && extname(name).toLowerCase() === ".webp"));
+      const cover = await staticCover(files.get("cover.png") ?? null);
+      return createPack({
+        title: UTF8.decode(member(files, "title.txt")).trim(),
+        publisher: UTF8.decode(member(files, "author.txt")).trim(),
+        stickers: await stickersFrom(files, names), cover,
+      });
+    }
+    const manifests = [...files.keys()].filter((name) => ["contents.json", "sticker_packs.wasticker"].includes(posix.basename(name)));
+    if (manifests.length > 1) throw new TransferError("The archive contains more than one creator manifest.");
+    if (manifests.length) return await creator(files, manifests[0], selection);
+    const names = ordered([...files.keys()].filter(options.chatExport ? (name) => CHAT_STICKER.test(posix.basename(name)) : wanted));
+    if (!names.length && options.chatExport) throw new TransferError("The chat export contains no recognizable WhatsApp sticker attachments.");
+    return createPack({ title: stem, stickers: await stickersFrom(files, names) });
+  } catch (error) {
+    if (error instanceof TransferError) throw error;
+    throw new TransferError("Could not read the selected sticker file, folder, or archive.");
+  }
+}
+
+export async function readLineArchive(reference: string): Promise<Pack> {
+  const path = expandHome(reference);
+  if (extname(path).toLowerCase() !== ".zip" || !(await stat(path).catch(() => null))?.isFile()) return readArchive(reference);
+  try {
+    const data = await readLimited(path, MAX_PACK_BYTES, "The ZIP file exceeds 128 MiB.");
+    const files = extractZip(data);
+    if (files.has("main.png") && files.has("tab.png") && !files.has("pack.json")) {
+      const names = ordered([...files.keys()].filter((name) => /^[0-9]{2}\.png$/.test(name)));
+      if (!names.length) throw new TransferError("The LINE ZIP does not contain numbered sticker artwork.");
+      const cover = member(files, "main.png");
+      await rasterFormat(cover);
+      return createPack({ title: basename(path, extname(path)), stickers: await stickersFrom(files, names), cover });
+    }
+  } catch (error) {
+    if (error instanceof TransferError) throw error;
+    throw new TransferError("Could not read the LINE creator ZIP.");
+  }
+  return readArchive(reference);
+}
+
+export function manifestData(pack: Pack, files: readonly [string, string][], cover?: string | null): string {
+  if (pack.stickers.length !== files.length) throw new TransferError("Sticker files do not match the pack manifest.");
+  return JSON.stringify({
+    schema: 1, title: pack.title, publisher: pack.publisher, source: pack.source,
+    stickers: pack.stickers.map((sticker, index) => ({
+      file: files[index][0], name: sticker.name, format: files[index][1], emojis: sticker.emojis, description: sticker.description,
+    })),
+    ...(cover ? { cover } : {}),
+  }, null, 2) + "\n";
+}
+
+export async function writePortableZip(pack: Pack, directory: string): Promise<void> {
+  const output: Record<string, Uint8Array> = {};
+  const files: [string, string][] = pack.stickers.map((sticker, index) => {
+    const file = `stickers/${String(index + 1).padStart(3, "0")}.${sticker.format}`;
+    output[file] = sticker.data;
+    return [file, sticker.format];
+  });
+  const cover = pack.cover ? `cover.${await rasterFormat(pack.cover)}` : null;
+  if (cover && pack.cover) output[cover] = pack.cover;
+  output["pack.json"] = Buffer.from(manifestData(pack, files, cover));
+  await writeFile(join(directory, "pack.zip"), zipSync(output));
+}

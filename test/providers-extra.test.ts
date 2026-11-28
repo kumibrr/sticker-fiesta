@@ -1,0 +1,424 @@
+import assert from "node:assert/strict";
+import { createCipheriv, createHash, createHmac, hkdfSync } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
+import { zipSync } from "fflate";
+import sharp from "sharp";
+import { setFetchForTesting } from "../src/http.ts";
+import type { FetchImpl } from "../src/http.ts";
+import { createPack, createSticker } from "../src/model.ts";
+import { catalog, identifyPublicPack, metadataFromWas, metadataFromWebp, packFromCatalog, parseWhatsappLink } from "../src/providers/whatsapp.ts";
+import { downloadBusinessMedia } from "../src/providers/whatsapp-business.ts";
+import { serveWhatsappBot } from "../src/providers/whatsapp-bot.ts";
+import { readWhatsappDesktop } from "../src/providers/whatsapp-desktop.ts";
+import { createWebhookServer } from "../src/providers/whatsapp-webhook.ts";
+import { readSlack, writeSlack } from "../src/providers/slack.ts";
+import { readTeams, writeTeams } from "../src/providers/teams.ts";
+import { writeGiphy } from "../src/providers/giphy.ts";
+
+const packId = "test-Pack_01";
+const link = `https://wa.me/stickerpack/${packId}`;
+const rgba = Buffer.from([255, 0, 0, 255, 0, 255, 0, 255]);
+const raw = { width: 1, height: 1, channels: 4 as const };
+const png = await sharp(rgba.subarray(0, 4), { raw }).png().toBuffer();
+const webp = await sharp(rgba.subarray(0, 4), { raw }).webp().toBuffer();
+const gif = await sharp(rgba, { raw: { ...raw, height: 2, pageHeight: 1 } }).gif({ delay: [100, 100] }).toBuffer();
+const pack = createPack({ title: "Test Pack", stickers: [createSticker({ name: "Red", format: "png", data: png })] });
+const digest = (data: Buffer) => createHash("sha256").update(data).digest();
+
+function exifWebp(little: boolean): Buffer {
+  const json = Buffer.from(JSON.stringify({ "sticker-pack-id": packId }) + "\0");
+  const tiff = Buffer.alloc(26 + json.length);
+  tiff.write(little ? "II" : "MM");
+  const word = (offset: number, value: number) => little ? tiff.writeUInt16LE(value, offset) : tiff.writeUInt16BE(value, offset);
+  const long = (offset: number, value: number) => little ? tiff.writeUInt32LE(value, offset) : tiff.writeUInt32BE(value, offset);
+  word(2, 42);
+  long(4, 8);
+  word(8, 1);
+  word(10, 0x5741);
+  word(12, 7);
+  long(14, json.length);
+  long(18, 26);
+  json.copy(tiff, 26);
+  const exif = Buffer.concat([Buffer.from("Exif\0\0"), tiff]);
+  const chunk = Buffer.alloc(8 + exif.length + exif.length % 2);
+  chunk.write("EXIF");
+  chunk.writeUInt32LE(exif.length, 4);
+  exif.copy(chunk, 8);
+  const result = Buffer.concat([webp, chunk]);
+  result.writeUInt32LE(result.length - 8, 4);
+  return result;
+}
+
+const bytes = (b: Buffer) => new Response(new Uint8Array(b));
+
+async function withFetch(mock: FetchImpl, work: () => Promise<void>) {
+  setFetchForTesting(mock);
+  try {
+    await work();
+  } finally {
+    setFetchForTesting(null);
+  }
+}
+
+test("parses public WhatsApp links and rejects unsupported URLs", () => {
+  assert.equal(parseWhatsappLink(link), packId);
+  assert.equal(parseWhatsappLink(`https://api.whatsapp.com/stickerpack/${packId}/?lg=en`), packId);
+  for (const invalid of [link + "#x", link + "/extra", link.replace("https:", "http:"), link.replace("wa.me", "wa.me.evil.test"), "https://wa.me/stickerpack/%41"]) {
+    assert.throws(() => parseWhatsappLink(invalid), /WhatsApp/);
+  }
+});
+
+test("reads TIFF tag 0x5741 in both byte orders and ignores malformed EXIF", () => {
+  for (const little of [true, false]) assert.deepEqual(metadataFromWebp(exifWebp(little)), { "sticker-pack-id": packId });
+  assert.deepEqual(metadataFromWebp(webp), {});
+  assert.deepEqual(metadataFromWebp(exifWebp(true).subarray(0, -12)), {});
+});
+
+test("reads WAS custom properties and gives overrides precedence", () => {
+  const animation = Buffer.from(JSON.stringify({ metadata: { customProps: { original: true } } }));
+  assert.deepEqual(metadataFromWas(Buffer.from(zipSync({ "animation/animation.json": animation }))), { original: true });
+  assert.deepEqual(metadataFromWas(Buffer.from(zipSync({
+    "animation/animation.json": animation,
+    "animation/animation.json.overridden_metadata": Buffer.from('{"override":true}'),
+  }))), { override: true });
+});
+
+test("decrypts and authenticates WhatsApp catalog stickers before identifying a public pack", async () => {
+  const original = exifWebp(true);
+  const mediaKey = Buffer.alloc(32, 42);
+  const keys = Buffer.from(hkdfSync("sha256", mediaKey, Buffer.alloc(0), "WhatsApp Image Keys", 80));
+  const iv = keys.subarray(0, 16);
+  const cipher = createCipheriv("aes-256-cbc", keys.subarray(16, 48), iv);
+  const ciphertext = Buffer.concat([cipher.update(original), cipher.final()]);
+  const tag = createHmac("sha256", keys.subarray(48)).update(iv).update(ciphertext).digest().subarray(0, 10);
+  const wire = Buffer.concat([ciphertext, tag]);
+  let downloaded = wire;
+  const item = {
+    "direct-path": "/v/fixture?key=1", mimetype: "image/webp", "media-key": mediaKey.toString("base64"),
+    "file-hash": digest(original).toString("base64"), "enc-file-hash": digest(wire).toString("base64"),
+    emojis: ["🌱"], "accessibility-text": "A sprout",
+  };
+  const metadata = { "sticker-pack-id": packId, name: "Fixture", publisher: "Author", stickers: [item] };
+  await withFetch(async (url) => {
+    const parsed = new URL(url);
+    if (parsed.host === "static.whatsapp.net") {
+      assert.equal(parsed.searchParams.get("id"), packId);
+      assert.equal(parsed.searchParams.get("cat"), "sticker_pack_data");
+      return Response.json([metadata]);
+    }
+    assert.equal(url, "https://mmg.whatsapp.net/v/fixture?key=1");
+    return bytes(downloaded);
+  }, async () => {
+    const result = await packFromCatalog(await catalog(packId));
+    assert.deepEqual(result.stickers[0].data, original);
+    assert.equal(result.stickers[0].description, "A sprout");
+    assert.equal((await identifyPublicPack(original, "webp"))?.source, link);
+    assert.equal(await identifyPublicPack(exifWebp(false), "webp"), null);
+    downloaded = Buffer.concat([ciphertext, Buffer.alloc(10)]);
+    await assert.rejects(packFromCatalog(metadata), /ciphertext/);
+    item["enc-file-hash"] = digest(downloaded).toString("base64");
+    await assert.rejects(packFromCatalog(metadata), /authentication/);
+  });
+});
+
+test("downloads Business media with the phone query and verifies its SHA-256", async () => {
+  let hash = digest(webp).toString("hex");
+  await withFetch(async (url, init) => {
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer fixture");
+    if (url.startsWith("https://graph.facebook.com/")) {
+      assert.equal(url, "https://graph.facebook.com/v27.0/123?phone_number_id=456");
+      return Response.json({ url: "https://lookaside.fbsbx.com/media", mime_type: "image/webp", sha256: hash });
+    }
+    assert.equal(url, "https://lookaside.fbsbx.com/media");
+    return bytes(webp);
+  }, async () => {
+    const options = { token: "fixture", version: "v27.0", phoneNumberId: "456" };
+    assert.deepEqual(await downloadBusinessMedia({ id: "123" }, options), { data: webp, format: "webp" });
+    hash = "0".repeat(64);
+    await assert.rejects(downloadBusinessMedia({ id: "123" }, options), /media hash/);
+  });
+});
+
+test("verifies webhook subscriptions and writes only signed, deduplicated events", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "sticker-webhook-"));
+  const server = createWebhookServer(directory, "verify", "secret");
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert(address && typeof address === "object");
+  const url = `http://127.0.0.1:${address.port}/webhook`;
+  const query = "?hub.mode=subscribe&hub.challenge=123&hub.verify_token=";
+  assert.equal(await (await fetch(url + query + "verify")).text(), "123");
+  assert.equal((await fetch(url + query + "wrong")).status, 403);
+  const body = JSON.stringify({ object: "whatsapp_business_account", entry: [{ changes: [{ field: "messages", value: {
+    messages: [{ type: "text", id: "abc", from: "123", text: { body: link } }],
+  } }] }] });
+  const post = (signature: string) => fetch(url, { method: "POST", body, headers: { "x-hub-signature-256": signature } });
+  assert.equal((await post("sha256=" + "0".repeat(64))).status, 403);
+  assert.deepEqual(await readdir(directory), []);
+  const signature = "sha256=" + createHmac("sha256", "secret").update(body).digest("hex");
+  assert.equal((await post(signature)).status, 200);
+  assert.equal((await post(signature)).status, 200);
+  const files = await readdir(directory);
+  assert.equal(files.length, 1);
+  const saved = await readFile(join(directory, files[0]), "utf8");
+  assert(saved.includes(link));
+  assert(!saved.includes('"from"'));
+});
+
+test("the WhatsApp bot restores a collection and serves both pack formats with private tokens", { timeout: 10_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "sticker-bot-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const [key, value] of Object.entries({
+    WHATSAPP_WEBHOOK_VERIFY_TOKEN: "verify", WHATSAPP_APP_SECRET: "secret",
+    WHATSAPP_ACCESS_TOKEN: "fixture", WHATSAPP_PHONE_NUMBER_ID: "456", WHATSAPP_GRAPH_API_VERSION: "v27.0",
+  })) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => restoreEnv(key, previous));
+  }
+
+  async function runBot(work: (post: (...messages: object[]) => Promise<Response>, local: string) => Promise<void>) {
+    const listening = Promise.withResolvers<string>();
+    const existing = process.rawListeners("SIGINT");
+    const log = t.mock.method(console, "log", (message: string) => {
+      const local = /^Listening on (http:\/\/127\.0\.0\.1:\d+)\/webhook$/.exec(message);
+      if (local) listening.resolve(local[1]);
+    });
+    const running = serveWhatsappBot(directory, 0, "https://download.example");
+    try {
+      const local = await Promise.race([
+        listening.promise,
+        running.then(() => { throw new Error("Bot shut down before listening"); }),
+      ]);
+      const post = (...messages: object[]) => {
+        const body = JSON.stringify({ object: "whatsapp_business_account", entry: [{ changes: [{ field: "messages", value: {
+          metadata: { phone_number_id: "456" },
+          messages: messages.map((message) => ({ from: "123", timestamp: String(Math.floor(Date.now() / 1000)), ...message })),
+        } }] }] });
+        const signature = "sha256=" + createHmac("sha256", "secret").update(body).digest("hex");
+        return fetch(local + "/webhook", { method: "POST", body, headers: { "x-hub-signature-256": signature } });
+      };
+      await work(post, local);
+    } finally {
+      log.mock.restore();
+      process.rawListeners("SIGINT").find((listener) => !existing.includes(listener))?.call(process);
+      assert.equal(await running, 130);
+    }
+  }
+
+  const replies: string[] = [];
+  const collect = { id: "collect", type: "text", text: { body: "collect Vacation" } };
+  const sticker = { id: "sticker", type: "sticker", sticker: { id: "789" } };
+  const finish = { id: "finish", type: "text", text: { body: "finish" } };
+  const status = () => {
+    const database = new DatabaseSync(join(directory, ".whatsapp-bot", "bot.sqlite3"), { readOnly: true });
+    try {
+      return database.prepare("SELECT COUNT(*) AS count FROM jobs WHERE stage != 'done'").get()?.count;
+    } finally {
+      database.close();
+    }
+  };
+  async function drain() {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (status() === 0) return;
+      await setTimeout(30);
+    }
+    assert.fail("The bot did not drain its queue");
+  }
+
+  await withFetch(async (url, init) => {
+    if (url.endsWith("/456/messages")) {
+      const payload = JSON.parse(String(init.body));
+      assert.equal(payload.to, "123");
+      replies.push(payload.text.body);
+      return Response.json({ messages: [{ id: "outgoing" }] });
+    }
+    if (url === "https://graph.facebook.com/v27.0/789?phone_number_id=456") {
+      return Response.json({ url: "https://lookaside.fbsbx.com/sticker", mime_type: "image/webp" });
+    }
+    assert.equal(url, "https://lookaside.fbsbx.com/sticker");
+    return bytes(webp);
+  }, async () => {
+    await runBot(async (post) => {
+      assert.equal((await post(collect, sticker)).status, 200);
+      await drain();
+      assert.equal(replies.length, 1);
+      assert.match(replies[0], /up to 120/);
+    });
+    await runBot(async (post, local) => {
+      assert.equal((await post(collect, sticker, finish, finish)).status, 200);
+      await drain();
+      assert.equal(replies.length, 2);
+      const links = [...replies[1].matchAll(/https:\/\/download\.example(\/download\/\S+)/g)].map((match) => match[1]);
+      assert.equal(links.length, 2);
+      const mobile = await fetch(local + links[0]);
+      assert.equal(mobile.status, 200);
+      assert.equal(mobile.headers.get("cache-control"), "no-store");
+      const mobilePack = await mobile.json() as { title: string; stickers: unknown[] };
+      assert.equal(mobilePack.title, "Vacation");
+      assert.equal(mobilePack.stickers.length, 1);
+      assert.equal((await fetch(local + links[1], { method: "HEAD" })).headers.get("content-type"), "application/zip");
+      const legacy = await fetch(local + links[1]);
+      assert.equal(Buffer.from(await legacy.arrayBuffer()).subarray(0, 2).toString(), "PK");
+      assert.equal((await fetch(local + "/download/" + "a".repeat(43))).status, 404);
+    });
+  });
+});
+
+test("reads ordered Desktop rows and rejects journals, unsafe paths, ambiguous positions and invalid schema", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "sticker-desktop-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const database = join(dir, "Sticker.sqlite");
+  const reference = join(dir, "pack.json");
+  const db = new DatabaseSync(database);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE ZWACDABSTRACTSTICKERPACK (Z_PK INTEGER, ZSTICKERPACKID TEXT, ZNAME TEXT, ZPUBLISHER TEXT,
+      ZSTICKERCOUNT INTEGER, ZTRAYIMAGEFILEPATH TEXT, ZTRAYFILELENGTH INTEGER);
+    CREATE TABLE ZWACDSTICKER (ZSTICKERPACK INTEGER, ZSORT INTEGER, ZRELATIVEIMAGEPATH TEXT,
+      ZACCESSIBILITYTEXT TEXT, ZFILELENGTH INTEGER);
+    INSERT INTO ZWACDABSTRACTSTICKERPACK VALUES (1, 'fixture', 'Desktop', 'Author', 2, 'cover.png', ${png.length});
+    INSERT INTO ZWACDSTICKER VALUES (1, 40, 'last.webp', 'Last', ${webp.length}), (1, 10, 'first.webp', 'First', ${webp.length});
+  `);
+  db.close();
+  await Promise.all([
+    writeFile(reference, JSON.stringify({ database: "Sticker.sqlite", assets: ".", pack_id: "fixture" })),
+    writeFile(join(dir, "first.webp"), webp), writeFile(join(dir, "last.webp"), webp), writeFile(join(dir, "cover.png"), png),
+  ]);
+  const result = await readWhatsappDesktop(reference);
+  assert.deepEqual(result.stickers.map(({ name, description }) => [name, description]), [["first", "First"], ["last", "Last"]]);
+  assert.deepEqual(result.cover, png);
+  assert(!(await readdir(dir)).some((file) => file.startsWith("Sticker.sqlite-")));
+  await writeFile(database + "-wal", "");
+  await assert.rejects(readWhatsappDesktop(reference), /checkpointed/);
+  await rm(database + "-wal");
+  const update = (sql: string) => {
+    const writable = new DatabaseSync(database);
+    try { writable.exec(sql); } finally { writable.close(); }
+  };
+  update("UPDATE ZWACDSTICKER SET ZRELATIVEIMAGEPATH = '../outside.webp' WHERE ZSORT = 10");
+  await assert.rejects(readWhatsappDesktop(reference), /unsafe/);
+  update("UPDATE ZWACDSTICKER SET ZSORT = 10");
+  await assert.rejects(readWhatsappDesktop(reference), /ambiguous/);
+  update("DROP TABLE ZWACDSTICKER");
+  await assert.rejects(readWhatsappDesktop(reference), /schema/);
+});
+
+test("reads Slack artwork and resolves aliases in selection order", async (t) => {
+  const previous = process.env.SLACK_BOT_TOKEN;
+  process.env.SLACK_BOT_TOKEN = "fixture";
+  t.after(() => restoreEnv("SLACK_BOT_TOKEN", previous));
+  await withFetch(async (url, init) => {
+    if (url === "https://slack.com/api/emoji.list") {
+      assert.equal(new Headers(init.headers).get("authorization"), "Bearer fixture");
+      return Response.json({ ok: true, emoji: { alias: "alias:source", source: "https://emoji.slack-edge.com/source.png", loop: "alias:loop" } });
+    }
+    assert.equal(url, "https://emoji.slack-edge.com/source.png");
+    return bytes(png);
+  }, async () => {
+    assert.deepEqual((await readSlack("alias,source,alias")).stickers.map((s) => s.name), ["alias", "source"]);
+    await assert.rejects(readSlack("loop"), /circular/);
+  });
+});
+
+function restoreEnv(key: string, value: string | undefined) {
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+}
+
+test("validates hosted Slack artwork and retries GET admin.emoji.add on 429", async (t) => {
+  const previous = process.env.SLACK_ADMIN_TOKEN;
+  process.env.SLACK_ADMIN_TOKEN = "fixture";
+  t.after(() => restoreEnv("SLACK_ADMIN_TOKEN", previous));
+  const { preparedArtwork } = await import("../src/receivers.ts");
+  const [entry] = await preparedArtwork(pack, "slack");
+  const { name, data: artwork } = entry;
+  let uploadAttempts = 0;
+  let hosted = Buffer.from("different");
+  await withFetch(async (url, init) => {
+    const parsed = new URL(url);
+    if (parsed.host === "files.example") {
+      assert.equal(parsed.pathname, "/emoji/" + name);
+      return bytes(hosted);
+    }
+    assert.equal(parsed.pathname, "/api/admin.emoji.add");
+    assert.equal(init.method, "GET");
+    assert.equal(init.body, undefined);
+    assert.equal(parsed.searchParams.get("name"), "test_pack_001");
+    assert.equal(parsed.searchParams.get("url"), "https://files.example/emoji/" + name);
+    uploadAttempts += 1;
+    if (uploadAttempts === 1) return new Response("", { status: 429, headers: { "Retry-After": "0" } });
+    return Response.json({ ok: true });
+  }, async () => {
+    await assert.rejects(writeSlack(pack, "https://files.example/emoji"), /does not match/);
+    assert.equal(uploadAttempts, 0);
+    hosted = Buffer.from(artwork);
+    assert.match(await writeSlack(pack, "https://files.example/emoji"), /Published 1/);
+    assert.equal(uploadAttempts, 2);
+  });
+});
+
+test("reads Teams PNG names and uploads prepared Graph payloads", async (t) => {
+  const previous = process.env.TEAMS_GRAPH_ACCESS_TOKEN;
+  process.env.TEAMS_GRAPH_ACCESS_TOKEN = "fixture";
+  t.after(() => restoreEnv("TEAMS_GRAPH_ACCESS_TOKEN", previous));
+  await withFetch(async (url, init) => {
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer fixture");
+    if (init.method === "GET") {
+      assert.match(url, /\/customEmojis\/one\/\$value$/);
+      return bytes(png);
+    }
+    assert.equal(init.method, "POST");
+    const payload = JSON.parse(String(init.body));
+    assert.equal(payload.displayName, "fixture_001");
+    assert.equal(payload.contentType, "image/png");
+    const image = await sharp(Buffer.from(payload.contentBytes, "base64")).metadata();
+    assert.equal(image.width, 128);
+    assert.equal(image.height, 128);
+    return Response.json({ displayName: "fixture_001" });
+  }, async () => {
+    assert.equal((await readTeams("one, one")).stickers.length, 1);
+    assert.match(await writeTeams(pack, "fixture"), /Uploaded 1/);
+    await assert.rejects(writeTeams(pack, "bad prefix"), /prefix/);
+  });
+});
+
+test("uploads animated GIFs to GIPHY with the multipart channel and tags", async (t) => {
+  for (const [key, value] of Object.entries({ GIPHY_API_KEY: "fixture", GIPHY_CHANNEL: "test-channel" })) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => restoreEnv(key, previous));
+  }
+  const animated = createPack({ title: "Animated", stickers: [createSticker({ name: "Blink", format: "gif", data: gif })] });
+  let uploads = 0;
+  await withFetch(async (url, init) => {
+    assert.equal(url, "https://upload.giphy.com/v1/gifs");
+    assert.equal(init.method, "POST");
+    const form = await new Response(init.body as Uint8Array<ArrayBuffer>, { headers: init.headers }).formData();
+    assert.equal(form.get("api_key"), "fixture");
+    assert.equal(form.get("username"), "test-channel");
+    assert.equal(form.get("tags"), "one,two");
+    const file = form.get("file");
+    assert(file instanceof File);
+    assert.equal(file.name, "sticker-001.gif");
+    assert.equal((await sharp(Buffer.from(await file.arrayBuffer())).metadata()).pages, 2);
+    uploads += 1;
+    return Response.json({ data: { id: "fixture-1" } });
+  }, async () => {
+    await assert.rejects(writeGiphy(pack, "-"), /static/);
+    assert.equal(await writeGiphy(animated, " one, ,two "), "GIPHY upload IDs: fixture-1");
+    assert.equal(uploads, 1);
+  });
+});

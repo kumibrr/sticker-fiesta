@@ -2,6 +2,7 @@
 /local.properties
 /exports/
 /dist/
+/node_modules/
 **/build/
 __pycache__/
 .venv/

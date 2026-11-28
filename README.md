@@ -6,19 +6,18 @@ See the [transfer guide](docs/transfers.md) for commands, [provider list](docs/s
 
 ## Web app and Telegram bot (recommended, no mobile app required)
 
-Run the web app and interactive Telegram bot on any computer or server with Python 3.10+ and FFmpeg (with VP9 support). WhatsApp exports default to **`.wastickers`** files, which open directly in **Sticker Maker Studio** on iPhone or **Sticker Maker** on Android—no custom app build or App Store submission required.
+Run the TypeScript web app and interactive Telegram bot on any computer or server with **Node.js 24+** and **FFmpeg** (with VP9 support). WhatsApp exports default to **`.wastickers`** files, which open directly in **Sticker Maker Studio** on iPhone or **Sticker Maker** on Android—no custom app build or App Store submission required.
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r tools/requirements.txt
+npm install
 export TELEGRAM_BOT_TOKEN="123456:your-botfather-token"
 
 # Run both the web app (http://127.0.0.1:8765) and the Telegram bot together:
-.venv/bin/python -m tools.sticker_fiesta serve --host 0.0.0.0 --port 8765
+node src/cli.ts serve --host 0.0.0.0 --port 8765
 
 # Or run either one standalone:
-.venv/bin/python -m tools.sticker_fiesta web --host 0.0.0.0 --port 8765
-.venv/bin/python -m tools.sticker_fiesta telegram-bot --allowed-users 123456789
+node src/cli.ts web --host 0.0.0.0 --port 8765
+node src/cli.ts telegram-bot --allowed-users 123456789
 ```
 
 - **In Telegram:** Forward or send any sticker (or paste a `t.me/addstickers/...` link) to your bot to get `.wastickers` file(s) right back in chat. Use `/export <provider> [link] [target]` (or reply to a sticker with `/export signal`) to convert a Telegram pack for **any** supported provider (`whatsapp`, `signal`, `imessage`, `line`, `discord`, `matrix`, `slack`, `teams`, `viber`, `kakao`, `wechat`, `giphy`, etc.). Use `/track <link>` to receive updated packs automatically whenever a set changes.
@@ -26,13 +25,12 @@ export TELEGRAM_BOT_TOKEN="123456:your-botfather-token"
 
 ## Transfer between providers (CLI)
 
-Run these commands from the repository root with Python 3.10 or later. Install FFmpeg with VP9 support for video sticker conversion.
+Run these commands from the repository root with Node.js 24 or later. Install FFmpeg with VP9 support for video sticker conversion.
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r tools/requirements.txt
-.venv/bin/python -m tools.sticker_fiesta providers
-.venv/bin/python -m tools.sticker_fiesta transfer --from files --ref ./artwork --to mobile
+npm install
+node src/cli.ts providers
+node src/cli.ts transfer --from files --ref ./artwork --to whatsapp
 ```
 
 Open the resulting `pack.stickerfiesta` from `exports/transfers/` with Sticker Fiesta. Tap **Add to WhatsApp** for each part, or **Add to Messages** in a configured iPhone build. Use `--to whatsapp` to generate `.wastickers` files for Sticker Maker, or `--to files` to preserve a pack in a portable ZIP. [WhatsApp Business bot setup](docs/transfers.md#whatsapp-business-bot)
@@ -59,26 +57,27 @@ The native iPhone app is in `ios/Sticker Fiesta.xcodeproj`. Open it on a Mac in 
 
 ## Desktop export
 
-Run the exporter on a computer with Python 3.10+ and FFmpeg with the `libvpx-vp9` decoder on its path. The Python dependencies include a TGS renderer. On Windows, use `.venv\Scripts\python.exe` in place of `.venv/bin/python`.
+Run the exporter on a computer with Node.js 24+ and FFmpeg with the `libvpx-vp9` decoder on its path. The Node dependencies include a Lottie/TGS renderer (`lottie-web` + `@napi-rs/canvas`) and `sharp`.
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r tools/requirements.txt
-.venv/bin/python tools/export_wastickers.py https://t.me/addstickers/HotCherry --watch 15
+npm install
+TELEGRAM_BOT_TOKEN="123456:your-botfather-token" \
+  node src/cli.ts transfer --from telegram --ref https://t.me/addstickers/HotCherry --to whatsapp --watch 15
 ```
 
-Enter the BotFather token when prompted. For unattended jobs, supply `TELEGRAM_BOT_TOKEN` through your environment. You can pass several URLs and omit `--watch 15` for a single check. With `--watch 15`, the exporter checks every 15 minutes while it runs.
+Supply `TELEGRAM_BOT_TOKEN` through your environment. Omit `--watch 15` for a single check; with `--watch 15`, the exporter checks every 15 minutes while it runs.
 
-Each changed revision creates a new folder under `exports/<set>/`. Copy its `.wastickers` files to the phone. Open each file in Sticker Maker Studio on iPhone or Sticker Maker on Android, then choose **Add to WhatsApp**. Repeat for newer revisions to refresh your phone’s library. Sticker Maker is a separate app. [Sticker Maker download links](https://img.getstickerpack.com/faq)
+Each changed revision creates a new folder under `exports/transfers/`. Copy its `.wastickers` files to the phone. Open each file in Sticker Maker Studio on iPhone or Sticker Maker on Android, then choose **Add to WhatsApp**. Repeat for newer revisions to refresh your phone’s library. Sticker Maker is a separate app. [Sticker Maker download links](https://img.getstickerpack.com/faq)
 
 ## Build and test
 
-Use JDK 17, Android SDK Platform 35, and Build Tools 35.0.0, with `JAVA_HOME` and `ANDROID_HOME` set.
+Use Node.js 24+ for the TypeScript web app, bots, and CLI, and JDK 17, Android SDK Platform 35, and Build Tools 35.0.0 for Android.
 
 ```sh
+npm run typecheck
+npm test
 ./gradlew testDebugUnitTest lintRelease assembleDebug
 ./gradlew connectedDebugAndroidTest
-.venv/bin/python -m unittest discover -s tools -p 'test_*.py'
 ```
 
 The signed release APK is built from `./gradlew assembleRelease` and signed with Android’s `apksigner`. To make a debug build that installs alongside the release, run `./gradlew -PstickerFiestaPreview=true assembleDebug`. Third-party license texts and source links are packaged in the Android app’s `assets/licenses/`.

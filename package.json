@@ -1,0 +1,32 @@
+{
+  "name": "sticker-fiesta",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Sync and transfer sticker packs across Telegram, WhatsApp (.wastickers), Discord, Signal, Matrix, and more.",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "sticker-fiesta": "./src/cli.ts"
+  },
+  "scripts": {
+    "start": "node src/cli.ts serve",
+    "web": "node src/cli.ts web",
+    "telegram-bot": "node src/cli.ts telegram-bot",
+    "whatsapp-bot": "node src/cli.ts whatsapp-bot",
+    "cli": "node src/cli.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
+    "fflate": "^0.8.3",
+    "lottie-web": "^5.13.0",
+    "sharp": "^0.35.5"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.0"
+  }
+}

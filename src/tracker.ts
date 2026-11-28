@@ -1,0 +1,371 @@
+import { randomBytes } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { zipSync } from "fflate";
+import sharp from "sharp";
+import { renderFrames } from "./media.ts";
+import { TransferError } from "./model.ts";
+import type { Pack, Sticker } from "./model.ts";
+import { executeTransfer, PROVIDERS, readPack } from "./registry.ts";
+import { digest } from "./transfer.ts";
+import type { Delivery } from "./transfer.ts";
+
+export interface ExportFile {
+  name: string;
+  download_name: string;
+  size: number;
+  path: string;
+}
+
+interface ExportRow {
+  token: string;
+  source: string;
+  reference: string;
+  receiver: string;
+  target: string;
+  title: string;
+  publisher: string;
+  sticker_count: number;
+  part_count: number;
+  digest: string;
+  directory: string | null;
+  publish_result: string | null;
+  preview_count: number;
+  created_at: number;
+}
+
+export interface ExportRecord extends ExportRow {
+  files: ExportFile[];
+}
+
+export interface TrackedPack {
+  id: number;
+  source: string;
+  reference: string;
+  receiver: string;
+  target: string;
+  title: string;
+  chat_id: string | null;
+  last_digest: string;
+  last_export_token: string | null;
+  last_publish_result: string | null;
+  sticker_count: number;
+  last_checked_at: number;
+  last_changed_at: number;
+  last_error: string;
+  created_at: number;
+}
+
+export interface SyncResult {
+  tracked: TrackedPack;
+  changed: boolean;
+  export: ExportRecord | null;
+  error: string;
+}
+
+export interface FiestaStoreDeps {
+  readPack?: (...args: Parameters<typeof readPack>) => Pack | Promise<Pack>;
+  executeTransfer?: (...args: Parameters<typeof executeTransfer>) =>
+    [Delivery | null, string | null] | ReturnType<typeof executeTransfer>;
+}
+
+const MAX_PREVIEW_STICKERS = 40;
+const VALID_TOKEN = /^[A-Za-z0-9_-]{16,64}$/;
+const isArchive = (name: string) => /\.(?:wastickers|zip|stickerfiesta)$/.test(name);
+const timestamp = () => Math.floor(Date.now() / 1000);
+
+export function expandHome(path: string): string {
+  return path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
+}
+
+export function safeSlug(value: string, fallback = "sticker-pack"): string {
+  return value.trim().replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[-._]+|[-._]+$/g, "").slice(0, 64) || fallback;
+}
+
+export function buildDownloadName(title: string, filename: string, receiver: string): string {
+  const slug = safeSlug(title);
+  if (filename.endsWith(".wastickers")) {
+    const part = /^pack-(\d+)\.wastickers$/.exec(filename)?.[1];
+    return part ? `${slug}-part-${part}.wastickers` : `${slug}.wastickers`;
+  }
+  if (filename.endsWith(".zip")) return `${slug}-${receiver}.zip`;
+  if (filename.endsWith(".stickerfiesta")) return `${slug}.stickerfiesta`;
+  return filename;
+}
+
+async function renderPreviewPng(sticker: Sticker): Promise<Buffer | null> {
+  try {
+    const { frames } = await renderFrames(sticker);
+    const frame = frames[0];
+    if (!frame) return null;
+    return await sharp(frame.rgba, { raw: { width: frame.width, height: frame.height, channels: 4 } }).resize(128, 128, {
+      fit: "inside", withoutEnlargement: true,
+    }).png().toBuffer();
+  } catch {
+    return null;
+  }
+}
+
+export class FiestaStore {
+  readonly root: string;
+  readonly exportsDir: string;
+  readonly previewsDir: string;
+  readonly dbPath: string;
+  private readonly db: DatabaseSync;
+  private readonly deps: Required<FiestaStoreDeps>;
+  private readonly activeSyncs = new Map<number, Promise<SyncResult>>();
+
+  constructor(root: string, deps: FiestaStoreDeps = {}) {
+    this.root = resolve(expandHome(root));
+    this.exportsDir = join(this.root, "exports");
+    this.previewsDir = join(this.root, "previews");
+    this.dbPath = join(this.root, "fiesta.sqlite3");
+    this.deps = { readPack: deps.readPack ?? readPack, executeTransfer: deps.executeTransfer ?? executeTransfer };
+    mkdirSync(this.exportsDir, { recursive: true });
+    mkdirSync(this.previewsDir, { recursive: true });
+    this.db = new DatabaseSync(this.dbPath);
+    this.db.exec(`
+      PRAGMA busy_timeout=10000;
+      PRAGMA journal_mode=WAL;
+      CREATE TABLE IF NOT EXISTS exports (
+        token TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        reference TEXT NOT NULL,
+        receiver TEXT NOT NULL,
+        target TEXT NOT NULL,
+        title TEXT NOT NULL,
+        publisher TEXT NOT NULL,
+        sticker_count INTEGER NOT NULL,
+        part_count INTEGER NOT NULL,
+        digest TEXT NOT NULL,
+        directory TEXT,
+        files_json TEXT NOT NULL,
+        publish_result TEXT,
+        preview_count INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS tracked_packs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source TEXT NOT NULL,
+        reference TEXT NOT NULL,
+        receiver TEXT NOT NULL,
+        target TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        chat_id TEXT,
+        last_digest TEXT NOT NULL DEFAULT '',
+        last_export_token TEXT,
+        last_publish_result TEXT,
+        sticker_count INTEGER NOT NULL DEFAULT 0,
+        last_checked_at INTEGER NOT NULL DEFAULT 0,
+        last_changed_at INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        UNIQUE(source, reference, receiver, target, chat_id)
+      );
+      CREATE TABLE IF NOT EXISTS bot_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    `);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  getState(key: string, fallback = ""): string {
+    return (this.db.prepare("SELECT value FROM bot_state WHERE key = ?").get(key)?.value as string | undefined) ?? fallback;
+  }
+
+  setState(key: string, value: string): void {
+    this.db.prepare("INSERT INTO bot_state VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(key, value);
+  }
+
+  async saveExport(
+    pack: Pack, source: string, reference: string, receiver: string, target: string,
+    delivery: Delivery | null, publishResult: string | null, { generatePreviews = true } = {},
+  ): Promise<ExportRecord> {
+    const token = randomBytes(18).toString("base64url");
+    const directory = delivery?.directory ?? null;
+    const files: ExportFile[] = [];
+    if (directory) {
+      const names = readdirSync(directory, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name !== "transfer.json").map((entry) => entry.name)
+        .sort((a, b) => Number(isArchive(b)) - Number(isArchive(a)) || (a < b ? -1 : Number(a > b)));
+      for (const name of names) {
+        const path = join(directory, name);
+        files.push({ name, download_name: buildDownloadName(pack.title, name, receiver), size: statSync(path).size, path });
+      }
+    }
+    let previewCount = 0;
+    if (generatePreviews) {
+      const previewDir = join(this.previewsDir, token);
+      mkdirSync(previewDir);
+      for (const [index, sticker] of pack.stickers.slice(0, MAX_PREVIEW_STICKERS).entries()) {
+        const png = await renderPreviewPng(sticker);
+        if (!png) continue;
+        await writeFile(join(previewDir, `${String(index).padStart(3, "0")}.png`), png);
+        previewCount += 1;
+      }
+    }
+    const record: ExportRecord = {
+      token, source, reference, receiver, target, title: pack.title, publisher: pack.publisher,
+      sticker_count: pack.stickers.length,
+      part_count: files.filter(({ name }) => name.endsWith(".wastickers")).length
+        || files.filter(({ name }) => isArchive(name)).length || files.length,
+      digest: digest(pack, receiver, target), directory, files, publish_result: publishResult,
+      preview_count: previewCount, created_at: timestamp(),
+    };
+    this.db.prepare(`
+      INSERT INTO exports (
+        token, source, reference, receiver, target, title, publisher, sticker_count, part_count,
+        digest, directory, files_json, publish_result, preview_count, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(token, source, reference, receiver, target, record.title, record.publisher, record.sticker_count,
+      record.part_count, record.digest, directory, JSON.stringify(files.map(({ name, download_name, size }) =>
+        ({ name, download_name, size }))), publishResult, previewCount, record.created_at);
+    return record;
+  }
+
+  getExport(token: string): ExportRecord | null {
+    if (!VALID_TOKEN.test(token)) return null;
+    const row = this.db.prepare("SELECT * FROM exports WHERE token = ?").get(token) as
+      (ExportRow & { files_json: string }) | undefined;
+    if (!row) return null;
+    const { files_json, ...record } = row;
+    const files: ExportFile[] = [];
+    if (record.directory) {
+      for (const file of JSON.parse(files_json) as Omit<ExportFile, "path">[]) {
+        if (basename(file.name) !== file.name) continue;
+        const path = join(record.directory, file.name);
+        if (statSync(path, { throwIfNoEntry: false })?.isFile()) files.push({ ...file, path });
+      }
+    }
+    return { ...record, files };
+  }
+
+  getExportFile(token: string, filename: string): ExportFile | null {
+    return this.getExport(token)?.files.find((file) => file.name === filename) ?? null;
+  }
+
+  bundleExportZip(token: string): [string, Uint8Array] | null {
+    const record = this.getExport(token);
+    if (!record?.files.length) return null;
+    const entries = Object.fromEntries(record.files.map((file) => [file.download_name, readFileSync(file.path)]));
+    return [`${safeSlug(record.title)}-${record.receiver}-all.zip`, zipSync(entries)];
+  }
+
+  getPreview(token: string, index: number): string | null {
+    if (!VALID_TOKEN.test(token) || !Number.isInteger(index) || index < 0 || index >= MAX_PREVIEW_STICKERS) return null;
+    const path = join(this.previewsDir, token, `${String(index).padStart(3, "0")}.png`);
+    return statSync(path, { throwIfNoEntry: false })?.isFile() ? path : null;
+  }
+
+  listPreviewIndices(token: string): number[] {
+    return Array.from({ length: MAX_PREVIEW_STICKERS }, (_, index) => index)
+      .filter((index) => this.getPreview(token, index) !== null);
+  }
+
+  async convertAndStore(source: string, reference: string, receiver = "whatsapp",
+    { target = "", title = "", generatePreviews = true } = {}): Promise<ExportRecord> {
+    const pack = await this.deps.readPack(source, reference, { title });
+    const [delivery, result] = await this.deps.executeTransfer(pack, source, reference, receiver, {
+      outputDir: this.exportsDir, target,
+    });
+    return this.saveExport(pack, source, reference, receiver, target, delivery, result, { generatePreviews });
+  }
+
+  addTracked(source: string, reference: string, receiver = "whatsapp",
+    { target = "", chatId = "" }: { target?: string; chatId?: string | null } = {}): TrackedPack {
+    if (!PROVIDERS[source] || source === "files" || source === "mobile") {
+      throw new TransferError(`Tracking is not supported for source '${source}'.`);
+    }
+    const provider = PROVIDERS[receiver];
+    if (!provider) throw new TransferError(`Unsupported receiver '${receiver}'.`);
+    if (!provider.write && !provider.publish) throw new TransferError(`Provider '${receiver}' cannot receive packs.`);
+    if (provider.publish && !target.trim()) throw new TransferError(`Receiver '${receiver}' requires a destination target.`);
+    const keys = [source, reference.trim(), receiver, target.trim(), chatId ?? ""] as const;
+    this.db.prepare(`
+      INSERT INTO tracked_packs (source, reference, receiver, target, chat_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(source, reference, receiver, target, chat_id) DO NOTHING
+    `).run(...keys, timestamp());
+    return this.db.prepare(`
+      SELECT * FROM tracked_packs WHERE source = ? AND reference = ? AND receiver = ? AND target = ? AND chat_id = ?
+    `).get(...keys) as unknown as TrackedPack;
+  }
+
+  listTracked({ chatId }: { chatId?: string | null } = {}): TrackedPack[] {
+    const rows = chatId == null
+      ? this.db.prepare("SELECT * FROM tracked_packs ORDER BY id DESC").all()
+      : this.db.prepare("SELECT * FROM tracked_packs WHERE chat_id = ? ORDER BY id DESC").all(chatId);
+    return rows as unknown as TrackedPack[];
+  }
+
+  getTracked(id: number): TrackedPack | null {
+    return (this.db.prepare("SELECT * FROM tracked_packs WHERE id = ?").get(id) as unknown as TrackedPack) ?? null;
+  }
+
+  removeTracked(id: number, { chatId }: { chatId?: string | null } = {}): boolean {
+    const result = chatId == null ? this.db.prepare("DELETE FROM tracked_packs WHERE id = ?").run(id)
+      : this.db.prepare("DELETE FROM tracked_packs WHERE id = ? AND chat_id = ?").run(id, chatId);
+    return Number(result.changes) > 0;
+  }
+
+  async syncTracked(id: number, { generatePreviews = true } = {}): Promise<SyncResult> {
+    const active = this.activeSyncs.get(id);
+    if (active) {
+      const result = await active;
+      return { ...result, changed: false };
+    }
+    const item = this.getTracked(id);
+    if (!item) throw new TransferError("Tracked pack not found.");
+    const work = this.syncItem(item, generatePreviews);
+    this.activeSyncs.set(id, work);
+    try {
+      return await work;
+    } finally {
+      this.activeSyncs.delete(id);
+    }
+  }
+
+  private async syncItem(item: TrackedPack, generatePreviews: boolean): Promise<SyncResult> {
+    const { id, source, reference, receiver, target } = item;
+    const now = timestamp();
+    try {
+      const pack = await this.deps.readPack(source, reference);
+      const newDigest = digest(pack, receiver, target);
+      const existing = item.last_export_token ? this.getExport(item.last_export_token) : null;
+      if (item.last_digest === newDigest && (item.last_publish_result || existing?.files.length)) {
+        this.db.prepare(`
+          UPDATE tracked_packs SET title = ?, sticker_count = ?, last_checked_at = ?, last_error = '' WHERE id = ?
+        `).run(pack.title, pack.stickers.length, now, id);
+        return { tracked: this.getTracked(id) ?? item, changed: false, export: existing, error: "" };
+      }
+      if (!this.getTracked(id)) return { tracked: item, changed: false, export: null, error: "Tracked pack not found." };
+      const [delivery, published] = await this.deps.executeTransfer(pack, source, reference, receiver, {
+        outputDir: this.exportsDir, target,
+      });
+      const record = await this.saveExport(pack, source, reference, receiver, target, delivery, published, { generatePreviews });
+      this.db.prepare(`
+        UPDATE tracked_packs SET title = ?, last_digest = ?, last_export_token = ?, last_publish_result = ?,
+          sticker_count = ?, last_checked_at = ?, last_changed_at = ?, last_error = '' WHERE id = ?
+      `).run(pack.title, newDigest, record.token, published, pack.stickers.length, now, now, id);
+      const tracked = this.getTracked(id);
+      return { tracked: tracked ?? item, changed: Boolean(tracked), export: tracked ? record : null, error: "" };
+    } catch (error) {
+      const message = error instanceof TransferError ? error.message : "Sync failed.";
+      this.db.prepare("UPDATE tracked_packs SET last_checked_at = ?, last_error = ? WHERE id = ?")
+        .run(now, message.slice(0, 500), id);
+      return { tracked: this.getTracked(id) ?? item, changed: false, export: null, error: message };
+    }
+  }
+
+  async syncAll({ chatId, generatePreviews = true }: { chatId?: string | null; generatePreviews?: boolean } = {}): Promise<SyncResult[]> {
+    const results: SyncResult[] = [];
+    for (const item of this.listTracked({ chatId })) {
+      if (this.getTracked(item.id)) results.push(await this.syncTracked(item.id, { generatePreviews }));
+    }
+    return results;
+  }
+}

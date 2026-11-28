@@ -1,6 +1,6 @@
 # Sticker Fiesta transfers
 
-Run the commands from the main repository with Python 3.10 or newer. After installing [the dependencies](../tools/requirements.txt), use `python -m tools.sticker_fiesta providers` to see the source and receiver options. Install FFmpeg with VP9 support for WebM conversions.
+Run the commands from the main repository with Node.js 24 or newer. After running `npm install` (see [package.json](../package.json)), use `node src/cli.ts providers` to see the source and receiver options. Install FFmpeg with VP9 support for WebM conversions.
 
 ## Web app and Telegram bot
 
@@ -8,7 +8,7 @@ Use the built-in web app and Telegram bot to export Telegram packs (or any suppo
 
 ```sh
 export TELEGRAM_BOT_TOKEN="123456:your-botfather-token"
-python -m tools.sticker_fiesta serve --host 0.0.0.0 --port 8765 --allowed-users 123456789
+node src/cli.ts serve --host 0.0.0.0 --port 8765 --allowed-users 123456789
 ```
 
 - **Telegram bot commands:** Forward any sticker or paste a pack link for `.wastickers`, or use `/export <provider> [link] [target]`, `/track [link] [provider] [target]`, `/sync`, `/list`, `/untrack <id>`, and `/providers`. Replying to a sticker works with `/export` and `/track`.
@@ -17,9 +17,9 @@ python -m tools.sticker_fiesta serve --host 0.0.0.0 --port 8765 --allowed-users 
 ## Transfer a pack
 
 ```sh
-python -m tools.sticker_fiesta transfer \
+node src/cli.ts transfer \
   --from discord --ref 'SERVER_ID/STICKER_ID,STICKER_ID' \
-  --to mobile --target exports/discord
+  --to whatsapp --target exports/discord
 ```
 
 Set `DISCORD_BOT_TOKEN` for a bot that can access the server. Replace the IDs with their numeric values. Omit the slash and sticker IDs to read the server's sticker inventory. Each complete export gets a revision directory under `--target`, which defaults to `exports/transfers`. The tool prints the directory after saving it.
@@ -69,7 +69,7 @@ For LINE, Viber, KakaoTalk, WeChat, Messages, Teams, Snapchat, Instagram, TikTok
 Use an authorized Meta business number and app. Set `WHATSAPP_APP_SECRET`, `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, `WHATSAPP_ACCESS_TOKEN`, and `WHATSAPP_PHONE_NUMBER_ID`. Forward the HTTPS origin's `/webhook` and `/download/` paths to the local service on `127.0.0.1:8766` through your reverse proxy. Subscribe the Meta app to WhatsApp messages. Configure the same verification token in Meta. Keep webhook query strings and download URLs out of proxy access logs. [Meta webhooks setup](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/)
 
 ```sh
-python -m tools.sticker_fiesta whatsapp-bot \
+node src/cli.ts whatsapp-bot \
   --inbox ./exports/whatsapp-bot --public-base-url https://stickers.example.com
 ```
 
@@ -82,10 +82,10 @@ The bot retries temporary delivery failures with the same reply and download lin
 With an authorized Meta business number and app, set `WHATSAPP_APP_SECRET` and `WHATSAPP_WEBHOOK_VERIFY_TOKEN`. Run the capture server and point your HTTPS reverse proxy and Meta messages subscription at its `/webhook` path. The service binds to loopback by default. It checks the signature before saving sticker media references and exact public pack links, deduplicates repeated events, and discards other chat content.
 
 ```sh
-python -m tools.sticker_fiesta capture-whatsapp --inbox ./exports/whatsapp-inbox
-python -m tools.sticker_fiesta transfer \
+node src/cli.ts capture-whatsapp --inbox ./exports/whatsapp-inbox
+node src/cli.ts transfer \
   --from whatsapp-business --ref ./exports/whatsapp-inbox/EVENT.json \
-  --to mobile --target ./exports/whatsapp-mobile
+  --to whatsapp --target ./exports/whatsapp-export
 ```
 
 Use an actual inbox filename for `EVENT.json`, and set `WHATSAPP_ACCESS_TOKEN` to download sticker media. This mode is for operator-driven transfers. The bot and capture server have local protocol tests. Delivery and sticker metadata retention still need testing with a live Cloud API account. [Meta webhooks setup](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/)
@@ -99,8 +99,8 @@ Use a stable, checkpointed copy of `Sticker.sqlite` and a copy of the matching s
 ```
 
 ```sh
-python -m tools.sticker_fiesta transfer --from whatsapp-desktop \
-  --ref snapshot.json --to mobile
+node src/cli.ts transfer --from whatsapp-desktop \
+  --ref snapshot.json --to whatsapp
 ```
 
 ## Slack Enterprise
@@ -109,4 +109,4 @@ First use `--to slack` to prepare the source collection. Extract the bundle and 
 
 ## Add an adapter
 
-Source adapters return an ordered `Pack` containing metadata and sticker bytes. File receivers write their artifacts to the temporary directory supplied by the transfer engine. The engine records checksums and publishes the completed directory. API receivers take a platform target and return the confirmed destination identifier. Register the adapter with the CLI and cover its API contract with transport fixtures. [Pack model](../tools/sticker_fiesta/model.py) · [Provider registry](../tools/sticker_fiesta/__main__.py) · [File publication](../tools/sticker_fiesta/transfer.py)
+Source adapters return an ordered `Pack` containing metadata and sticker bytes. File receivers write their artifacts to the temporary directory supplied by the transfer engine. The engine records checksums and publishes the completed directory. API receivers take a platform target and return the confirmed destination identifier. Register the adapter in the provider registry and cover its API contract with transport fixtures. [Pack model](../src/model.ts) · [Provider registry](../src/registry.ts) · [File publication](../src/transfer.ts)
