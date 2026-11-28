@@ -1,0 +1,112 @@
+# Sticker Fiesta transfers
+
+Run the commands from the main repository with Python 3.10 or newer. After installing [the dependencies](../tools/requirements.txt), use `python -m tools.sticker_fiesta providers` to see the source and receiver options. Install FFmpeg with VP9 support for WebM conversions.
+
+## Web app and Telegram bot
+
+Use the built-in web app and Telegram bot to export Telegram packs (or any supported source) into `.wastickers` for WhatsApp or into any other provider—no custom mobile app required.
+
+```sh
+export TELEGRAM_BOT_TOKEN="123456:your-botfather-token"
+python -m tools.sticker_fiesta serve --host 0.0.0.0 --port 8765 --allowed-users 123456789
+```
+
+- **Telegram bot commands:** Forward any sticker or paste a pack link for `.wastickers`, or use `/export <provider> [link] [target]`, `/track [link] [provider] [target]`, `/sync`, `/list`, `/untrack <id>`, and `/providers`. Replying to a sticker works with `/export` and `/track`.
+- **Web app:** Supports link conversion, local file/ZIP uploads, live sticker thumbnail previews, `.wastickers` downloads (automatically split into ≤30-sticker parts), creator ZIP downloads for every provider, direct API publishing, and a shared tracked-packs sync dashboard.
+
+## Transfer a pack
+
+```sh
+python -m tools.sticker_fiesta transfer \
+  --from discord --ref 'SERVER_ID/STICKER_ID,STICKER_ID' \
+  --to mobile --target exports/discord
+```
+
+Set `DISCORD_BOT_TOKEN` for a bot that can access the server. Replace the IDs with their numeric values. Omit the slash and sticker IDs to read the server's sticker inventory. Each complete export gets a revision directory under `--target`, which defaults to `exports/transfers`. The tool prints the directory after saving it.
+
+Download `pack.stickerfiesta` and open it with Sticker Fiesta from the phone's file manager. If it appears as a generic download, use **Import pack file** in the app. The file contains one collection. The app splits it into numbered WhatsApp packs when necessary. Reimporting a newer file generated from the same source provider and reference updates the collection. Open WhatsApp's importer to add the pack, or tap **Add to Messages** if the installed iPhone build includes the configured Messages integration. [iPhone setup](../ios/README.md#use-packs-in-messages)
+
+## API and pack sources
+
+| Source | `--ref` and setup |
+| --- | --- |
+| `files` | An image, a folder of assets, a Sticker Fiesta ZIP or `.stickerfiesta` file, a `.wastickers` archive, or a creator ZIP with `contents.json` or `sticker_packs.wasticker`. Use `archive.zip#PACK_ID` to select one set when the creator manifest contains several. The archive manifest controls order. Without a manifest, filenames are sorted naturally. |
+| `telegram` | Set short name or `t.me/addstickers/` or `t.me/addemoji/` URL. Set `TELEGRAM_BOT_TOKEN`. [Bot API](https://core.telegram.org/bots/api#getstickerset) |
+| `discord` | Numeric `SERVER_ID` or `SERVER_ID/STICKER_ID,STICKER_ID`. Set `DISCORD_BOT_TOKEN`. The selection forms a collection. [Sticker API](https://docs.discord.com/developers/resources/sticker) |
+| `whatsapp` | Public `https://wa.me/stickerpack/PACK_ID` URL, a creator archive, or a ZIP from your own WhatsApp chat exported with media. The catalog lookup is undocumented and tested on select public packs. A chat export recovers the sticker files it actually includes. Use artwork you own or have permission to transfer. [WhatsApp import research](whatsapp-pack-import.md) |
+| `whatsapp-business` | Local webhook JSON or `media:MEDIA_ID` from a sticker sent to the business number. Set `WHATSAPP_ACCESS_TOKEN` for sticker media. Graph API version defaults to `v27.0` and can be set with `WHATSAPP_GRAPH_API_VERSION`. Text messages with a public pack link use the catalog. An exact match between a received sticker and its identified public pack can recover the full pack. Other stickers remain individual entries. [Media webhook](https://www.postman.com/meta/whatsapp-business-platform/request/g1ktufl/received-media-message-with-sticker) |
+| `whatsapp-desktop` | A local JSON descriptor selecting a pack from your own WhatsApp for Mac database snapshot and sticker assets. [Desktop snapshot instructions](#whatsapp-desktop-snapshot) |
+| `signal` | A `signal.art/addstickers` link. The URL fragment authorizes pack decryption. Use `--ref-file /path/to/share-link.txt` to keep the full link out of the command line. [Signal pack sharing](https://signal.org/blog/make-privacy-stick/) |
+| `matrix` | `matrix:!room:example.org#my-pack`. Omit the fragment for the empty state key. Set `MATRIX_HOMESERVER` to your HTTPS server and set `MATRIX_ACCESS_TOKEN`. Client support and picker order depend on the client version. [Matrix image packs](https://spec.matrix.org/v1.19/client-server-api/#image-packs) |
+| `slack` | Comma-separated custom emoji names or `all` to select up to 500 workspace originals. Set `SLACK_BOT_TOKEN` with `emoji:read`. [Slack emoji list](https://docs.slack.dev/reference/methods/emoji.list/) |
+| `teams-api` | Comma-separated custom emoji names. Set `TEAMS_GRAPH_ACCESS_TOKEN` with the Graph beta custom emoji read permission. Graph beta is a preview. [Get custom emoji](https://learn.microsoft.com/en-us/graph/api/teamworkcustomemoji-get?view=graph-rest-beta) |
+
+For LINE, Viber, KakaoTalk, WeChat, Messages, Teams, Snapchat, Instagram, TikTok, Google Messages and GIPHY, the provider entry accepts local source images or creator archives. The pack and favorites libraries in those apps are outside the file-based transfer. `line-animated` is an additional LINE receiver profile.
+
+## Receivers
+
+| Receiver | Result |
+| --- | --- |
+| `files` | Portable ZIP with original assets, cover when available, and a manifest that preserves title, publisher, sequence, emoji and accessibility text. |
+| `mobile` | One normalized `.stickerfiesta` file for the Android or iPhone Files picker. |
+| `whatsapp` | Sticker Maker `.wastickers` archives. A WhatsApp pack holds 3–30 stickers. Sticker Fiesta preserves sequence across parts, pads a one- or two-sticker collection, and uses animated packs when the collection is mixed. [WhatsApp requirements](https://github.com/WhatsApp/stickers/blob/main/Android/README.md#sticker-art-and-app-requirements) |
+| `telegram` | Creates a regular set of up to 120. Use `--target OWNER_ID/SET_SHORT_NAME` with the full `_by_<bot_username>` suffix and `TELEGRAM_BOT_TOKEN`. Existing set names need a different target. The tool stages all sticker assets before creating the set. [Create sticker set](https://core.telegram.org/bots/api#createnewstickerset) |
+| `telegram-update` | Replaces the contents of an existing bot-managed regular set at the same `--target OWNER_ID/SET_SHORT_NAME`. Use the bot that created the set. The source supplies the complete desired membership, order, title and emoji. Keep a backup before replacing your set. If Telegram fails partway through, re-run with the same source to reconcile it. [Set update API](https://core.telegram.org/bots/api#replacestickerinset) |
+| `discord` | Adds custom server stickers individually. Set `DISCORD_BOT_TOKEN`, give the bot Create Guild Expressions, and use `--target SERVER_ID`. Available slots depend on boosts, and Lottie uploads require a Verified or Partnered server. If an upload stops partway, check the reported names against the server before trying again. [Discord sticker management](https://docs.discord.com/developers/resources/sticker#create-guild-sticker) |
+| `matrix` | Publishes or replaces one Matrix room image pack. Provide the room ID and state key through `--target`, plus the homeserver and token. The account needs permission to update the room's pack state. If the final publish fails, the previous room pack remains available and uploaded media can remain on the homeserver. The Matrix spec leaves display order up to the client. [Matrix image packs](https://spec.matrix.org/v1.19/client-server-api/#image-packs) |
+| `signal` | Creator ZIP containing ordered PNG or APNG files, cover, title and emoji metadata. Unzip and drag the files into Signal Desktop's pack creator. Each animation must be three seconds or shorter. [Signal creator](https://support.signal.org/hc/en-us/articles/360031836512-Stickers) |
+| `line` and `line-animated` | ZIP for LINE Creators Market. Static packs accept 8, 16, 24, 32, or 40 stickers. Animated packs accept 8, 16, or 24 and must meet the APNG frame and duration limits. Submit from the creator portal. [Static requirements](https://creator.line.me/en/guideline/sticker/) · [Animated requirements](https://creator.line.me/en/guideline/animationsticker/) |
+| `imessage` | Ordered Xcode sticker asset catalog. Add it to a Sticker Pack App or Messages extension and build it with your Apple signing configuration. [Apple asset requirements](https://developer.apple.com/documentation/messages/adding-your-sticker-packs-to-messages) |
+| `mobile` → Messages | Import the mobile file in a build with the Messages extension configured and tap **Add to Messages**. The collection appears in Sticker Fiesta's sticker browser in Messages. [iPhone setup](../ios/README.md#use-packs-in-messages) |
+| `slack-api` | Publishes individual custom emoji on Slack Enterprise. Set the organization admin OAuth token in `SLACK_ADMIN_TOKEN` with scope `admin.teams:write`. [Slack Enterprise handoff](#slack-enterprise) |
+| `giphy-api` | Uploads animated items with `GIPHY_API_KEY`. Set `--target` to comma-separated tags, or `-` for no tags. Optionally set an approved `GIPHY_CHANNEL`. Use your own artwork. Items get individual IDs. [GIPHY upload API](https://developers.giphy.com/docs/api/#upload-endpoint) |
+| `teams-api` | Graph beta uploads individual custom emoji. Specify `--target NAME_PREFIX` and use a token with the Graph beta custom emoji create permission. [Create custom emoji](https://learn.microsoft.com/en-us/graph/api/teamworkmessaging-post-customemojis?view=graph-rest-beta) |
+| `viber`, `kakao`, `wechat` | Artwork bundles with a manifest and instructions for the provider's manual creator. The creator owns submission, grouping and review. [Provider details](sticker-providers.md) |
+| `slack`, `teams`, `snapchat`, `instagram`, `tiktok`, `google-messages`, `giphy` | Artwork and instructions for manual item-by-item import or upload. These handoffs apply to custom emoji, overlays, Cutouts or similar individual items. [Provider details](sticker-providers.md) |
+
+## WhatsApp Business bot
+
+Use an authorized Meta business number and app. Set `WHATSAPP_APP_SECRET`, `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, `WHATSAPP_ACCESS_TOKEN`, and `WHATSAPP_PHONE_NUMBER_ID`. Forward the HTTPS origin's `/webhook` and `/download/` paths to the local service on `127.0.0.1:8766` through your reverse proxy. Subscribe the Meta app to WhatsApp messages. Configure the same verification token in Meta. Keep webhook query strings and download URLs out of proxy access logs. [Meta webhooks setup](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/)
+
+```sh
+python -m tools.sticker_fiesta whatsapp-bot \
+  --inbox ./exports/whatsapp-bot --public-base-url https://stickers.example.com
+```
+
+Send the number a public `wa.me/stickerpack/` link to receive a `.stickerfiesta` download. If a single received sticker still carries a catalog pack ID and matches that catalog's assets, the bot can recover the whole pack. Otherwise it returns a one-sticker file. For a private collection you have permission to transfer, send `collect My pack`, send up to 120 stickers in order, and send `finish`. Use `cancel` to clear a collection. Unfinished collections expire after 24 hours of inactivity. Open the returned file in Sticker Fiesta within one hour. Anyone holding that link can download it until it expires.
+
+The bot retries temporary delivery failures with the same reply and download link. A timeout after Meta accepted a message can produce a duplicate reply. If sending fails, you can send `finish` again while the collection remains open.
+
+## WhatsApp Business inbox
+
+With an authorized Meta business number and app, set `WHATSAPP_APP_SECRET` and `WHATSAPP_WEBHOOK_VERIFY_TOKEN`. Run the capture server and point your HTTPS reverse proxy and Meta messages subscription at its `/webhook` path. The service binds to loopback by default. It checks the signature before saving sticker media references and exact public pack links, deduplicates repeated events, and discards other chat content.
+
+```sh
+python -m tools.sticker_fiesta capture-whatsapp --inbox ./exports/whatsapp-inbox
+python -m tools.sticker_fiesta transfer \
+  --from whatsapp-business --ref ./exports/whatsapp-inbox/EVENT.json \
+  --to mobile --target ./exports/whatsapp-mobile
+```
+
+Use an actual inbox filename for `EVENT.json`, and set `WHATSAPP_ACCESS_TOKEN` to download sticker media. This mode is for operator-driven transfers. The bot and capture server have local protocol tests. Delivery and sticker metadata retention still need testing with a live Cloud API account. [Meta webhooks setup](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/)
+
+## WhatsApp desktop snapshot
+
+Use a stable, checkpointed copy of `Sticker.sqlite` and a copy of the matching sticker assets from your own WhatsApp for Mac data. Select one known pack ID in a local JSON descriptor. Paths are relative to the descriptor, or absolute. Sticker Fiesta validates the selected pack's assets and imports them in the stored order. The database schema may vary between WhatsApp versions. [Documented Sticker.sqlite schema](https://github.com/americo/whatsapp-cli/blob/876797297051ae984a0fd9d61936ce3932b0e2b1/docs/WHATSAPP.md#7-auxiliary-database-stickersqlite)
+
+```json
+{"database":"Sticker.sqlite","assets":"stickers","pack_id":"my-pack"}
+```
+
+```sh
+python -m tools.sticker_fiesta transfer --from whatsapp-desktop \
+  --ref snapshot.json --to mobile
+```
+
+## Slack Enterprise
+
+First use `--to slack` to prepare the source collection. Extract the bundle and host its `stickers-01/` folder under an HTTPS directory Slack can reach, so the first PNG would be at `https://art.example.com/my-pack/stickers-01/001.png`. Use the same source again with `--to slack-api --target https://art.example.com/my-pack`. The tool checks that each hosted file matches the prepared artwork before uploading any emoji. Slack reads those same URLs. [Slack Admin API](https://docs.slack.dev/reference/methods/admin.emoji.add/)
+
+## Add an adapter
+
+Source adapters return an ordered `Pack` containing metadata and sticker bytes. File receivers write their artifacts to the temporary directory supplied by the transfer engine. The engine records checksums and publishes the completed directory. API receivers take a platform target and return the confirmed destination identifier. Register the adapter with the CLI and cover its API contract with transport fixtures. [Pack model](../tools/sticker_fiesta/model.py) · [Provider registry](../tools/sticker_fiesta/__main__.py) · [File publication](../tools/sticker_fiesta/transfer.py)
