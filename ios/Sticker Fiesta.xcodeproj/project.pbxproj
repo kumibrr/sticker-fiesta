@@ -1,0 +1,611 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		03AA0CCDF01843FC841A6BA0 /* WussatCore in Frameworks */ = {isa = PBXBuildFile; productRef = F4D8D79E1A654640979DF335 /* WussatCore */; };
+		3CEBD3CDDCC54E28B7F20D09 /* FFmpegKitVideo in Frameworks */ = {isa = PBXBuildFile; productRef = 0ACE797D5DFD4876AD755058 /* FFmpegKitVideo */; };
+		7F51DA7817B6492385F20501 /* Lottie in Frameworks */ = {isa = PBXBuildFile; productRef = E947BE0FF3014A9595D9A7FC /* Lottie */; };
+		AD44066687264EF39634AC01 /* StickerFiestaImportWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = AD44066687264EF39634AC04 /* StickerFiestaImportWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		AD44066687264EF39634AC02 /* ImportActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD44066687264EF39634AC05 /* ImportActivityAttributes.swift */; };
+		AD44066687264EF39634AC03 /* ImportActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD44066687264EF39634AC05 /* ImportActivityAttributes.swift */; };
+		B1AE3F3B7C704CA1AA130001 /* StickerFiestaMessages.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B1AE3F3B7C704CA1AA130003 /* StickerFiestaMessages.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		B1AE3F3B7C704CA1AA130002 /* WussatCore in Frameworks */ = {isa = PBXBuildFile; productRef = B1AE3F3B7C704CA1AA13000D /* WussatCore */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		B1AE3F3B7C704CA1AA130005 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = CDDAD2C24ABC4BA885F88ABB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B1AE3F3B7C704CA1AA130009;
+			remoteInfo = StickerFiestaMessages;
+		};
+		AD44066687264EF39634AC06 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = CDDAD2C24ABC4BA885F88ABB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AD44066687264EF39634AC0B;
+			remoteInfo = StickerFiestaImportWidget;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		AD44066687264EF39634AC07 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				AD44066687264EF39634AC01 /* StickerFiestaImportWidget.appex in Embed App Extensions */,
+				B1AE3F3B7C704CA1AA130001 /* StickerFiestaMessages.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		3F3CE6E1D63E496F89088519 /* Sticker Fiesta.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Sticker Fiesta.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		AD44066687264EF39634AC04 /* StickerFiestaImportWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = StickerFiestaImportWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		AD44066687264EF39634AC05 /* ImportActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportActivityAttributes.swift; sourceTree = "<group>"; };
+		B1AE3F3B7C704CA1AA130003 /* StickerFiestaMessages.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = StickerFiestaMessages.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B1AE3F3B7C704CA1AA130004 /* MessagesAppGroup.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MessagesAppGroup.entitlements; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		B1AE3F3B7C704CA1AA130006 /* Exceptions for WussatMessages */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = B1AE3F3B7C704CA1AA130009 /* StickerFiestaMessages */;
+		};
+		8B792AFE13C4452BBDD731B1 /* Exceptions for Wussat */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 2D4A808EBE424887A57D3564 /* Sticker Fiesta */;
+		};
+		AD44066687264EF39634AC08 /* Exceptions for WussatImportWidget */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = AD44066687264EF39634AC0B /* StickerFiestaImportWidget */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		B1AE3F3B7C704CA1AA130007 /* WussatMessages */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				B1AE3F3B7C704CA1AA130006 /* Exceptions for WussatMessages */,
+			);
+			path = WussatMessages;
+			sourceTree = "<group>";
+		};
+		03CD9F47D1B04E7CB69715AF /* Wussat */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				8B792AFE13C4452BBDD731B1 /* Exceptions for Wussat */,
+			);
+			path = Wussat;
+			sourceTree = "<group>";
+		};
+		AD44066687264EF39634AC09 /* WussatImportWidget */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				AD44066687264EF39634AC08 /* Exceptions for WussatImportWidget */,
+			);
+			path = WussatImportWidget;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		B1AE3F3B7C704CA1AA130008 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B1AE3F3B7C704CA1AA130002 /* WussatCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F8820537F0B746D8B4E070D8 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				03AA0CCDF01843FC841A6BA0 /* WussatCore in Frameworks */,
+				3CEBD3CDDCC54E28B7F20D09 /* FFmpegKitVideo in Frameworks */,
+				7F51DA7817B6492385F20501 /* Lottie in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AD44066687264EF39634AC0C /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		302D92295D7E4315AAB46A9B = {
+			isa = PBXGroup;
+			children = (
+				03CD9F47D1B04E7CB69715AF /* Wussat */,
+				AD44066687264EF39634AC09 /* WussatImportWidget */,
+				B1AE3F3B7C704CA1AA130007 /* WussatMessages */,
+				AD44066687264EF39634AC0A /* Shared */,
+				B5A5AEF375884F19A9DD7C94 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		B5A5AEF375884F19A9DD7C94 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				3F3CE6E1D63E496F89088519 /* Sticker Fiesta.app */,
+				AD44066687264EF39634AC04 /* StickerFiestaImportWidget.appex */,
+				B1AE3F3B7C704CA1AA130003 /* StickerFiestaMessages.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		AD44066687264EF39634AC0A /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				AD44066687264EF39634AC05 /* ImportActivityAttributes.swift */,
+				B1AE3F3B7C704CA1AA130004 /* MessagesAppGroup.entitlements */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		2D4A808EBE424887A57D3564 /* Sticker Fiesta */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 2D4DAF7C1F7649F587F3ADA1 /* Build configuration list for PBXNativeTarget "Sticker Fiesta" */;
+			buildPhases = (
+				5DEFDC74D9A44E91BBE1349D /* Sources */,
+				F8820537F0B746D8B4E070D8 /* Frameworks */,
+				42B48AC95F6648F7BBE18023 /* Resources */,
+				AD44066687264EF39634AC07 /* Embed App Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AD44066687264EF39634AC10 /* PBXTargetDependency */,
+				B1AE3F3B7C704CA1AA13000C /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				03CD9F47D1B04E7CB69715AF /* Wussat */,
+			);
+			name = "Sticker Fiesta";
+			packageProductDependencies = (
+				F4D8D79E1A654640979DF335 /* WussatCore */,
+				0ACE797D5DFD4876AD755058 /* FFmpegKitVideo */,
+				E947BE0FF3014A9595D9A7FC /* Lottie */,
+			);
+			productName = "Sticker Fiesta";
+			productReference = 3F3CE6E1D63E496F89088519 /* Sticker Fiesta.app */;
+			productType = "com.apple.product-type.application";
+		};
+		AD44066687264EF39634AC0B /* StickerFiestaImportWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AD44066687264EF39634AC13 /* Build configuration list for PBXNativeTarget "StickerFiestaImportWidget" */;
+			buildPhases = (
+				AD44066687264EF39634AC0E /* Sources */,
+				AD44066687264EF39634AC0C /* Frameworks */,
+				AD44066687264EF39634AC0D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				AD44066687264EF39634AC09 /* WussatImportWidget */,
+			);
+			name = StickerFiestaImportWidget;
+			packageProductDependencies = (
+			);
+			productName = StickerFiestaImportWidget;
+			productReference = AD44066687264EF39634AC04 /* StickerFiestaImportWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		B1AE3F3B7C704CA1AA130009 /* StickerFiestaMessages */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B1AE3F3B7C704CA1AA130010 /* Build configuration list for PBXNativeTarget "StickerFiestaMessages" */;
+			buildPhases = (
+				B1AE3F3B7C704CA1AA13000A /* Sources */,
+				B1AE3F3B7C704CA1AA130008 /* Frameworks */,
+				B1AE3F3B7C704CA1AA13000B /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				B1AE3F3B7C704CA1AA130007 /* WussatMessages */,
+			);
+			name = StickerFiestaMessages;
+			packageProductDependencies = (
+				B1AE3F3B7C704CA1AA13000D /* WussatCore */,
+			);
+			productName = StickerFiestaMessages;
+			productReference = B1AE3F3B7C704CA1AA130003 /* StickerFiestaMessages.appex */;
+			productType = "com.apple.product-type.app-extension.messages";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		CDDAD2C24ABC4BA885F88ABB /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					2D4A808EBE424887A57D3564 = {
+						CreatedOnToolsVersion = 16.0;
+						SystemCapabilities = {
+							com.apple.BackgroundModes = {
+								enabled = 1;
+							};
+						};
+					};
+					AD44066687264EF39634AC0B = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					B1AE3F3B7C704CA1AA130009 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = D562C9DB27C84DCABD4D8BA9 /* Build configuration list for PBXProject "Sticker Fiesta" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 302D92295D7E4315AAB46A9B;
+			packageReferences = (
+				1A18A6F477DA47D6AA0A0192 /* XCLocalSwiftPackageReference "Core" */,
+				18C4D15E5785488C9F24E47C /* XCLocalSwiftPackageReference "FFmpegKitVideo" */,
+				42A7A73894EA4F50897DC723 /* XCRemoteSwiftPackageReference "lottie-ios" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = B5A5AEF375884F19A9DD7C94 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				2D4A808EBE424887A57D3564 /* Sticker Fiesta */,
+				AD44066687264EF39634AC0B /* StickerFiestaImportWidget */,
+				B1AE3F3B7C704CA1AA130009 /* StickerFiestaMessages */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		B1AE3F3B7C704CA1AA13000B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		42B48AC95F6648F7BBE18023 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AD44066687264EF39634AC0D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B1AE3F3B7C704CA1AA13000A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5DEFDC74D9A44E91BBE1349D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AD44066687264EF39634AC02 /* ImportActivityAttributes.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AD44066687264EF39634AC0E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AD44066687264EF39634AC03 /* ImportActivityAttributes.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		B1AE3F3B7C704CA1AA13000C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B1AE3F3B7C704CA1AA130009 /* StickerFiestaMessages */;
+			targetProxy = B1AE3F3B7C704CA1AA130005 /* PBXContainerItemProxy */;
+		};
+		AD44066687264EF39634AC10 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AD44066687264EF39634AC0B /* StickerFiestaImportWidget */;
+			targetProxy = AD44066687264EF39634AC06 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		4FC570DA21F349C99FE794EF /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0.1;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				WUSSAT_BUNDLE_IDENTIFIER = dev.wussat.stickers;
+				WUSSAT_MESSAGES_APP_GROUP = "";
+				WUSSAT_MESSAGES_ENTITLEMENTS = "";
+			};
+			name = Debug;
+		};
+		7B2E40742ACB4E168E72F14A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0.1;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				WUSSAT_BUNDLE_IDENTIFIER = dev.wussat.stickers;
+				WUSSAT_MESSAGES_APP_GROUP = "";
+				WUSSAT_MESSAGES_ENTITLEMENTS = "";
+			};
+			name = Release;
+		};
+		BB529D370F9E4E84A08566B7 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "$(WUSSAT_MESSAGES_ENTITLEMENTS)";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Wussat/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WUSSAT_BUNDLE_IDENTIFIER)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		231CDF52A4FB4D93AD4BC463 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "$(WUSSAT_MESSAGES_ENTITLEMENTS)";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Wussat/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WUSSAT_BUNDLE_IDENTIFIER)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		AD44066687264EF39634AC11 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WussatImportWidget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WUSSAT_BUNDLE_IDENTIFIER).ImportWidget";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		AD44066687264EF39634AC12 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WussatImportWidget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WUSSAT_BUNDLE_IDENTIFIER).ImportWidget";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		B1AE3F3B7C704CA1AA13000E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = "$(WUSSAT_MESSAGES_ENTITLEMENTS)";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WussatMessages/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WUSSAT_BUNDLE_IDENTIFIER).Messages";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		B1AE3F3B7C704CA1AA13000F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = "$(WUSSAT_MESSAGES_ENTITLEMENTS)";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WussatMessages/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WUSSAT_BUNDLE_IDENTIFIER).Messages";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		B1AE3F3B7C704CA1AA130010 /* Build configuration list for PBXNativeTarget "StickerFiestaMessages" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B1AE3F3B7C704CA1AA13000E /* Debug */,
+				B1AE3F3B7C704CA1AA13000F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		2D4DAF7C1F7649F587F3ADA1 /* Build configuration list for PBXNativeTarget "Sticker Fiesta" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BB529D370F9E4E84A08566B7 /* Debug */,
+				231CDF52A4FB4D93AD4BC463 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D562C9DB27C84DCABD4D8BA9 /* Build configuration list for PBXProject "Sticker Fiesta" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4FC570DA21F349C99FE794EF /* Debug */,
+				7B2E40742ACB4E168E72F14A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AD44066687264EF39634AC13 /* Build configuration list for PBXNativeTarget "StickerFiestaImportWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AD44066687264EF39634AC11 /* Debug */,
+				AD44066687264EF39634AC12 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		1A18A6F477DA47D6AA0A0192 /* XCLocalSwiftPackageReference "Core" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Core;
+		};
+		18C4D15E5785488C9F24E47C /* XCLocalSwiftPackageReference "FFmpegKitVideo" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = FFmpegKitVideo;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		42A7A73894EA4F50897DC723 /* XCRemoteSwiftPackageReference "lottie-ios" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/airbnb/lottie-ios.git";
+			requirement = {
+				kind = exactVersion;
+				version = 4.6.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		B1AE3F3B7C704CA1AA13000D /* WussatCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1A18A6F477DA47D6AA0A0192 /* XCLocalSwiftPackageReference "Core" */;
+			productName = WussatCore;
+		};
+		F4D8D79E1A654640979DF335 /* WussatCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1A18A6F477DA47D6AA0A0192 /* XCLocalSwiftPackageReference "Core" */;
+			productName = WussatCore;
+		};
+		0ACE797D5DFD4876AD755058 /* FFmpegKitVideo */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 18C4D15E5785488C9F24E47C /* XCLocalSwiftPackageReference "FFmpegKitVideo" */;
+			productName = FFmpegKitVideo;
+		};
+		E947BE0FF3014A9595D9A7FC /* Lottie */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 42A7A73894EA4F50897DC723 /* XCRemoteSwiftPackageReference "lottie-ios" */;
+			productName = Lottie;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = CDDAD2C24ABC4BA885F88ABB /* Project object */;
+}

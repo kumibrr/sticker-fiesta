@@ -1,0 +1,7 @@
+Sticker Fiesta uses Lottie iOS 4.6.1 under the Apache License, Version 2.0.
+Copyright Airbnb, Inc.
+Source: https://github.com/airbnb/lottie-ios/tree/4.6.1
+
+Sticker Fiesta uses FFmpegKit Video 8.1.3 as unmodified dynamic frameworks.
+Each framework includes its license text and notices.
+Source and release: https://github.com/sk3llo/ffmpeg_kit_flutter/releases/tag/8.1.3-video
