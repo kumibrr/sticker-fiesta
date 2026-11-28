@@ -1,0 +1,15 @@
+.gradle/
+/local.properties
+/exports/
+/dist/
+**/build/
+__pycache__/
+.venv/
+*.jks
+*.keystore
+
+# Xcode and SwiftPM
+**/.build/
+**/DerivedData/
+**/xcuserdata/
+*.xcuserstate

@@ -1,0 +1,11 @@
+Sticker Fiesta uses Lottie Android 6.7.1, copyright Airbnb, Inc., under Apache 2.0.
+Source for this version: https://github.com/airbnb/lottie-android/tree/v6.7.1
+
+Sticker Fiesta dynamically loads FFmpegKit Video 8.1.9 (dev.ffmpegkit-maintained),
+distributed under LGPL 3.0. Build scripts, corresponding source and release:
+https://github.com/ffmpegkit-maintained/ffmpeg/tree/v8.1.9-lts-android
+https://github.com/ffmpegkit-maintained/ffmpeg/releases/tag/v8.1.9-lts-android
+The app includes the upstream binaries without modification.
+
+The Sticker Fiesta application can be rebuilt from its accompanying Gradle project
+with a modified, interface-compatible copy of these shared libraries.

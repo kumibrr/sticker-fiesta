@@ -1,0 +1,237 @@
+package dev.wussat.stickers;
+
+import android.content.Context;
+import android.util.AtomicFile;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+final class PackStore {
+    static final String DEFAULT_PUBLISHER = "Sticker Fiesta";
+
+    record Sticker(String file, String emoji) {}
+    record Pack(String id, String title, String version, boolean animated, String tray,
+                List<Sticker> stickers, String publisher) {
+        Pack(String id, String title, String version, boolean animated, String tray,
+             List<Sticker> stickers) {
+            this(id, title, version, animated, tray, stickers, DEFAULT_PUBLISHER);
+        }
+    }
+    record Source(String name, String title, long checkedAt, String error,
+                  int retiredParts, List<Pack> packs) {
+        boolean isFile() {
+            return FILE_SOURCE.matcher(name).matches();
+        }
+    }
+
+    static final String FILE_SOURCE_NAME = "file_[0-9a-f]{64}";
+    static final String SOURCE_NAME = "[a-z0-9_]{1,64}|" + FILE_SOURCE_NAME;
+    private static final Pattern FILE_SOURCE = Pattern.compile(FILE_SOURCE_NAME);
+    private static final Pattern SOURCE_DIRECTORY = Pattern.compile(SOURCE_NAME);
+    private static final Object LOCK = new Object();
+    private final File root;
+
+    PackStore(Context context) {
+        root = new File(context.getFilesDir(), "sources");
+    }
+
+    Source find(String name) {
+        synchronized (LOCK) {
+            return read(directory(name));
+        }
+    }
+
+    List<Source> list() {
+        synchronized (LOCK) {
+            List<Source> sources = new ArrayList<>();
+            File[] directories = root.listFiles(file -> file.isDirectory()
+                    && SOURCE_DIRECTORY.matcher(file.getName()).matches());
+            if (directories != null) {
+                for (File directory : directories) {
+                    Source source = read(directory);
+                    if (source != null) {
+                        sources.add(source);
+                    }
+                }
+            }
+            sources.sort(Comparator.comparing(Source::title, String.CASE_INSENSITIVE_ORDER)
+                    .thenComparing(Source::name));
+            return sources;
+        }
+    }
+
+    static Source pending(String name) {
+        return new Source(name, name, 0, "", 0, Collections.emptyList());
+    }
+
+    List<Source> tracked() {
+        List<Source> sources = list();
+        sources.removeIf(Source::isFile);
+        return sources;
+    }
+
+    void write(Source source) throws IOException {
+        synchronized (LOCK) {
+            File directory = directory(source.name());
+            if (!directory.isDirectory() && !directory.mkdirs()) {
+                throw new IOException("Could not create storage for the sticker pack.");
+            }
+
+            byte[] bytes;
+            try {
+                bytes = serialize(source).toString().getBytes(StandardCharsets.UTF_8);
+            } catch (JSONException error) {
+                throw new IOException("Could not save the sticker pack metadata.", error);
+            }
+
+            AtomicFile file = new AtomicFile(new File(directory, "index.json"));
+            FileOutputStream output = file.startWrite();
+            try {
+                output.write(bytes);
+                file.finishWrite(output);
+            } catch (IOException error) {
+                file.failWrite(output);
+                throw error;
+            }
+        }
+    }
+
+    void installFile(Source source, Map<String, File> assets) throws IOException {
+        synchronized (LOCK) {
+            File directory = mediaDirectory(source.name());
+            List<File> installed = new ArrayList<>();
+            try {
+                for (var entry : assets.entrySet()) {
+                    File target = asset(source.name(), entry.getKey());
+                    if (target.isFile()) continue;
+                    File temporary = File.createTempFile(".import-", ".tmp", directory);
+                    try {
+                        Files.copy(entry.getValue().toPath(), temporary.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                        if (!temporary.renameTo(target)) {
+                            throw new IOException("Could not save a sticker from the pack file.");
+                        }
+                        installed.add(target);
+                    } finally {
+                        temporary.delete();
+                    }
+                }
+                write(source);
+            } catch (IOException error) {
+                for (File file : installed) file.delete();
+                throw error;
+            }
+        }
+    }
+
+    File mediaDirectory(String name) throws IOException {
+        File directory = new File(directory(name), "media");
+        if (!directory.isDirectory() && !directory.mkdirs()) {
+            throw new IOException("Could not create storage for sticker images.");
+        }
+        return directory;
+    }
+
+    File asset(String name, String filename) {
+        if (!filename.matches("(sticker-[0-9a-f]{64}\\.webp|tray-[0-9a-f]{64}\\.png)")) {
+            throw new IllegalArgumentException("Invalid sticker asset name");
+        }
+        return new File(new File(directory(name), "media"), filename);
+    }
+
+    void remove(String name) throws IOException {
+        synchronized (LOCK) {
+            File directory = directory(name);
+            if (!directory.exists()) {
+                return;
+            }
+            // Hide the source from the library and provider before deleting its assets.
+            File removed = new File(root, ".removed-" + java.util.UUID.randomUUID());
+            if (!directory.renameTo(removed)) {
+                throw new IOException("Could not remove this pack.");
+            }
+            delete(removed);
+        }
+    }
+
+    private static void delete(File file) {
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                delete(child);
+            }
+        }
+        if (!file.delete()) {
+            Log.w("Wussat", "Could not remove an unused sticker file");
+        }
+    }
+
+    private File directory(String name) {
+        String normalized = name.toLowerCase(Locale.ROOT);
+        if (!SOURCE_DIRECTORY.matcher(normalized).matches()) {
+            throw new IllegalArgumentException("Invalid sticker source name");
+        }
+        return new File(root, normalized);
+    }
+
+    private Source read(File directory) {
+        File index = new File(directory, "index.json");
+        if (!index.isFile() && !new File(directory, "index.json.bak").exists()) {
+            return null;
+        }
+        try {
+            AtomicFile file = new AtomicFile(index);
+            JSONObject json = new JSONObject(new String(file.readFully(), StandardCharsets.UTF_8));
+            List<Pack> packs = new ArrayList<>();
+            JSONArray packRows = json.getJSONArray("packs");
+            for (int i = 0; i < packRows.length(); i++) {
+                JSONObject pack = packRows.getJSONObject(i);
+                JSONArray stickerRows = pack.getJSONArray("stickers");
+                List<Sticker> stickers = new ArrayList<>();
+                for (int j = 0; j < stickerRows.length(); j++) {
+                    JSONObject sticker = stickerRows.getJSONObject(j);
+                    stickers.add(new Sticker(sticker.getString("file"), sticker.getString("emoji")));
+                }
+                packs.add(new Pack(pack.getString("id"), pack.getString("title"), pack.getString("version"),
+                        pack.getBoolean("animated"), pack.getString("tray"), stickers,
+                        pack.optString("publisher", DEFAULT_PUBLISHER)));
+            }
+            return new Source(json.getString("name"), json.getString("title"),
+                    json.getLong("checked_at"), json.getString("error"), json.optInt("retired_parts"), packs);
+        } catch (IOException | JSONException error) {
+            Log.w("Wussat", "Could not read saved sticker pack metadata", error);
+            return null;
+        }
+    }
+
+    private static JSONObject serialize(Source source) throws JSONException {
+        JSONArray packs = new JSONArray();
+        for (Pack pack : source.packs()) {
+            JSONArray stickers = new JSONArray();
+            for (Sticker sticker : pack.stickers()) {
+                stickers.put(new JSONObject().put("file", sticker.file()).put("emoji", sticker.emoji()));
+            }
+            packs.put(new JSONObject().put("id", pack.id()).put("title", pack.title())
+                    .put("version", pack.version()).put("animated", pack.animated())
+                    .put("tray", pack.tray()).put("stickers", stickers).put("publisher", pack.publisher()));
+        }
+        return new JSONObject().put("name", source.name()).put("title", source.title())
+                .put("checked_at", source.checkedAt()).put("error", source.error())
+                .put("retired_parts", source.retiredParts()).put("packs", packs);
+    }
+}

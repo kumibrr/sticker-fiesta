@@ -1,0 +1,5 @@
+<resources>
+    <style name="WussatTheme" parent="WussatBaseTheme">
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>
