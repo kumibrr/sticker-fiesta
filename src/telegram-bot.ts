@@ -25,7 +25,7 @@ Open .wastickers in Sticker Maker Studio (iOS) or Sticker Maker (Android) to add
 type ChatId = number | string;
 interface TelegramMessage {
   chat?: { id?: ChatId };
-  from?: { id?: number };
+  from?: { id?: number; username?: string; first_name?: string; last_name?: string };
   message_id?: number;
   text?: string;
   sticker?: { set_name?: string };
@@ -215,7 +215,32 @@ export class StickerFiestaBot {
     const scope = { chatId: String(chatId) };
 
     switch (command) {
-      case "/start":
+      case "/start": {
+        const loginMatch = /^login_([A-Za-z0-9_-]{16,64})$/.exec(args[0] ?? "");
+        if (loginMatch) {
+          const userId = message.from?.id;
+          if (typeof userId !== "number" || !Number.isSafeInteger(userId) || userId <= 0) {
+            await send("Could not identify your Telegram account. Try signing in again from Sticker Fiesta.");
+            return;
+          }
+          const fullName = [message.from?.first_name, message.from?.last_name]
+            .filter((part): part is string => typeof part === "string" && Boolean(part.trim()))
+            .join(" ");
+          const approved = this.store.approveAuthChallenge(loginMatch[1], {
+            id: userId,
+            username: message.from?.username,
+            name: fullName,
+          });
+          if (approved) {
+            await send("Signed in to Sticker Fiesta. Return to the app to finish connecting.");
+          } else {
+            await send("This sign-in link has expired. Return to Sticker Fiesta and tap Connect with Telegram again.");
+          }
+          return;
+        }
+        await send(HELP_TEXT);
+        return;
+      }
       case "/help":
         await send(HELP_TEXT);
         return;
@@ -406,6 +431,9 @@ export async function serveTelegramBot(dataDir: string, { allowedUsersRaw, check
   const shutdown = onShutdown(controller);
   try {
     const me = await client.call("getMe", { method: "GET" }) as { username?: string } | null;
+    if (typeof me?.username === "string" && /^[a-zA-Z0-9_]+$/.test(me.username)) {
+      store.setState("telegram_bot_username", me.username);
+    }
     console.log(`Sticker Fiesta Telegram bot listening as @${me?.username ?? "bot"}`);
     await startBotLoop(new StickerFiestaBot(store, client, { allowedUsers }), {
       signal: controller.signal, checkIntervalMinutes,

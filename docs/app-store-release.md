@@ -21,6 +21,7 @@ Open `ios/Sticker Fiesta.xcodeproj` in Xcode 16 or later:
    - `WUSSAT_BUNDLE_IDENTIFIER` = `com.yourname.stickerfiesta`
    - `WUSSAT_MESSAGES_APP_GROUP` = `group.com.yourname.stickerfiesta.messages`
    - `WUSSAT_MESSAGES_ENTITLEMENTS` = `Shared/MessagesAppGroup.entitlements`
+   - `WUSSAT_SERVER_URL` = `https://your-sticker-fiesta-server.example.com` (optional; pre-fills the server URL so users only tap **Connect with Telegram**)
 2. Under **Signing & Capabilities**, select your Apple Developer Team for all three targets:
    - `Sticker Fiesta`
    - `StickerFiestaImportWidget`

@@ -39,6 +39,9 @@ final class WussatDelegate: NSObject, UIApplicationDelegate {
 final class LibraryModel: ObservableObject {
     @Published private(set) var collections: [StickerCollection] = []
     @Published private(set) var connected = false
+    @Published private(set) var connectedAccount: String?
+    @Published private(set) var serverAddress: String = ""
+    @Published private(set) var pendingLogin: TelegramLoginChallenge?
     @Published private(set) var syncLabel: String?
     @Published private(set) var notice: String?
     @Published var errorMessage: String?
@@ -46,10 +49,12 @@ final class LibraryModel: ObservableObject {
     private let messagesStore = MessagesStickerStore.configured()
     private let messagesExporter = MessagesExporter()
     private var waitingForCurrentAction: [CheckedContinuation<Void, Never>] = []
+    private var loginPollTask: Task<Void, Never>?
 
     var working: Bool { syncLabel != nil }
     var supportsMessages: Bool { messagesStore != nil }
     var trackedSets: [StickerCollection] { collections.filter { !$0.isFileImport } }
+    var hasBundledServerURL: Bool { AppRuntime.bundledServerURL != nil }
 
     func load() async {
         await reload()
@@ -90,19 +95,88 @@ final class LibraryModel: ObservableObject {
         return imported ? collectionID : nil
     }
 
-    func setToken(_ token: String) async -> Bool {
-        await perform("Checking the Telegram token…") {
-            let client = try TelegramClient(token: token)
-            try await client.checkToken()
-            try BotToken.store(token.trimmingCharacters(in: .whitespacesAndNewlines))
-            return "Telegram bot connected."
+    func startTelegramSignIn(serverInput: String, onConnected: @escaping () -> Void) async -> URL? {
+        cancelTelegramSignIn()
+        errorMessage = nil
+        notice = nil
+        let targetRaw = AppRuntime.bundledServerURL?.absoluteString ?? serverInput
+        let parsedURL: URL
+        do {
+            parsedURL = try ServerURL.parse(targetRaw)
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+
+        syncLabel = "Starting Telegram sign-in…"
+        let client = StickerFiestaServerClient(baseURL: parsedURL)
+        do {
+            let challenge = try await client.startTelegramLogin()
+            syncLabel = nil
+            pendingLogin = challenge
+            serverAddress = parsedURL.absoluteString
+            beginPollingLogin(client: client, challenge: challenge, onConnected: onConnected)
+            return challenge.botURL
+        } catch {
+            syncLabel = nil
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    func cancelTelegramSignIn() {
+        loginPollTask?.cancel()
+        loginPollTask = nil
+        pendingLogin = nil
+    }
+
+    private func beginPollingLogin(client: StickerFiestaServerClient, challenge: TelegramLoginChallenge,
+                                   onConnected: @escaping () -> Void) {
+        loginPollTask?.cancel()
+        loginPollTask = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled {
+                do {
+                    let result = try await client.pollTelegramLogin(nonce: challenge.nonce)
+                    switch result {
+                    case .pending:
+                        try await Task.sleep(for: .seconds(1.5))
+                    case .approved(let token, let user):
+                        try ServerSessionStore.store(ServerSession(
+                            serverURL: client.baseURL.absoluteString,
+                            sessionToken: token,
+                            displayName: user.displayName
+                        ))
+                        self.pendingLogin = nil
+                        self.loginPollTask = nil
+                        self.notice = "Signed in as \(user.displayName)."
+                        await self.reload()
+                        onConnected()
+                        return
+                    case .expired:
+                        self.pendingLogin = nil
+                        self.loginPollTask = nil
+                        self.errorMessage = "Sign-in expired. Tap Connect with Telegram to try again."
+                        return
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    try? await Task.sleep(for: .seconds(2))
+                }
+            }
         }
     }
 
     func disconnect() async {
-        _ = await perform("Disconnecting Telegram…") {
-            try BotToken.remove()
-            return "Telegram bot disconnected."
+        cancelTelegramSignIn()
+        _ = await perform("Signing out…") {
+            if let existing = try? ServerSessionStore.read(),
+               let url = URL(string: existing.serverURL) {
+                try? await StickerFiestaServerClient(baseURL: url, sessionToken: existing.sessionToken).logout()
+            }
+            try ServerSessionStore.remove()
+            return "Signed out of Telegram."
         }
     }
 
@@ -203,7 +277,14 @@ final class LibraryModel: ObservableObject {
             let library = try AppRuntime.library.get()
             collections = try await library.collections()
             await ImportLiveActivity.refresh(from: library)
-            connected = try BotToken.read() != nil
+            let session = try ServerSessionStore.read()
+            connected = session != nil
+            connectedAccount = session?.displayName
+            if let session {
+                serverAddress = session.serverURL
+            } else if serverAddress.isEmpty, let bundled = AppRuntime.bundledServerURL {
+                serverAddress = bundled.absoluteString
+            }
             AppRuntime.scheduleBackground(enabled: connected && !trackedSets.isEmpty)
         } catch {
             errorMessage = error.localizedDescription
@@ -236,14 +317,20 @@ final class LibraryModel: ObservableObject {
     }
 }
 
-private enum BotToken {
+private struct ServerSession: Codable {
+    let serverURL: String
+    let sessionToken: String
+    let displayName: String
+}
+
+private enum ServerSessionStore {
     private static let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: "dev.wussat.stickers",
-        kSecAttrAccount as String: "telegram-bot"
+        kSecAttrAccount as String: "telegram-session"
     ]
 
-    static func read() throws -> String? {
+    static func read() throws -> ServerSession? {
         var request = query
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -251,14 +338,14 @@ private enum BotToken {
         let status = SecItemCopyMatching(request as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data,
-              let token = String(data: data, encoding: .utf8) else {
-            throw WussatError.failure("Could not read the Telegram token from Keychain.")
+              let session = try? JSONDecoder().decode(ServerSession.self, from: data) else {
+            throw WussatError.failure("Could not read your Telegram session from Keychain.")
         }
-        return token
+        return session
     }
 
-    static func store(_ token: String) throws {
-        let data = Data(token.utf8)
+    static func store(_ session: ServerSession) throws {
+        let data = try JSONEncoder().encode(session)
         let attributes = [kSecValueData as String: data]
         var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
@@ -268,14 +355,14 @@ private enum BotToken {
             status = SecItemAdd(item as CFDictionary, nil)
         }
         guard status == errSecSuccess else {
-            throw WussatError.failure("Could not save the Telegram token to Keychain.")
+            throw WussatError.failure("Could not save your Telegram session to Keychain.")
         }
     }
 
     static func remove() throws {
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw WussatError.failure("Could not remove the Telegram token from Keychain.")
+            throw WussatError.failure("Could not remove your Telegram session from Keychain.")
         }
     }
 }
@@ -284,6 +371,12 @@ private enum BotToken {
 private enum AppRuntime {
     static let backgroundID = "dev.wussat.stickers.refresh"
     static let interval: TimeInterval = 6 * 60 * 60
+    static let bundledServerURL: URL? = {
+        guard let raw = Bundle.main.object(forInfoDictionaryKey: "StickerFiestaServerURL") as? String else {
+            return nil
+        }
+        return try? ServerURL.parse(raw)
+    }()
     static let library: Result<StickerLibrary, Error> = Result {
         let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                   appropriateFor: nil, create: true)
@@ -295,15 +388,16 @@ private enum AppRuntime {
         return library
     }
 
-    static func feed() throws -> TelegramClient {
-        guard let token = try BotToken.read() else {
-            throw WussatError.failure("Connect a Telegram bot in Settings first.")
+    static func feed() throws -> any StickerFeed {
+        guard let session = try ServerSessionStore.read(),
+              let url = URL(string: session.serverURL) else {
+            throw WussatError.failure("Sign in with Telegram in Settings first.")
         }
-        return try TelegramClient(token: token)
+        return StickerFiestaServerClient(baseURL: url, sessionToken: session.sessionToken)
     }
 
     static func sync(_ sources: [StickerCollection], library: StickerLibrary,
-                     feed: TelegramClient) async throws -> Int {
+                     feed: any StickerFeed) async throws -> Int {
         var failures = 0
         for source in sources {
             try Task.checkCancellation()
@@ -329,7 +423,7 @@ private enum AppRuntime {
         BGTaskScheduler.shared.getPendingTaskRequests { requests in
             Task { @MainActor in
                 guard !requests.contains(where: { $0.identifier == backgroundID }),
-                      (try? BotToken.read()) != nil else { return }
+                      (try? ServerSessionStore.read()) != nil else { return }
                 let request = BGProcessingTaskRequest(identifier: backgroundID)
                 request.earliestBeginDate = Date().addingTimeInterval(interval)
                 request.requiresNetworkConnectivity = true
@@ -347,13 +441,13 @@ private enum AppRuntime {
             do {
                 let library = try Self.library.get()
                 let sources = try await library.collections().filter { !$0.isFileImport }
-                let token = try BotToken.read()
-                scheduleBackground(enabled: token != nil && !sources.isEmpty)
-                guard let token, !sources.isEmpty else {
+                let session = try ServerSessionStore.read()
+                scheduleBackground(enabled: session != nil && !sources.isEmpty)
+                guard let session, let url = URL(string: session.serverURL), !sources.isEmpty else {
                     processing.setTaskCompleted(success: true)
                     return
                 }
-                let client = try TelegramClient(token: token)
+                let client = StickerFiestaServerClient(baseURL: url, sessionToken: session.sessionToken)
                 let failures = try await sync(sources, library: library, feed: client)
                 await ImportLiveActivity.refresh(from: library)
                 processing.setTaskCompleted(success: failures == 0)

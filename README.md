@@ -38,7 +38,7 @@ Open the resulting `pack.stickerfiesta` from `exports/transfers/` with Sticker F
 ## Android
 
 1. Install the signed **Sticker-Fiesta.apk** from `dist/`. Sticker Fiesta supports 64-bit Android 8.0 and later. Install WhatsApp or WhatsApp Business on the same device.
-2. In Sticker Fiesta, open **Settings → Open BotFather**. In Telegram, send BotFather `/newbot`, follow its prompts, and paste the resulting token in Sticker Fiesta. Use a dedicated bot. Sticker Fiesta uses the official Telegram Bot API for pack metadata and files and holds the token in private app storage with backups disabled. [Telegram bot setup](https://core.telegram.org/bots/tutorial#obtain-your-bot-token)
+2. In Sticker Fiesta, open **Settings → Connect with Telegram**, then tap **Start** in the Sticker Fiesta Telegram bot to sign in. Your Telegram bot token stays on the Sticker Fiesta server and the app stores only your session token in private app storage with backups disabled. To bake a default server URL into an APK, pass `-PstickerFiestaServerUrl=https://your-server.example.com` to Gradle.
 3. Paste a link such as `https://t.me/addstickers/HotCherry` and tap **Track pack**. You can also share a Telegram pack link to Sticker Fiesta or enter its short name.
 4. Tap **Add to WhatsApp** and confirm **Add** in WhatsApp. This imports all stickers in that pack together.
 

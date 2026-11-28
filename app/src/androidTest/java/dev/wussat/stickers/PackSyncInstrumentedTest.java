@@ -103,10 +103,10 @@ public class PackSyncInstrumentedTest {
 
     @Test public void backgroundChecksArePersistedForTrackedSources() throws Exception {
         String name = "WussatJobFixture";
-        String previousToken = SyncEngine.token(context);
+        SyncEngine.Session previousSession = SyncEngine.session(context);
         try {
             store.write(PackStore.pending(name));
-            SyncEngine.saveToken(context, "test-token");
+            SyncEngine.saveSession(context, new SyncEngine.Session("https://stickers.example.com", "test-session", "@fixture"));
             SyncJob.schedule(context);
             JobScheduler scheduler = context.getSystemService(JobScheduler.class);
             JobInfo scheduled = scheduler.getAllPendingJobs().stream()
@@ -116,7 +116,7 @@ public class PackSyncInstrumentedTest {
             assertTrue(scheduled.isPersisted());
         } finally {
             store.remove(name);
-            SyncEngine.saveToken(context, previousToken);
+            SyncEngine.saveSession(context, previousSession);
             SyncJob.schedule(context);
         }
     }

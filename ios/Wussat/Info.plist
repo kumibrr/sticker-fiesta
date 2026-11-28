@@ -66,6 +66,8 @@
 	<true/>
 	<key>StickerFiestaMessagesAppGroup</key>
 	<string>$(WUSSAT_MESSAGES_APP_GROUP)</string>
+	<key>StickerFiestaServerURL</key>
+	<string>$(WUSSAT_SERVER_URL)</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

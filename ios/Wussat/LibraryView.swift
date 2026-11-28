@@ -117,7 +117,7 @@ struct LibraryView: View {
             .controlSize(.large)
             .disabled(model.working || link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             if !model.connected {
-                Text("Connect a Telegram bot to fetch sticker sets.")
+                Text("Sign in with Telegram in Settings to fetch sticker sets.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -458,22 +458,48 @@ private struct TelegramSettingsView: View {
     @ObservedObject var model: LibraryModel
     let onConnect: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var token = ""
+    @Environment(\.openURL) private var openURL
+    @State private var serverInput = ""
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Text("Create a bot with BotFather using /newbot. Sticker Fiesta saves its token in this iPhone’s Keychain.")
-                    Link("Open BotFather", destination: URL(string: "https://t.me/BotFather")!)
-                    SecureField(model.connected ? "New bot token" : "Bot token", text: $token)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.asciiCapable)
-                        .submitLabel(.go)
-                        .onSubmit(connect)
-                    Button(model.connected ? "Replace token" : "Connect Telegram", action: connect)
-                        .disabled(model.working || token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if model.connected {
+                        Label("Connected as \(model.connectedAccount ?? "Telegram User")", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(Color.accentColor)
+                        if !model.hasBundledServerURL && !model.serverAddress.isEmpty {
+                            Text(model.serverAddress)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let pending = model.pendingLogin {
+                        ProgressView("Waiting for confirmation in @\(pending.botUsername)…")
+                        Text("Tap Start in Telegram to finish signing in, then return to Sticker Fiesta.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Button("Open Telegram again") {
+                            openURL(pending.botURL)
+                        }
+                        Button("Cancel sign-in", role: .cancel) {
+                            model.cancelTelegramSignIn()
+                        }
+                    } else {
+                        Text("Sign in through the Sticker Fiesta Telegram bot to sync sticker sets. Tap Connect with Telegram, then tap Start in Telegram.")
+                        if !model.hasBundledServerURL {
+                            TextField("https://stickers.example.com", text: $serverInput)
+                                .accessibilityLabel("Sticker Fiesta server address")
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .submitLabel(.go)
+                                .onSubmit(connect)
+                        }
+                        Button(action: connect) {
+                            Label("Connect with Telegram", systemImage: "paperplane.fill")
+                        }
+                        .disabled(model.working || (!model.hasBundledServerURL && serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                    }
                     if let error = model.errorMessage {
                         Text(error).foregroundStyle(.secondary)
                     }
@@ -481,11 +507,11 @@ private struct TelegramSettingsView: View {
                         ProgressView(label)
                     }
                 } header: {
-                    Text("Telegram connection")
+                    Text("Telegram sign-in")
                 }
                 if model.connected {
                     Section {
-                        Button("Disconnect Telegram", role: .destructive) {
+                        Button("Sign out", role: .destructive) {
                             Task {
                                 await model.disconnect()
                                 if !model.connected { dismiss() }
@@ -502,10 +528,16 @@ private struct TelegramSettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") {
+                        model.cancelTelegramSignIn()
                         model.errorMessage = nil
                         dismiss()
                     }
                     .disabled(model.working)
+                }
+            }
+            .onAppear {
+                if serverInput.isEmpty {
+                    serverInput = model.serverAddress
                 }
             }
         }
@@ -513,12 +545,10 @@ private struct TelegramSettingsView: View {
     }
 
     private func connect() {
-        let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty, !model.working else { return }
+        guard !model.working else { return }
         Task {
-            if await model.setToken(value) {
-                token = ""
-                onConnect()
+            if let botURL = await model.startTelegramSignIn(serverInput: serverInput, onConnected: onConnect) {
+                openURL(botURL)
             }
         }
     }

@@ -19,7 +19,7 @@ public final class SyncJob extends JobService {
 
     static void schedule(Context context) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        if (SyncEngine.token(context).isEmpty() || new PackStore(context).tracked().isEmpty()) {
+        if (SyncEngine.session(context) == null || new PackStore(context).tracked().isEmpty()) {
             scheduler.cancel(JOB_ID);
         } else if (scheduler.getPendingJob(JOB_ID) == null) {
             JobInfo job = new JobInfo.Builder(JOB_ID, new ComponentName(context, SyncJob.class))
@@ -38,12 +38,12 @@ public final class SyncJob extends JobService {
         Context context = getApplicationContext();
         SyncEngine.QUEUE.execute(() -> {
             try {
-                String token = SyncEngine.token(context);
-                if (!token.isEmpty()) {
+                SyncEngine.Session session = SyncEngine.session(context);
+                if (session != null) {
                     for (var source : new PackStore(context).tracked()) {
                         if (stopped.get()) break;
                         try {
-                            SyncEngine.sync(context, source, token, stopped::get);
+                            SyncEngine.sync(context, source, session, stopped::get);
                         } catch (IOException error) {
                             // Each source records its own error; other sources can still refresh.
                         }

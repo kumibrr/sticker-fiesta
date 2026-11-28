@@ -5,7 +5,10 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { MAX_PACK_BYTES, TransferError } from "./model.ts";
-import { getTelegramToken } from "./providers/telegram.ts";
+import {
+  fetchTelegramBotUsername, fetchTelegramFileRaw, fetchTelegramStickerSetRaw, getTelegramToken,
+} from "./providers/telegram.ts";
+import type { RawTelegramStickerSet } from "./providers/telegram.ts";
 import { envStatus, RECEIVER_CATALOG, SOURCE_CATALOG } from "./registry.ts";
 import {
   onShutdown, parseAllowedUsers, runSyncLoop, startBotLoop, StickerFiestaBot, TelegramBotClient,
@@ -818,7 +821,31 @@ function download(response: ServerResponse, name: string, bytes: Uint8Array): vo
   });
 }
 
-async function handleRequest(store: FiestaStore, request: IncomingMessage, response: ServerResponse): Promise<void> {
+export interface WebServerDeps {
+  fetchBotUsername?: () => Promise<string>;
+  fetchStickerSet?: (name: string) => Promise<RawTelegramStickerSet>;
+  fetchStickerFile?: (fileId: string) => Promise<Buffer>;
+}
+
+function bearerToken(request: IncomingMessage): string {
+  const header = request.headers.authorization;
+  if (typeof header !== "string") return "";
+  const match = /^Bearer\s+([A-Za-z0-9_-]{16,64})$/.exec(header.trim());
+  return match?.[1] ?? "";
+}
+
+async function resolveBotUsername(store: FiestaStore, deps: WebServerDeps): Promise<string> {
+  const fromEnv = (process.env.TELEGRAM_BOT_USERNAME ?? "").trim().replace(/^@+/, "");
+  if (/^[a-zA-Z0-9_]+$/.test(fromEnv)) return fromEnv;
+  const cached = store.getState("telegram_bot_username").trim().replace(/^@+/, "");
+  if (/^[a-zA-Z0-9_]+$/.test(cached)) return cached;
+  const fetched = await (deps.fetchBotUsername ?? fetchTelegramBotUsername)();
+  store.setState("telegram_bot_username", fetched);
+  return fetched;
+}
+
+async function handleRequest(store: FiestaStore, request: IncomingMessage, response: ServerResponse,
+  deps: WebServerDeps = {}): Promise<void> {
   const json = (status: number, data: object | null) => send(response, status, JSON.stringify(data), "application/json; charset=utf-8");
   const method = request.method;
   if ((method === "POST" || method === "DELETE") && !originAllowed(request)) {
@@ -834,6 +861,33 @@ async function handleRequest(store: FiestaStore, request: IncomingMessage, respo
     }
     if (path === "/api/health") return json(200, { ok: true });
     if (path === "/api/providers") return json(200, providersPayload());
+    if (path === "/api/auth/telegram/poll") {
+      const nonce = (url.searchParams.get("nonce") ?? "").trim();
+      if (!nonce) return json(400, { error: "Missing login nonce." });
+      return json(200, store.pollAuthChallenge(nonce));
+    }
+    if (path === "/api/auth/me") {
+      const session = store.getAuthSession(bearerToken(request));
+      if (!session) return json(401, { error: "Sign in with Telegram first." });
+      return json(200, { user: session.user });
+    }
+    const stickerSetMatch = /^\/api\/telegram\/sticker-set\/([A-Za-z0-9_]{1,64})$/.exec(path);
+    if (stickerSetMatch) {
+      if (!store.getAuthSession(bearerToken(request))) {
+        return json(401, { error: "Sign in with Telegram first." });
+      }
+      const set = await (deps.fetchStickerSet ?? fetchTelegramStickerSetRaw)(stickerSetMatch[1]);
+      return json(200, set);
+    }
+    if (path === "/api/telegram/file") {
+      if (!store.getAuthSession(bearerToken(request))) {
+        return json(401, { error: "Sign in with Telegram first." });
+      }
+      const fileId = (url.searchParams.get("file_id") ?? "").trim();
+      if (!fileId || fileId.length > 512) return json(400, { error: "Missing or invalid file_id." });
+      const data = await (deps.fetchStickerFile ?? fetchTelegramFileRaw)(fileId);
+      return send(response, 200, data, "application/octet-stream");
+    }
     if (path === "/api/tracked") {
       return json(200, { items: store.listTracked().map((item) => serializeTracked(store, item)) });
     }
@@ -858,6 +912,21 @@ async function handleRequest(store: FiestaStore, request: IncomingMessage, respo
   }
 
   if (method === "POST") {
+    if (path === "/api/auth/telegram/start") {
+      const botUsername = await resolveBotUsername(store, deps);
+      const challenge = store.createAuthChallenge();
+      return json(200, {
+        nonce: challenge.nonce,
+        bot_username: botUsername,
+        bot_url: `https://t.me/${botUsername}?start=login_${challenge.nonce}`,
+        expires_at: challenge.expires_at,
+      });
+    }
+    if (path === "/api/auth/logout") {
+      const token = bearerToken(request);
+      if (token) store.revokeAuthSession(token);
+      return json(200, { ok: true });
+    }
     if (path === "/api/convert" || path === "/api/tracked") {
       const input = await readJson(request);
       const source = text(input.source, "telegram");
@@ -924,9 +993,9 @@ async function handleRequest(store: FiestaStore, request: IncomingMessage, respo
   json(404, { error: "Not found." });
 }
 
-export function createWebServer(store: FiestaStore): Server {
+export function createWebServer(store: FiestaStore, deps: WebServerDeps = {}): Server {
   return createServer((request, response) => {
-    void handleRequest(store, request, response).catch((error: unknown) => {
+    void handleRequest(store, request, response, deps).catch((error: unknown) => {
       if (response.headersSent) {
         response.destroy();
         return;
@@ -958,6 +1027,14 @@ export async function serveWebApp(dataDir: string, {
     const displayHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
     console.log(`Sticker Fiesta web app listening on http://${displayHost}:${address.port}`);
     if (client) {
+      try {
+        const me = await client.call("getMe", { method: "GET" }) as { username?: string } | null;
+        if (typeof me?.username === "string" && /^[a-zA-Z0-9_]+$/.test(me.username)) {
+          store.setState("telegram_bot_username", me.username);
+        }
+      } catch {
+        console.warn("Could not read Telegram bot username on startup.");
+      }
       background.push(startBotLoop(new StickerFiestaBot(store, client, { allowedUsers }), {
         signal, checkIntervalMinutes: syncIntervalMinutes || 60,
       }));

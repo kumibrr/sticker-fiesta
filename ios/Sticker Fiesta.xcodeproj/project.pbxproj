@@ -377,6 +377,7 @@
 				WUSSAT_BUNDLE_IDENTIFIER = dev.wussat.stickers;
 				WUSSAT_MESSAGES_APP_GROUP = "";
 				WUSSAT_MESSAGES_ENTITLEMENTS = "";
+				WUSSAT_SERVER_URL = "";
 			};
 			name = Debug;
 		};
@@ -396,6 +397,7 @@
 				WUSSAT_BUNDLE_IDENTIFIER = dev.wussat.stickers;
 				WUSSAT_MESSAGES_APP_GROUP = "";
 				WUSSAT_MESSAGES_ENTITLEMENTS = "";
+				WUSSAT_SERVER_URL = "";
 			};
 			name = Release;
 		};

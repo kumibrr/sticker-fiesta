@@ -38,6 +38,9 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 public final class MainActivity extends Activity {
     private static final int INK = Color.rgb(21, 37, 31);
@@ -69,6 +72,9 @@ public final class MainActivity extends Activity {
     private TextView connectionStatus;
     private boolean busy;
     private Uri pendingPackFile;
+    private final ExecutorService authExecutor = Executors.newSingleThreadExecutor();
+    private Future<?> authPollTask;
+    private AlertDialog authWaitDialog;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -76,6 +82,12 @@ public final class MainActivity extends Activity {
         createScreen();
         if (state == null) receiveIntent(getIntent());
         SyncJob.schedule(this);
+    }
+
+    @Override protected void onDestroy() {
+        cancelTelegramSignIn();
+        authExecutor.shutdownNow();
+        super.onDestroy();
     }
 
     @Override protected void onStart() {
@@ -179,8 +191,11 @@ public final class MainActivity extends Activity {
 
     private void renderLibrary() {
         var sources = store.list();
-        boolean connected = !SyncEngine.token(this).isEmpty();
-        connectionStatus.setText(connected ? "Telegram bot connected" : "Connect a Telegram bot in Settings to track packs.");
+        SyncEngine.Session session = SyncEngine.session(this);
+        boolean connected = session != null;
+        connectionStatus.setText(connected
+                ? "Signed in as " + session.displayName()
+                : "Sign in with Telegram in Settings to track packs.");
         connectionStatus.setTextColor(connected ? GREEN : MUTED);
         track.setEnabled(!busy);
         importFile.setEnabled(!busy);
@@ -279,7 +294,7 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        if (SyncEngine.token(this).isEmpty()) {
+        if (SyncEngine.session(this) == null) {
             settings(this::addSource);
             return;
         }
@@ -293,7 +308,7 @@ public final class MainActivity extends Activity {
                 store.write(source);
             }
             SyncJob.schedule(getApplicationContext());
-            SyncEngine.sync(getApplicationContext(), source, SyncEngine.token(this), () -> false);
+            SyncEngine.sync(getApplicationContext(), source, SyncEngine.session(this), () -> false);
             return "Pack ready to add to WhatsApp.";
         });
     }
@@ -302,10 +317,10 @@ public final class MainActivity extends Activity {
         startOperation("Checking Telegram for updates…", () -> {
             List<PackStore.Source> sources = store.tracked();
             int failures = 0;
-            String token = SyncEngine.token(this);
+            SyncEngine.Session session = SyncEngine.session(this);
             for (PackStore.Source source : sources) {
                 try {
-                    SyncEngine.sync(getApplicationContext(), source, token, () -> false);
+                    SyncEngine.sync(getApplicationContext(), source, session, () -> false);
                 } catch (IOException error) {
                     failures++;
                 }
@@ -325,7 +340,7 @@ public final class MainActivity extends Activity {
         String[] options = {"Sync now", "Remove from Sticker Fiesta"};
         new AlertDialog.Builder(this).setTitle(source.title()).setItems(options, (dialog, which) -> {
             if (which == 0) {
-                if (SyncEngine.token(this).isEmpty()) {
+                if (SyncEngine.session(this) == null) {
                     settings(() -> syncOne(source.name()));
                 } else {
                     syncOne(source.name());
@@ -353,66 +368,188 @@ public final class MainActivity extends Activity {
         startOperation("Checking " + name + "…", () -> {
             PackStore.Source current = store.find(name);
             if (current == null) throw new IOException("This pack is no longer tracked.");
-            SyncEngine.sync(getApplicationContext(), current, SyncEngine.token(this), () -> false);
+            SyncEngine.sync(getApplicationContext(), current, SyncEngine.session(this), () -> false);
             return "Pack checked.";
         });
     }
 
     private void settings(Runnable afterConnect) {
         if (busy) return;
-        boolean connected = !SyncEngine.token(this).isEmpty();
+        SyncEngine.Session current = SyncEngine.session(this);
+        String bundledServer = SyncEngine.bundledServerUrl();
         LinearLayout form = column();
         form.setPadding(dp(24), dp(8), dp(24), 0);
-        addText(form, "Create a free bot with BotFather using /newbot. Paste its token here. Sticker Fiesta stores it on this device and calls Telegram directly.",
-                15, MUTED, false, 0);
-        EditText token = new EditText(this);
-        token.setSingleLine(true);
-        token.setHint(connected ? "Enter a new bot token" : "Telegram bot token");
-        token.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        token.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        addFull(form, token, 8);
-        addFull(form, button("Open BotFather", false,
-                () -> openExternal("https://t.me/BotFather")), 3);
-        if (connected) {
+
+        if (current != null) {
+            addText(form, "Connected as " + current.displayName(), 16, GREEN, true, 0);
+            if (bundledServer.isEmpty()) {
+                addText(form, current.serverUrl(), 13, MUTED, false, 4);
+            }
             addText(form, "Background checks run about every 6 hours when Android allows them.",
-                    14, MUTED, false, 5);
+                    14, MUTED, false, 8);
+            new AlertDialog.Builder(this)
+                    .setTitle("Telegram sign-in")
+                    .setView(form)
+                    .setPositiveButton("Done", null)
+                    .setNeutralButton("Sign out", (dialog, which) -> startOperation("Signing out…", () -> {
+                        try {
+                            new ServerClient(current.serverUrl(), current.sessionToken()).logout();
+                        } catch (IOException ignored) {
+                            // Still clear the local session if the server is unreachable.
+                        }
+                        SyncEngine.saveSession(this, null);
+                        SyncJob.schedule(getApplicationContext());
+                        return "Signed out of Telegram.";
+                    }))
+                    .show();
+            return;
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("Telegram connection")
-                .setView(form).setNegativeButton("Cancel", null).setPositiveButton(connected ? "Replace" : "Connect", null);
-        if (connected) {
-            builder.setNeutralButton("Disconnect", (dialog, which) -> startOperation("Disconnecting…", () -> {
-                SyncEngine.saveToken(this, "");
-                SyncJob.schedule(getApplicationContext());
-                return "Telegram bot disconnected.";
-            }));
+
+        addText(form, "Sign in through the Sticker Fiesta Telegram bot to sync sticker sets. Tap Connect with Telegram, then tap Start in Telegram.",
+                15, MUTED, false, 0);
+        EditText serverField = null;
+        if (bundledServer.isEmpty()) {
+            serverField = new EditText(this);
+            serverField.setSingleLine(true);
+            serverField.setHint("https://stickers.example.com");
+            serverField.setText(SyncEngine.lastServerUrl(this));
+            serverField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+            addFull(form, serverField, 10);
         }
-        AlertDialog dialog = builder.create();
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Telegram sign-in")
+                .setView(form)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Connect with Telegram", null)
+                .create();
         dialog.show();
+
+        EditText finalServerField = serverField;
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
-            String entered = token.getText().toString().trim();
-            if (entered.isEmpty()) {
-                token.setError("Enter the token from BotFather.");
+            String rawUrl = bundledServer.isEmpty() && finalServerField != null
+                    ? finalServerField.getText().toString().trim()
+                    : bundledServer;
+            String normalizedUrl;
+            try {
+                normalizedUrl = ServerClient.normalizeServerUrl(rawUrl);
+            } catch (IllegalArgumentException invalid) {
+                if (finalServerField != null) {
+                    finalServerField.setError(invalid.getMessage());
+                } else {
+                    showStatus(invalid.getMessage(), true);
+                }
                 return;
             }
             dialog.dismiss();
-            startOperation("Checking the Telegram token…", () -> {
-                try {
-                    new TelegramClient(entered).checkToken();
-                } catch (IllegalArgumentException invalid) {
-                    throw new IOException(invalid.getMessage());
-                }
-                SyncEngine.saveToken(this, entered);
-                SyncJob.schedule(getApplicationContext());
-                return "Telegram bot connected.";
-            }, afterConnect);
+            startTelegramSignIn(normalizedUrl, afterConnect);
         });
+    }
+
+    private void startTelegramSignIn(String serverUrl, Runnable afterConnect) {
+        cancelTelegramSignIn();
+        showStatus("Starting Telegram sign-in…", false);
+        progress.setVisibility(View.VISIBLE);
+        authPollTask = authExecutor.submit(() -> {
+            ServerClient client = new ServerClient(serverUrl, "");
+            ServerClient.LoginChallenge challenge;
+            try {
+                challenge = client.startTelegramLogin();
+            } catch (IOException error) {
+                String message = error.getMessage() == null ? "Could not start Telegram sign-in." : error.getMessage();
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    progress.setVisibility(View.GONE);
+                    showStatus(message, true);
+                });
+                return;
+            }
+
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                progress.setVisibility(View.GONE);
+                showAuthWaitDialog(challenge);
+                openExternal(challenge.botUrl());
+            });
+
+            while (!Thread.currentThread().isInterrupted()) {
+                try {
+                    ServerClient.PollResult poll = client.pollTelegramLogin(challenge.nonce());
+                    if (poll.isApproved()) {
+                        SyncEngine.Session session = new SyncEngine.Session(
+                                serverUrl, poll.sessionToken(), poll.user().displayName());
+                        SyncEngine.saveSession(getApplicationContext(), session);
+                        SyncJob.schedule(getApplicationContext());
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            dismissAuthWaitDialog();
+                            showStatus("Signed in as " + session.displayName() + ".", false);
+                            renderLibrary();
+                            if (afterConnect != null) afterConnect.run();
+                        });
+                        return;
+                    }
+                    if (!poll.isPending()) {
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            dismissAuthWaitDialog();
+                            showStatus("Sign-in expired. Tap Connect with Telegram to try again.", true);
+                        });
+                        return;
+                    }
+                    Thread.sleep(1500);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (IOException ignored) {
+                    try {
+                        Thread.sleep(2000);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    private void showAuthWaitDialog(ServerClient.LoginChallenge challenge) {
+        dismissAuthWaitDialog();
+        LinearLayout content = column();
+        content.setPadding(dp(24), dp(12), dp(24), 0);
+        addText(content, "Waiting for confirmation in @" + challenge.botUsername() + "…", 15, INK, true, 0);
+        addText(content, "Tap Start in Telegram, then return to Sticker Fiesta.", 14, MUTED, false, 6);
+        authWaitDialog = new AlertDialog.Builder(this)
+                .setTitle("Telegram sign-in")
+                .setView(content)
+                .setNeutralButton("Open Telegram again", null)
+                .setNegativeButton("Cancel", (dialog, which) -> cancelTelegramSignIn())
+                .setOnCancelListener(dialog -> cancelTelegramSignIn())
+                .create();
+        authWaitDialog.show();
+        authWaitDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> openExternal(challenge.botUrl()));
+    }
+
+    private void dismissAuthWaitDialog() {
+        if (authWaitDialog != null) {
+            authWaitDialog.dismiss();
+            authWaitDialog = null;
+        }
+    }
+
+    private void cancelTelegramSignIn() {
+        if (authPollTask != null) {
+            authPollTask.cancel(true);
+            authPollTask = null;
+        }
+        dismissAuthWaitDialog();
     }
 
     private void openExternal(String url) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (ActivityNotFoundException error) {
-            Toast.makeText(this, "Open t.me/BotFather in Telegram.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Install or open Telegram to finish signing in.", Toast.LENGTH_LONG).show();
         }
     }
 

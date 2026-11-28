@@ -27,17 +27,50 @@ final class SyncEngine {
     // Increment when the transcoding rules change so old assets get regenerated on the next check.
     private static final String CONVERTER_VERSION = "1";
 
+    record Session(String serverUrl, String sessionToken, String displayName) {}
+
     interface Fetcher {
         TelegramClient.Download fetch(TelegramClient.RemoteSticker sticker) throws IOException;
     }
 
-    static String token(Context context) {
-        return preferences(context).getString("telegram_token", "");
+    static String bundledServerUrl() {
+        String raw = BuildConfig.SERVER_URL == null ? "" : BuildConfig.SERVER_URL.trim();
+        if (raw.isEmpty()) return "";
+        try {
+            return ServerClient.normalizeServerUrl(raw);
+        } catch (IllegalArgumentException ignored) {
+            return "";
+        }
     }
 
-    static void saveToken(Context context, String token) throws IOException {
-        if (!preferences(context).edit().putString("telegram_token", token).commit()) {
-            throw new IOException("Could not save the Telegram bot token.");
+    static String lastServerUrl(Context context) {
+        String bundled = bundledServerUrl();
+        if (!bundled.isEmpty()) return bundled;
+        return preferences(context).getString("server_url", "");
+    }
+
+    static Session session(Context context) {
+        SharedPreferences prefs = preferences(context);
+        String url = prefs.getString("server_url", "");
+        String token = prefs.getString("session_token", "");
+        String display = prefs.getString("session_display_name", "");
+        if (url.isEmpty() || token.isEmpty()) {
+            return null;
+        }
+        return new Session(url, token, display.isEmpty() ? "Telegram User" : display);
+    }
+
+    static void saveSession(Context context, Session session) throws IOException {
+        SharedPreferences.Editor editor = preferences(context).edit();
+        if (session == null) {
+            editor.remove("session_token").remove("session_display_name");
+        } else {
+            editor.putString("server_url", session.serverUrl())
+                    .putString("session_token", session.sessionToken())
+                    .putString("session_display_name", session.displayName());
+        }
+        if (!editor.commit()) {
+            throw new IOException("Could not save your Telegram session.");
         }
     }
 
@@ -45,12 +78,15 @@ final class SyncEngine {
         context.sendBroadcast(new Intent(CHANGED).setPackage(context.getPackageName()));
     }
 
-    static void sync(Context context, PackStore.Source previous, String token, BooleanSupplier cancelled)
+    static void sync(Context context, PackStore.Source previous, Session session, BooleanSupplier cancelled)
             throws IOException {
         PackStore store = new PackStore(context);
         try {
             checkCancelled(cancelled);
-            TelegramClient client = new TelegramClient(token);
+            if (session == null) {
+                throw new IOException("Sign in with Telegram in Settings first.");
+            }
+            ServerClient client = new ServerClient(session.serverUrl(), session.sessionToken());
             publish(context, previous, client.getSet(previous.name()), client::download, cancelled);
         } catch (InterruptedIOException error) {
             if (cancelled.getAsBoolean()) {

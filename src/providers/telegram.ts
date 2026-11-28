@@ -60,6 +60,71 @@ async function cover(token: string, thumbnail: unknown): Promise<Buffer | null> 
   }
 }
 
+export interface RawTelegramSticker {
+  file_id: string;
+  file_unique_id: string;
+  emoji: string;
+  is_animated: boolean;
+  is_video: boolean;
+}
+
+export interface RawTelegramStickerSet {
+  title: string;
+  stickers: RawTelegramSticker[];
+}
+
+export async function fetchTelegramBotUsername(token = getTelegramToken()): Promise<string> {
+  const me = await telegramCall(token, "getMe", { method: "GET" });
+  const username = record(me) ? me.username : undefined;
+  if (typeof username !== "string" || !/^[a-zA-Z0-9_]+$/.test(username)) {
+    throw new TransferError("Telegram did not identify the bot username.");
+  }
+  return username;
+}
+
+export async function fetchTelegramStickerSetRaw(reference: string, token = getTelegramToken()): Promise<RawTelegramStickerSet> {
+  let name: string;
+  try {
+    name = parseTelegramName(reference);
+  } catch {
+    throw new TransferError("Use a Telegram sticker set short name or t.me/addstickers link.");
+  }
+  const result = await telegramCall(token, "getStickerSet", { query: { name } });
+  if (!record(result) || !Array.isArray(result.stickers)) throw new TransferError("Telegram did not provide a valid sticker set.");
+  const entries = result.stickers;
+  if (!entries.length || entries.length > 200 || !entries.every(record)) {
+    throw new TransferError("Telegram returned an invalid sticker list.");
+  }
+  const stickers: RawTelegramSticker[] = entries.map((entry) => {
+    const fileId = entry.file_id;
+    const uniqueId = entry.file_unique_id;
+    if (typeof fileId !== "string" || !fileId || fileId.length > 512 ||
+        typeof uniqueId !== "string" || !uniqueId || uniqueId.length > 96) {
+      throw new TransferError("Telegram returned incomplete sticker information.");
+    }
+    return {
+      file_id: fileId,
+      file_unique_id: uniqueId,
+      emoji: typeof entry.emoji === "string" ? entry.emoji : "",
+      is_animated: entry.is_animated === true,
+      is_video: entry.is_video === true,
+    };
+  });
+  const rawTitle = typeof result.title === "string" ? result.title.trim() : "";
+  return { title: rawTitle || name, stickers };
+}
+
+export async function fetchTelegramFileRaw(fileId: string, token = getTelegramToken()): Promise<Buffer> {
+  if (!fileId || fileId.length > 512) throw new TransferError("Telegram did not provide a valid sticker file ID.");
+  const result = await telegramCall(token, "getFile", { query: { file_id: fileId } });
+  const path = record(result) ? result.file_path : undefined;
+  if (typeof path !== "string" || !/^[a-zA-Z0-9_./-]+$/.test(path) ||
+      path.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) {
+    throw new TransferError("Telegram returned an invalid sticker file path.");
+  }
+  return httpRequest(`${API}/file/bot${token}/${path}`, { limit: 2 * 1024 * 1024 });
+}
+
 export async function readTelegram(reference: string): Promise<Pack> {
   let name: string;
   try {

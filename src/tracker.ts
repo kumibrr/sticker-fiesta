@@ -66,6 +66,29 @@ export interface SyncResult {
   error: string;
 }
 
+export interface AuthUser {
+  id: number;
+  username: string;
+  name: string;
+}
+
+export interface AuthChallenge {
+  nonce: string;
+  expires_at: number;
+}
+
+export interface AuthSession {
+  token: string;
+  user: AuthUser;
+  created_at: number;
+  last_used_at: number;
+}
+
+export type AuthPollResult =
+  | { status: "pending"; expires_at: number }
+  | { status: "approved"; session_token: string; user: AuthUser }
+  | { status: "expired" };
+
 export interface FiestaStoreDeps {
   readPack?: (...args: Parameters<typeof readPack>) => Pack | Promise<Pack>;
   executeTransfer?: (...args: Parameters<typeof executeTransfer>) =>
@@ -166,6 +189,24 @@ export class FiestaStore {
         UNIQUE(source, reference, receiver, target, chat_id)
       );
       CREATE TABLE IF NOT EXISTS bot_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS auth_challenges (
+        nonce TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        session_token TEXT,
+        telegram_user_id INTEGER,
+        telegram_username TEXT NOT NULL DEFAULT '',
+        telegram_name TEXT NOT NULL DEFAULT '',
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS auth_sessions (
+        token TEXT PRIMARY KEY,
+        telegram_user_id INTEGER NOT NULL,
+        telegram_username TEXT NOT NULL DEFAULT '',
+        telegram_name TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        last_used_at INTEGER NOT NULL
+      );
     `);
   }
 
@@ -180,6 +221,101 @@ export class FiestaStore {
   setState(key: string, value: string): void {
     this.db.prepare("INSERT INTO bot_state VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(key, value);
+  }
+
+  createAuthChallenge(ttlSeconds = 600): AuthChallenge {
+    const now = timestamp();
+    this.db.prepare("DELETE FROM auth_challenges WHERE expires_at < ? OR status = 'consumed'").run(now);
+    const nonce = randomBytes(24).toString("base64url");
+    const expiresAt = now + Math.max(60, Math.min(ttlSeconds, 1800));
+    this.db.prepare(`
+      INSERT INTO auth_challenges (nonce, status, session_token, telegram_user_id, telegram_username, telegram_name, expires_at, created_at)
+      VALUES (?, 'pending', NULL, NULL, '', '', ?, ?)
+    `).run(nonce, expiresAt, now);
+    return { nonce, expires_at: expiresAt };
+  }
+
+  approveAuthChallenge(nonce: string, user: { id: number; username?: string; name?: string }): { session_token: string; user: AuthUser } | null {
+    if (!VALID_TOKEN.test(nonce) || !Number.isSafeInteger(user.id) || user.id <= 0) return null;
+    const now = timestamp();
+    const row = this.db.prepare("SELECT status, expires_at FROM auth_challenges WHERE nonce = ?").get(nonce) as
+      { status: string; expires_at: number } | undefined;
+    if (!row || row.status !== "pending" || row.expires_at < now) return null;
+    const sessionToken = randomBytes(32).toString("base64url");
+    const normalized: AuthUser = {
+      id: user.id,
+      username: (user.username ?? "").trim().replace(/^@+/, "").slice(0, 64),
+      name: (user.name ?? "").trim().slice(0, 128),
+    };
+    this.db.prepare(`
+      INSERT INTO auth_sessions (token, telegram_user_id, telegram_username, telegram_name, created_at, last_used_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(sessionToken, normalized.id, normalized.username, normalized.name, now, now);
+    const updated = this.db.prepare(`
+      UPDATE auth_challenges
+      SET status = 'approved', session_token = ?, telegram_user_id = ?, telegram_username = ?, telegram_name = ?
+      WHERE nonce = ? AND status = 'pending' AND expires_at >= ?
+    `).run(sessionToken, normalized.id, normalized.username, normalized.name, nonce, now);
+    if (!Number(updated.changes)) {
+      this.db.prepare("DELETE FROM auth_sessions WHERE token = ?").run(sessionToken);
+      return null;
+    }
+    return { session_token: sessionToken, user: normalized };
+  }
+
+  pollAuthChallenge(nonce: string): AuthPollResult {
+    if (!VALID_TOKEN.test(nonce)) return { status: "expired" };
+    const now = timestamp();
+    const row = this.db.prepare(`
+      SELECT status, session_token, telegram_user_id, telegram_username, telegram_name, expires_at
+      FROM auth_challenges WHERE nonce = ?
+    `).get(nonce) as {
+      status: string;
+      session_token: string | null;
+      telegram_user_id: number | null;
+      telegram_username: string;
+      telegram_name: string;
+      expires_at: number;
+    } | undefined;
+    if (!row || row.expires_at < now || row.status === "consumed") return { status: "expired" };
+    if (row.status === "approved" && row.session_token && row.telegram_user_id != null) {
+      this.db.prepare("UPDATE auth_challenges SET status = 'consumed', session_token = NULL WHERE nonce = ?").run(nonce);
+      return {
+        status: "approved",
+        session_token: row.session_token,
+        user: { id: row.telegram_user_id, username: row.telegram_username, name: row.telegram_name },
+      };
+    }
+    return { status: "pending", expires_at: row.expires_at };
+  }
+
+  getAuthSession(token: string): AuthSession | null {
+    if (!VALID_TOKEN.test(token)) return null;
+    const row = this.db.prepare(`
+      SELECT token, telegram_user_id, telegram_username, telegram_name, created_at, last_used_at
+      FROM auth_sessions WHERE token = ?
+    `).get(token) as {
+      token: string;
+      telegram_user_id: number;
+      telegram_username: string;
+      telegram_name: string;
+      created_at: number;
+      last_used_at: number;
+    } | undefined;
+    if (!row) return null;
+    const now = timestamp();
+    this.db.prepare("UPDATE auth_sessions SET last_used_at = ? WHERE token = ?").run(now, token);
+    return {
+      token: row.token,
+      user: { id: row.telegram_user_id, username: row.telegram_username, name: row.telegram_name },
+      created_at: row.created_at,
+      last_used_at: now,
+    };
+  }
+
+  revokeAuthSession(token: string): boolean {
+    if (!VALID_TOKEN.test(token)) return false;
+    return Number(this.db.prepare("DELETE FROM auth_sessions WHERE token = ?").run(token).changes) > 0;
   }
 
   async saveExport(

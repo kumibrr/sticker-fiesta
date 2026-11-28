@@ -316,6 +316,86 @@ test("web tracked packs can sync and be deleted, with CSRF checks on mutations",
   assert.deepEqual(await list.json(), { items: [] });
 });
 
+test("Telegram bot sign-in authenticates mobile clients and proxies sticker sets", async (t) => {
+  const store = await makeStore(t);
+  const stickerBytes = Buffer.from("webp-demo-bytes");
+  const server = createWebServer(store, {
+    fetchBotUsername: async () => "StickerFiestaBot",
+    fetchStickerSet: async (name) => ({
+      title: `Set ${name}`,
+      stickers: [{ file_id: "fid_1", file_unique_id: "uid_1", emoji: "🎉", is_animated: false, is_video: false }],
+    }),
+    fetchStickerFile: async (fileId) => {
+      assert.equal(fileId, "fid_1");
+      return stickerBytes;
+    },
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const origin = `http://127.0.0.1:${address.port}`;
+
+  // Unauthenticated proxy access is rejected.
+  assert.equal((await fetch(`${origin}/api/auth/me`)).status, 401);
+  assert.equal((await fetch(`${origin}/api/telegram/sticker-set/DemoPack`)).status, 401);
+
+  // Start login challenge.
+  const started = await fetch(`${origin}/api/auth/telegram/start`, { method: "POST" });
+  assert.equal(started.status, 200);
+  const challenge = await started.json() as { nonce: string; bot_username: string; bot_url: string };
+  assert.equal(challenge.bot_username, "StickerFiestaBot");
+  assert.equal(challenge.bot_url, `https://t.me/StickerFiestaBot?start=login_${challenge.nonce}`);
+
+  // Before bot confirmation, poll returns pending.
+  const pending = await (await fetch(`${origin}/api/auth/telegram/poll?nonce=${challenge.nonce}`)).json() as { status: string };
+  assert.equal(pending.status, "pending");
+
+  // Unauthorized user cannot approve when allowlist is active.
+  const botClient = new FakeBotClient();
+  const bot = new StickerFiestaBot(store, botClient, { allowedUsers: new Set([42]) });
+  await bot.handleUpdate(update({ from: { id: 99, username: "stranger" }, text: `/start login_${challenge.nonce}` }));
+  assert.match(botClient.messages.at(-1)?.text ?? "", /restricted/);
+  assert.equal((await (await fetch(`${origin}/api/auth/telegram/poll?nonce=${challenge.nonce}`)).json() as { status: string }).status, "pending");
+
+  // Authorized user taps Start in the bot.
+  await bot.handleUpdate(update({
+    from: { id: 42, username: "israel", first_name: "Israel" },
+    text: `/start login_${challenge.nonce}`,
+  }));
+  assert.match(botClient.messages.at(-1)?.text ?? "", /Signed in to Sticker Fiesta/);
+
+  // Poll returns session token once, then consumes the challenge.
+  const approved = await (await fetch(`${origin}/api/auth/telegram/poll?nonce=${challenge.nonce}`)).json() as {
+    status: string; session_token: string; user: { id: number; username: string; name: string };
+  };
+  assert.equal(approved.status, "approved");
+  assert.equal(approved.user.username, "israel");
+  assert.ok(approved.session_token.length >= 32);
+  assert.equal((await (await fetch(`${origin}/api/auth/telegram/poll?nonce=${challenge.nonce}`)).json() as { status: string }).status, "expired");
+
+  // Authenticated session can verify /me and proxy sticker sets & files.
+  const auth = { Authorization: `Bearer ${approved.session_token}` };
+  const me = await fetch(`${origin}/api/auth/me`, { headers: auth });
+  assert.equal(me.status, 200);
+  assert.equal((await me.json() as { user: { username: string } }).user.username, "israel");
+
+  const setRes = await fetch(`${origin}/api/telegram/sticker-set/DemoPack`, { headers: auth });
+  assert.equal(setRes.status, 200);
+  const setData = await setRes.json() as { title: string; stickers: { file_id: string }[] };
+  assert.equal(setData.title, "Set DemoPack");
+  assert.equal(setData.stickers[0].file_id, "fid_1");
+
+  const fileRes = await fetch(`${origin}/api/telegram/file?file_id=fid_1`, { headers: auth });
+  assert.equal(fileRes.status, 200);
+  assert.deepEqual(Buffer.from(await fileRes.arrayBuffer()), stickerBytes);
+
+  // Logout revokes the session token.
+  assert.equal((await fetch(`${origin}/api/auth/logout`, { method: "POST", headers: auth })).status, 200);
+  assert.equal((await fetch(`${origin}/api/auth/me`, { headers: auth })).status, 401);
+});
+
 test("CLI web subprocess serves health and shuts down on SIGINT", { timeout: 15_000 }, async (t) => {
   const directory = await temporaryDirectory(t);
   const socket = createServer();
