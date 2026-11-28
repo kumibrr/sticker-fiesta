@@ -326,7 +326,7 @@ private enum AppRuntime {
             scheduler.cancel(taskRequestWithIdentifier: backgroundID)
             return
         }
-        scheduler.getPendingTaskRequests { requests in
+        BGTaskScheduler.shared.getPendingTaskRequests { requests in
             Task { @MainActor in
                 guard !requests.contains(where: { $0.identifier == backgroundID }),
                       (try? BotToken.read()) != nil else { return }
@@ -334,7 +334,7 @@ private enum AppRuntime {
                 request.earliestBeginDate = Date().addingTimeInterval(interval)
                 request.requiresNetworkConnectivity = true
                 do {
-                    try scheduler.submit(request)
+                    try BGTaskScheduler.shared.submit(request)
                 } catch {
                     // Manual checks and refresh on launch still work when background work is unavailable.
                 }

@@ -41,7 +41,7 @@ Open `ios/Sticker Fiesta.xcodeproj` in Xcode 16 or later:
 ## 3. Upload to App Store Connect
 
 1. In Xcode: **Product → Archive** → **Distribute App → App Store Connect → Upload**.
-2. `Info.plist` already sets `ITSAppUsesNonExemptEncryption = false` and `PrivacyInfo.xcprivacy` declares zero tracking and zero collected data types (`FileTimestamp` reason `C617.1`).
+2. `Info.plist` already sets `ITSAppUsesNonExemptEncryption = false` and `PrivacyInfo.xcprivacy` declares zero tracking and zero collected data types (`FileTimestamp` reason `C617.1`, `DiskSpace` reason `E174.1` for FFmpegKit's `libavfilter`).
 3. For immediate personal use without waiting for review, add yourself to **TestFlight → Internal Testing** and install via the TestFlight app (valid 90 days per build, no Beta Review required).
 
 ## 4. App Store Review Checklist
