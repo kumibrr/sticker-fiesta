@@ -49,6 +49,21 @@ final class SyncEngine {
         return preferences(context).getString("server_url", "");
     }
 
+    static void saveServerUrl(Context context, String serverUrl) throws IOException {
+        String normalized = serverUrl == null || serverUrl.trim().isEmpty()
+                ? ""
+                : ServerClient.normalizeServerUrl(serverUrl);
+        SharedPreferences.Editor editor = preferences(context).edit();
+        if (normalized.isEmpty()) {
+            editor.remove("server_url");
+        } else {
+            editor.putString("server_url", normalized);
+        }
+        if (!editor.commit()) {
+            throw new IOException("Could not save the server address.");
+        }
+    }
+
     static Session session(Context context) {
         SharedPreferences prefs = preferences(context);
         String url = prefs.getString("server_url", "");

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 
 public struct StickerCollection: Codable, Identifiable, Sendable {
     public let id: String
@@ -10,12 +13,32 @@ public struct StickerCollection: Codable, Identifiable, Sendable {
     public fileprivate(set) var parts: [StickerPack]
     public fileprivate(set) var retiredParts: Bool
     fileprivate let filePublisher: String?
+    public fileprivate(set) var provider: String?
 
     public var isFileImport: Bool { StickerPackFile.isCollectionID(id) }
     public var confirmedPartCount: Int { parts.filter(\.confirmed).count }
 
     public var confirmedStickerCount: Int {
         parts.lazy.filter(\.confirmed).map(\.stickerCount).reduce(0, +)
+    }
+
+    public var effectiveProvider: String {
+        if let provider, !provider.isEmpty { return provider }
+        return isFileImport ? "files" : "telegram"
+    }
+
+    public var providerLabel: String {
+        switch effectiveProvider {
+        case "whatsapp": return "WhatsApp"
+        case "telegram": return "Telegram"
+        case "signal": return "Signal"
+        case "discord": return "Discord"
+        case "matrix": return "Matrix"
+        case "slack": return "Slack"
+        case "teams", "teams-api": return "Microsoft Teams"
+        case "line", "line-animated": return "LINE"
+        default: return "Pack file"
+        }
     }
 }
 
@@ -104,16 +127,83 @@ public actor StickerLibrary {
         if let previous = try read(id) { return previous }
         let entry = StickerCollection(id: id, telegramName: name, title: name, stickerCount: 0,
                                       lastChecked: nil, lastError: nil, parts: [], retiredParts: false,
-                                      filePublisher: nil)
+                                      filePublisher: nil, provider: "telegram")
         try save(entry)
         return entry
     }
 
-    public func importFile(_ url: URL) throws -> StickerCollection {
-        try publish(StickerPackFile.read(url))
+    public func importFile(_ url: URL, provider: String = "files") throws -> StickerCollection {
+        try publish(StickerPackFile.read(url), provider: provider)
     }
 
-    private func publish(_ source: StickerPackFile) throws -> StickerCollection {
+    public func importData(_ data: Data, provider: String = "files") throws -> StickerCollection {
+        try publish(StickerPackFile.parse(data), provider: provider)
+    }
+
+    public func importWhatsAppPack(_ pack: WhatsAppCatalogPack) async throws -> StickerCollection {
+        guard !pack.stickers.isEmpty else {
+            throw WussatError.failure("This WhatsApp sticker pack is empty.")
+        }
+        if pack.stickers.contains(where: { $0.format == "was" }) {
+            throw WussatError.failure("Animated WhatsApp Lottie (.was) packs require a Sticker Fiesta server connection to convert.")
+        }
+        let animated = pack.stickers.contains { StickerWebP($0.data)?.isAnimated == true }
+        var converted: [StickerPackFile.Sticker] = []
+        for item in pack.stickers {
+            try Task.checkCancellation()
+            let webp: Data
+            if let existing = StickerWebP(item.data),
+               (animated ? existing.isValidAnimation : existing.isValidStaticSticker) {
+                webp = item.data
+            } else {
+                webp = try await processor.convert(item.data, format: .still, animated: animated)
+            }
+            converted.append(StickerPackFile.Sticker(data: webp, emojis: [item.emoji]))
+        }
+        let cover = try await processor.tray(from: converted[0].data)
+        let hashHex = Self.sha256Hex("whatsapp\0https://wa.me/stickerpack/\(pack.packID)")
+        let file = StickerPackFile(
+            schema: 1,
+            id: hashHex,
+            title: pack.title,
+            publisher: pack.publisher,
+            animated: animated,
+            cover: cover,
+            stickers: converted
+        )
+        return try publish(file, provider: "whatsapp")
+    }
+
+    public func exportPackData(in id: String) throws -> Data {
+        guard let collection = try read(id), let firstPart = collection.parts.first else {
+            throw WussatError.packMissing
+        }
+        let assets = try assetDirectory(id)
+        let cover = try Data(contentsOf: assets.appendingPathComponent(firstPart.tray))
+        var stickers: [ExportablePackFile.Sticker] = []
+        for part in collection.parts {
+            for sticker in part.stickers {
+                let bytes = try Data(contentsOf: assets.appendingPathComponent(sticker.asset))
+                stickers.append(ExportablePackFile.Sticker(data: bytes, emojis: sticker.emojis))
+            }
+        }
+        guard !stickers.isEmpty else {
+            throw WussatError.failure("This pack has no stickers to send yet.")
+        }
+        let hashHex = Self.sha256Hex("export\0\(collection.id)\0\(collection.title)")
+        let payload = ExportablePackFile(
+            schema: 1,
+            id: hashHex,
+            title: collection.title,
+            publisher: collection.filePublisher ?? "Sticker Fiesta",
+            animated: firstPart.animated,
+            cover: cover,
+            stickers: stickers
+        )
+        return try JSONEncoder().encode(payload)
+    }
+
+    private func publish(_ source: StickerPackFile, provider: String = "files") throws -> StickerCollection {
         let id = source.collectionID
         let previous = try read(id)
         let batches = try PackRules.parts(source.stickers)
@@ -166,14 +256,14 @@ public actor StickerLibrary {
         }
 
         if let previous, previous.title == source.title, previous.stickerCount == source.stickers.count,
-           previous.parts == parts { return previous }
+           previous.parts == parts, previous.effectiveProvider == provider { return previous }
 
         try Task.checkCancellation()
         let retired = Set(oldParts.keys).subtracting(parts.map(\.id))
         let entry = StickerCollection(id: id, telegramName: "", title: source.title,
-                                      stickerCount: source.stickers.count, lastChecked: nil, lastError: nil,
+                                      stickerCount: source.stickers.count, lastChecked: Date(), lastError: nil,
                                       parts: parts, retiredParts: previous?.retiredParts == true || !retired.isEmpty,
-                                      filePublisher: publishedBy)
+                                      filePublisher: publishedBy, provider: provider)
         try save(entry)
         published = true
 
@@ -366,6 +456,31 @@ public actor StickerLibrary {
         let data = try JSONEncoder().encode(entry)
         try data.write(to: destination.appendingPathComponent("index.json"), options: .atomic)
     }
+
+    private static func sha256Hex(_ text: String) -> String {
+        #if canImport(CryptoKit)
+        return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        #else
+        var hash = Array(repeating: UInt8(0), count: 32)
+        for (i, byte) in Data(text.utf8).enumerated() { hash[i % 32] ^= byte }
+        return hash.map { String(format: "%02x", $0) }.joined()
+        #endif
+    }
+}
+
+private struct ExportablePackFile: Encodable {
+    struct Sticker: Encodable {
+        let data: Data
+        let emojis: [String]
+    }
+
+    let schema: Int
+    let id: String
+    let title: String
+    let publisher: String
+    let animated: Bool
+    let cover: Data
+    let stickers: [Sticker]
 }
 
 private struct Payload: Encodable {

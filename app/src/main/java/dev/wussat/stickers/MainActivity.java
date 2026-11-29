@@ -6,12 +6,14 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.ColorStateList;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.format.DateUtils;
@@ -41,6 +43,8 @@ import com.google.android.material.progressindicator.LinearProgressIndicator;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -48,6 +52,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -58,6 +63,29 @@ public final class MainActivity extends AppCompatActivity {
     private static final int PACK_FILE_REQUEST = 131;
     private static final String PACK_MIME = "application/vnd.stickerfiesta.pack+json";
     private static final String[] CLIENTS = {"com.whatsapp", "com.whatsapp.w4b"};
+
+    private record ExportTarget(String id, String label, String description, String targetHint, boolean needsTarget) {}
+
+    private static final ExportTarget[] EXTRA_DESTINATIONS = {
+            new ExportTarget("whatsapp", "WhatsApp (.wastickers)", "Split pack archive for Sticker Maker", "", false),
+            new ExportTarget("imessage", "Apple Messages (Xcode Catalog)", "Ordered .xcstickers catalog ZIP", "", false),
+            new ExportTarget("line", "LINE Static (Creators Market ZIP)", "Static PNG bundle (8, 16, 24, 32, or 40)", "", false),
+            new ExportTarget("line-animated", "LINE Animated (APNG ZIP)", "Animated APNG bundle (8, 16, or 24)", "", false),
+            new ExportTarget("slack", "Slack (Emoji Artwork ZIP)", "128×128 PNG/GIF custom emoji artwork", "", false),
+            new ExportTarget("slack-api", "Slack Enterprise (Admin API)", "Publish hosted emoji via admin.emoji.add", "https://art.example.com/my-pack", true),
+            new ExportTarget("teams", "Microsoft Teams (Emoji ZIP)", "128×128 PNG/GIF custom emoji artwork", "", false),
+            new ExportTarget("teams-api", "Microsoft Teams (Graph Beta API)", "Upload tenant custom emoji directly", "emoji_prefix", true),
+            new ExportTarget("giphy", "GIPHY (Upload Artwork ZIP)", "512×512 GIF artwork for GIPHY upload", "", false),
+            new ExportTarget("giphy-api", "GIPHY (Direct Upload API)", "Upload animated stickers to GIPHY", "tag1,tag2 (or -)", true),
+            new ExportTarget("viber", "Viber (Artwork ZIP)", "490×490 PNG artwork in batches of 24", "", false),
+            new ExportTarget("kakao", "KakaoTalk (Artwork ZIP)", "360×360 PNG artwork for Emoticon Studio", "", false),
+            new ExportTarget("wechat", "WeChat / Weixin (Artwork ZIP)", "240×240 PNG artwork in batches of 24", "", false),
+            new ExportTarget("snapchat", "Snapchat (Sticker Artwork ZIP)", "512×512 static PNGs for Scissors", "", false),
+            new ExportTarget("instagram", "Instagram (Cutout Artwork ZIP)", "512×512 static PNGs for Stories & Reels", "", false),
+            new ExportTarget("tiktok", "TikTok (DM Sticker ZIP)", "512×512 PNG/GIF artwork for TikTok DMs", "", false),
+            new ExportTarget("google-messages", "Google Messages (Photomoji ZIP)", "512×512 static PNGs for Photomoji", "", false),
+            new ExportTarget("files", "Portable Backup (ZIP)", "Original artwork, cover, and manifest", "", false),
+    };
 
     private final BroadcastReceiver updated = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -76,10 +104,11 @@ public final class MainActivity extends AppCompatActivity {
     private TextView operationStatus;
     private boolean busy;
     private Uri pendingPackFile;
+    private String pendingImportProvider = "files";
     private final ExecutorService authExecutor = Executors.newSingleThreadExecutor();
     private Future<?> authPollTask;
     private AlertDialog authWaitDialog;
-    private BottomSheetDialog providersSheet;
+    private BottomSheetDialog activeSheet;
 
     @Override public void onCreate(Bundle state) {
         DynamicColors.applyToActivityIfAvailable(this);
@@ -92,7 +121,7 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override protected void onDestroy() {
         cancelTelegramSignIn();
-        dismissProvidersSheet();
+        dismissActiveSheet();
         authExecutor.shutdownNow();
         super.onDestroy();
     }
@@ -163,7 +192,9 @@ public final class MainActivity extends AppCompatActivity {
         TextView heroTitle = styledText("Sticker Gallery", 20, onPrimary, true);
         heroBody.addView(heroTitle);
 
-        heroSubtitle = styledText("Connect providers to sync packs to WhatsApp", 14, onPrimary, false);
+        heroSubtitle = styledText(
+                "Get & send sticker packs across WhatsApp, Telegram, Signal, Discord & more.",
+                14, onPrimary, false);
         heroSubtitle.setAlpha(0.88f);
         addFull(heroBody, heroSubtitle, 4);
 
@@ -182,9 +213,8 @@ public final class MainActivity extends AppCompatActivity {
         connectButton.setOnClickListener(v -> showProvidersSheet());
 
         LinearLayout heroActions = row();
-        LinearLayout.LayoutParams ctaParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        heroActions.addView(connectButton, ctaParams);
+        heroActions.addView(connectButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         addFull(heroBody, heroActions, 14);
 
         hero.addView(heroBody);
@@ -208,14 +238,14 @@ public final class MainActivity extends AppCompatActivity {
         statusBanner.addView(operationStatus);
         addFull(page, statusBanner, 10);
 
-        // Tracked Packs Section Header
+        // Sticker Packs Section Header
         LinearLayout sectionHeader = row();
-        addWeighted(sectionHeader, styledText("Tracked packs", 18, onSurface, true), 0);
+        addWeighted(sectionHeader, styledText("Your sticker packs", 18, onSurface, true), 0);
         sectionCount = styledText("", 13, onSurfaceVariant, true);
         sectionHeader.addView(sectionCount);
         addFull(page, sectionHeader, 20);
 
-        // Gallery Showcase Tracked Packs List
+        // Gallery Showcase Packs List
         library = column();
         addFull(page, library, 10);
     }
@@ -223,18 +253,18 @@ public final class MainActivity extends AppCompatActivity {
     private void renderLibrary() {
         var sources = store.list();
         SyncEngine.Session session = SyncEngine.session(this);
-        boolean connected = session != null;
+        boolean telegramConnected = session != null;
 
-        if (connected) {
-            heroSubtitle.setText("Telegram connected as " + session.displayName() + " · Auto-sync");
+        if (telegramConnected) {
+            heroSubtitle.setText("WhatsApp ready · Telegram signed in as " + session.displayName() + " · Get & send anywhere.");
         } else {
-            heroSubtitle.setText("Link Telegram or import pack files to keep WhatsApp synced.");
+            heroSubtitle.setText("Get & send sticker packs across WhatsApp, Telegram, Signal, Discord & more.");
         }
         connectButton.setEnabled(!busy);
 
         boolean hasTrackedTelegram = sources.stream().anyMatch(source -> !source.isFile());
         syncAllButton.setVisibility(hasTrackedTelegram ? View.VISIBLE : View.GONE);
-        syncAllButton.setEnabled(!busy && connected && hasTrackedTelegram);
+        syncAllButton.setEnabled(!busy && telegramConnected && hasTrackedTelegram);
 
         sectionCount.setText(sources.isEmpty() ? "" : sources.size() + (sources.size() == 1 ? " pack" : " packs"));
 
@@ -270,7 +300,7 @@ public final class MainActivity extends AppCompatActivity {
         addFull(body, title, 12);
 
         TextView subtitle = styledText(
-                "Connect to providers to sync Telegram packs or import a .stickerfiesta pack file.",
+                "Connect to providers to get packs from WhatsApp, Telegram, Signal, Discord, Matrix, or archives — and send them anywhere.",
                 14, onSurfaceVariant, false);
         subtitle.setGravity(Gravity.CENTER);
         addFull(body, subtitle, 6);
@@ -383,51 +413,29 @@ public final class MainActivity extends AppCompatActivity {
             addFull(body, retired, 8);
         }
 
-        // Card Footer: Source Badge + One-Tap Add to WhatsApp CTA(s)
-        String sourceLabel = source.isFile() ? "Pack file" : "Telegram";
+        // Card Footer: Origin Provider Badge + Universal "Send to…" CTA
+        String sourceLabel = "From " + source.providerLabel();
         if (source.checkedAt() != 0) {
             sourceLabel += " · " + DateUtils.getRelativeTimeSpanString(
                     source.checkedAt(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS);
         }
 
-        if (source.packs().size() == 1) {
-            PackStore.Pack single = source.packs().get(0);
-            LinearLayout footer = row();
-            TextView srcView = styledText(sourceLabel, 12, onSurfaceVariant, false);
-            srcView.setMaxLines(2);
-            srcView.setEllipsize(TextUtils.TruncateAt.END);
-            addWeighted(footer, srcView, 0);
+        LinearLayout footer = row();
+        TextView srcView = styledText(sourceLabel, 12, onSurfaceVariant, false);
+        srcView.setMaxLines(1);
+        srcView.setEllipsize(TextUtils.TruncateAt.END);
+        addWeighted(footer, srcView, 0);
 
-            MaterialButton addBtn = filledButton("Add to WhatsApp", () -> importPack(single));
-            addBtn.setContentDescription("Add " + single.title() + " to WhatsApp");
-            addBtn.setEnabled(!busy);
+        if (!source.packs().isEmpty()) {
+            MaterialButton sendBtn = filledButton("Send to…", () -> showSendToProviderSheet(source));
+            sendBtn.setContentDescription("Send " + source.title() + " to a provider");
+            sendBtn.setEnabled(!busy);
             LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             btnParams.setMarginStart(dp(10));
-            footer.addView(addBtn, btnParams);
-            addFull(body, footer, 12);
-        } else {
-            addFull(body, styledText(sourceLabel, 12, onSurfaceVariant, false), 10);
-            for (int index = 0; index < source.packs().size(); index++) {
-                PackStore.Pack part = source.packs().get(index);
-                LinearLayout partRow = row();
-                partRow.setPadding(dp(12), dp(8), dp(10), dp(8));
-                partRow.setBackground(roundedRect(mosaicBg, 16, Color.TRANSPARENT));
-
-                LinearLayout partLabels = column();
-                partLabels.addView(styledText(part.title(), 14, onSurface, true));
-                partLabels.addView(styledText(
-                        part.stickers().size() + " stickers · " + (part.animated() ? "Animated" : "Static"),
-                        12, onSurfaceVariant, false));
-                addWeighted(partRow, partLabels, 0);
-
-                MaterialButton addPart = filledButton("Add to WhatsApp", () -> importPack(part));
-                addPart.setContentDescription("Add " + part.title() + " to WhatsApp");
-                addPart.setEnabled(!busy);
-                partRow.addView(addPart);
-                addFull(body, partRow, 8);
-            }
+            footer.addView(sendBtn, btnParams);
         }
+        addFull(body, footer, 12);
 
         card.addView(body);
         addFull(library, card, topMarginDp);
@@ -435,305 +443,776 @@ public final class MainActivity extends AppCompatActivity {
 
     private List<File> previewFilesFor(PackStore.Source source, int maxCount) {
         List<File> result = new ArrayList<>();
-        Set<String> seen = new LinkedHashSet<>();
         for (PackStore.Pack pack : source.packs()) {
             for (PackStore.Sticker sticker : pack.stickers()) {
-                if (result.size() >= maxCount) return result;
-                if (!seen.add(sticker.file())) continue;
-                File file = store.asset(source.name(), sticker.file());
-                if (file.isFile()) result.add(file);
+                try {
+                    File file = store.asset(source.name(), sticker.file());
+                    if (file.isFile()) {
+                        result.add(file);
+                        if (result.size() >= maxCount) return result;
+                    }
+                } catch (IllegalArgumentException ignored) {
+                }
             }
         }
-        if (result.isEmpty()) {
-            for (PackStore.Pack pack : source.packs()) {
-                if (result.size() >= maxCount) break;
-                File tray = store.asset(source.name(), pack.tray());
+        if (result.isEmpty() && !source.packs().isEmpty()) {
+            try {
+                File tray = store.asset(source.name(), source.packs().get(0).tray());
                 if (tray.isFile()) result.add(tray);
+            } catch (IllegalArgumentException ignored) {
             }
         }
         return result;
     }
 
     private void showProvidersSheet() {
-        if (busy) return;
-        dismissProvidersSheet();
+        dismissActiveSheet();
 
         int onSurface = color(com.google.android.material.R.attr.colorOnSurface, Color.rgb(20, 30, 26));
         int onSurfaceVariant = color(com.google.android.material.R.attr.colorOnSurfaceVariant, Color.rgb(67, 81, 75));
-        int tileBg = color(com.google.android.material.R.attr.colorSurfaceContainerLow, Color.rgb(236, 242, 238));
+        int cardBg = color(com.google.android.material.R.attr.colorSurfaceContainerLow, Color.rgb(236, 242, 238));
         int outline = color(com.google.android.material.R.attr.colorOutlineVariant, Color.rgb(197, 211, 203));
         int primary = color(androidx.appcompat.R.attr.colorPrimary, Color.rgb(19, 108, 84));
+        int secondaryContainer = color(com.google.android.material.R.attr.colorSecondaryContainer, Color.rgb(205, 232, 219));
+        int onSecondaryContainer = color(com.google.android.material.R.attr.colorOnSecondaryContainer, onSurface);
 
         BottomSheetDialog sheet = new BottomSheetDialog(this);
-        providersSheet = sheet;
+        activeSheet = sheet;
 
-        LinearLayout root = column();
-        root.setPadding(dp(20), dp(6), dp(20), dp(28));
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = column();
+        content.setPadding(dp(20), dp(8), dp(20), dp(28));
+        scroll.addView(content);
 
         BottomSheetDragHandleView handle = new BottomSheetDragHandleView(this);
-        root.addView(handle, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        content.addView(handle, handleParams);
 
-        root.addView(styledText("Connect to providers", 22, onSurface, true));
-        addFull(root, styledText("Sync sticker sets from Telegram or import packs from any provider.", 14, onSurfaceVariant, false), 4);
+        content.addView(styledText("Providers", 22, onSurface, true));
+        addFull(content, styledText(
+                "Get sticker packs from any platform or send packs in your gallery anywhere.",
+                14, onSurfaceVariant, false), 4);
 
-        // Provider 1: Telegram
+        // 1. WhatsApp (Get & Send — works directly on-device!)
+        MaterialCardView waCard = surfaceCard(cardBg, outline, 22);
+        LinearLayout waBody = column();
+        waBody.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout waHeader = row();
+        addWeighted(waHeader, styledText("WhatsApp", 16, onSurface, true), 0);
+        waHeader.addView(pillBadge("Get & Send", secondaryContainer, onSecondaryContainer));
+        waBody.addView(waHeader);
+        addFull(waBody, styledText(
+                "Import public WhatsApp pack links (wa.me/stickerpack/…), .wastickers files, or chat exports — and send any pack straight into WhatsApp.",
+                13, onSurfaceVariant, false), 6);
+        LinearLayout waBtns = row();
+        waBtns.addView(filledButton("Get from WhatsApp", () -> {
+            dismissActiveSheet();
+            showWhatsAppGetDialog();
+        }));
+        MaterialButton waFile = tonalButton(".wastickers / ZIP", () -> {
+            dismissActiveSheet();
+            openPackFile("whatsapp");
+        });
+        LinearLayout.LayoutParams waFileParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        waFileParams.setMarginStart(dp(8));
+        waBtns.addView(waFile, waFileParams);
+        addFull(waBody, waBtns, 12);
+        waCard.addView(waBody);
+        addFull(content, waCard, 14);
+
+        // 2. Telegram (Get & Send)
         SyncEngine.Session session = SyncEngine.session(this);
-        MaterialCardView telegramCard = surfaceCard(tileBg, outline, 22);
+        boolean tgConnected = session != null;
+        MaterialCardView tgCard = surfaceCard(cardBg, outline, 22);
         LinearLayout tgBody = column();
         tgBody.setPadding(dp(16), dp(14), dp(16), dp(14));
-
         LinearLayout tgHeader = row();
-        addWeighted(tgHeader, styledText("Telegram", 17, onSurface, true), 0);
-        TextView tgBadge = styledText(session != null ? "Connected" : "Not connected", 12,
-                session != null ? primary : onSurfaceVariant, true);
-        tgHeader.addView(tgBadge);
+        addWeighted(tgHeader, styledText("Telegram", 16, onSurface, true), 0);
+        tgHeader.addView(pillBadge(tgConnected ? "Connected" : "Get & Send",
+                tgConnected ? primary : secondaryContainer,
+                tgConnected ? color(com.google.android.material.R.attr.colorOnPrimary, Color.WHITE) : onSecondaryContainer));
         tgBody.addView(tgHeader);
-
-        String tgDesc = session != null
-                ? "Signed in as " + session.displayName() + ". Add a sticker pack link to keep it synced."
-                : "Sign in through the Sticker Fiesta Telegram bot to track and auto-sync sticker sets.";
-        addFull(tgBody, styledText(tgDesc, 13, onSurfaceVariant, false), 4);
-
-        LinearLayout tgActions = row();
-        if (session != null) {
-            MaterialButton addPackBtn = filledButton("Track Telegram pack", () -> {
-                sheet.dismiss();
+        addFull(tgBody, styledText(
+                tgConnected
+                        ? "Signed in as " + session.displayName() + ". Track & auto-sync sets or publish any pack to Telegram."
+                        : "Sign in with the Telegram bot to track & auto-sync sticker sets, or publish packs to Telegram.",
+                13, onSurfaceVariant, false), 6);
+        LinearLayout tgBtns = row();
+        if (tgConnected) {
+            tgBtns.addView(filledButton("Get from Telegram", () -> {
+                dismissActiveSheet();
                 showTrackTelegramDialog("");
+            }));
+            MaterialButton manageBtn = tonalButton("Account", () -> {
+                dismissActiveSheet();
+                showTelegramSettings(null);
             });
-            tgActions.addView(addPackBtn);
-
-            MaterialButton accountBtn = tonalButton("Account", () -> {
-                sheet.dismiss();
-                settings(null);
-            });
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams manageParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            p.setMarginStart(dp(8));
-            tgActions.addView(accountBtn, p);
+            manageParams.setMarginStart(dp(8));
+            tgBtns.addView(manageBtn, manageParams);
         } else {
-            MaterialButton signInBtn = filledButton("Connect with Telegram", () -> {
-                sheet.dismiss();
-                settings(null);
-            });
-            tgActions.addView(signInBtn);
+            tgBtns.addView(filledButton("Connect with Telegram", () -> {
+                dismissActiveSheet();
+                showTelegramSettings(null);
+            }));
         }
-        addFull(tgBody, tgActions, 12);
-        telegramCard.addView(tgBody);
-        addFull(root, telegramCard, 16);
+        addFull(tgBody, tgBtns, 12);
+        tgCard.addView(tgBody);
+        addFull(content, tgCard, 12);
 
-        // Provider 2: Pack file import (Discord, Signal, Matrix, Slack, Teams, local ZIP)
-        MaterialCardView fileCard = surfaceCard(tileBg, outline, 22);
-        LinearLayout fileBody = column();
-        fileBody.setPadding(dp(16), dp(14), dp(16), dp(14));
-        fileBody.addView(styledText("Import pack file", 17, onSurface, true));
-        addFull(fileBody, styledText(
-                "Open a .stickerfiesta pack exported from Discord, Signal, Matrix, Slack, Teams, or local artwork.",
-                13, onSurfaceVariant, false), 4);
+        // 3. Signal (Get & Send)
+        addProviderCard(content, cardBg, outline, onSurface, onSurfaceVariant, secondaryContainer, onSecondaryContainer,
+                "Signal", "Get & Send",
+                "Import packs from signal.art share links or export Signal Desktop creator bundles.",
+                "Get from Signal", () -> {
+                    dismissActiveSheet();
+                    showServerProviderGetDialog("signal", "Get from Signal",
+                            "https://signal.art/addstickers/#pack_id=...&pack_key=...",
+                            "Paste a Signal sticker pack share link.");
+                });
 
-        LinearLayout fileActions = row();
-        MaterialButton pickFileBtn = tonalButton("Choose .stickerfiesta file", () -> {
-            sheet.dismiss();
-            openPackFile();
+        // 4. Discord (Get & Send)
+        addProviderCard(content, cardBg, outline, onSurface, onSurfaceVariant, secondaryContainer, onSecondaryContainer,
+                "Discord", "Get & Send",
+                "Pull custom stickers from a Discord server or upload packs directly to a server.",
+                "Get from Discord", () -> {
+                    dismissActiveSheet();
+                    showServerProviderGetDialog("discord", "Get from Discord",
+                            "SERVER_ID or SERVER_ID/STICKER_ID,...",
+                            "Enter a Discord server ID (requires DISCORD_BOT_TOKEN on your server).");
+                });
+
+        // 5. Matrix (Get & Send)
+        addProviderCard(content, cardBg, outline, onSurface, onSurfaceVariant, secondaryContainer, onSecondaryContainer,
+                "Matrix", "Get & Send",
+                "Import or publish Matrix room image packs across any homeserver.",
+                "Get from Matrix", () -> {
+                    dismissActiveSheet();
+                    showServerProviderGetDialog("matrix", "Get from Matrix",
+                            "matrix:!room:example.org#pack-key",
+                            "Enter a Matrix room pack reference.");
+                });
+
+        // 6. Slack & Microsoft Teams (Get & Send)
+        MaterialCardView workCard = surfaceCard(cardBg, outline, 22);
+        LinearLayout workBody = column();
+        workBody.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout workHeader = row();
+        addWeighted(workHeader, styledText("Slack & Teams", 16, onSurface, true), 0);
+        workHeader.addView(pillBadge("Get & Send", secondaryContainer, onSecondaryContainer));
+        workBody.addView(workHeader);
+        addFull(workBody, styledText(
+                "Import workspace custom emoji from Slack or Microsoft Teams, or export emoji bundles.",
+                13, onSurfaceVariant, false), 6);
+        LinearLayout workBtns = row();
+        workBtns.addView(tonalButton("Get from Slack", () -> {
+            dismissActiveSheet();
+            showServerProviderGetDialog("slack", "Get from Slack",
+                    "emoji1,emoji2 or all",
+                    "Enter Slack custom emoji names (comma-separated) or 'all'.");
+        }));
+        MaterialButton teamsBtn = tonalButton("Get from Teams", () -> {
+            dismissActiveSheet();
+            showServerProviderGetDialog("teams-api", "Get from Microsoft Teams",
+                    "emoji1,emoji2",
+                    "Enter Microsoft Teams custom emoji names (comma-separated).");
         });
-        fileActions.addView(pickFileBtn);
-        addFull(fileBody, fileActions, 12);
-        fileCard.addView(fileBody);
-        addFull(root, fileCard, 12);
+        LinearLayout.LayoutParams teamsParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        teamsParams.setMarginStart(dp(8));
+        workBtns.addView(teamsBtn, teamsParams);
+        addFull(workBody, workBtns, 12);
+        workCard.addView(workBody);
+        addFull(content, workCard, 12);
 
-        sheet.setContentView(root);
+        // 7. Files & Archives (Get & Send)
+        addProviderCard(content, cardBg, outline, onSurface, onSurfaceVariant, secondaryContainer, onSecondaryContainer,
+                "Files & Archives", "Get & Send",
+                "Import .stickerfiesta, .wastickers, LINE ZIP, WhatsApp chat ZIP, or image archives.",
+                "Import file", () -> {
+                    dismissActiveSheet();
+                    openPackFile("files");
+                });
+
+        // 8. More Send Destinations Note + Server Connection
+        String bundledServer = SyncEngine.bundledServerUrl();
+        if (bundledServer.isEmpty()) {
+            String savedServer = SyncEngine.lastServerUrl(this);
+            MaterialCardView srvCard = surfaceCard(cardBg, outline, 20);
+            LinearLayout srvRow = row();
+            srvRow.setPadding(dp(16), dp(12), dp(14), dp(12));
+            LinearLayout srvText = column();
+            srvText.addView(styledText("Sticker Fiesta Server", 14, onSurface, true));
+            srvText.addView(styledText(
+                    savedServer.isEmpty() ? "Optional — needed for Telegram, Signal, Discord, Matrix & cloud exports" : savedServer,
+                    12, onSurfaceVariant, false));
+            addWeighted(srvRow, srvText, 0);
+            srvRow.addView(tonalButton(savedServer.isEmpty() ? "Set URL" : "Edit", () -> {
+                dismissActiveSheet();
+                showServerUrlDialog(null);
+            }));
+            srvCard.addView(srvRow);
+            addFull(content, srvCard, 14);
+        }
+
+        addFull(content, styledText(
+                "Tap Send to… on any pack card to send to WhatsApp, Telegram, Signal, Discord, Matrix, iMessage, LINE, Slack, Teams, GIPHY, Viber, KakaoTalk, WeChat, Snapchat, Instagram, TikTok, or Google Messages.",
+                12, onSurfaceVariant, false), 12);
+
+        sheet.setContentView(scroll);
         sheet.show();
     }
 
-    private void dismissProvidersSheet() {
-        if (providersSheet != null) {
-            providersSheet.dismiss();
-            providersSheet = null;
+    private void addProviderCard(LinearLayout parent, int cardBg, int outline, int onSurface,
+                                 int onSurfaceVariant, int badgeBg, int badgeFg,
+                                 String title, String badge, String description,
+                                 String actionLabel, Runnable action) {
+        MaterialCardView card = surfaceCard(cardBg, outline, 22);
+        LinearLayout body = column();
+        body.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout header = row();
+        addWeighted(header, styledText(title, 16, onSurface, true), 0);
+        header.addView(pillBadge(badge, badgeBg, badgeFg));
+        body.addView(header);
+        addFull(body, styledText(description, 13, onSurfaceVariant, false), 6);
+        LinearLayout row = row();
+        row.addView(tonalButton(actionLabel, action));
+        addFull(body, row, 12);
+        card.addView(body);
+        addFull(parent, card, 12);
+    }
+
+    private void showSendToProviderSheet(PackStore.Source source) {
+        dismissActiveSheet();
+
+        int onSurface = color(com.google.android.material.R.attr.colorOnSurface, Color.rgb(20, 30, 26));
+        int onSurfaceVariant = color(com.google.android.material.R.attr.colorOnSurfaceVariant, Color.rgb(67, 81, 75));
+        int cardBg = color(com.google.android.material.R.attr.colorSurfaceContainerLow, Color.rgb(236, 242, 238));
+        int outline = color(com.google.android.material.R.attr.colorOutlineVariant, Color.rgb(197, 211, 203));
+        int primary = color(androidx.appcompat.R.attr.colorPrimary, Color.rgb(19, 108, 84));
+        int onPrimary = color(com.google.android.material.R.attr.colorOnPrimary, Color.WHITE);
+
+        BottomSheetDialog sheet = new BottomSheetDialog(this);
+        activeSheet = sheet;
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = column();
+        content.setPadding(dp(20), dp(8), dp(20), dp(28));
+        scroll.addView(content);
+
+        content.addView(new BottomSheetDragHandleView(this), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        content.addView(styledText("Send \"" + source.title() + "\" to…", 20, onSurface, true));
+        addFull(content, styledText(
+                "Choose any destination provider to add, publish, or export this sticker pack.",
+                14, onSurfaceVariant, false), 4);
+
+        // Direct on-device WhatsApp destination
+        MaterialCardView waCard = surfaceCard(cardBg, outline, 22);
+        LinearLayout waBody = column();
+        waBody.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout waHeader = row();
+        addWeighted(waHeader, styledText("WhatsApp", 16, onSurface, true), 0);
+        waHeader.addView(pillBadge("Direct on device", primary, onPrimary));
+        waBody.addView(waHeader);
+        addFull(waBody, styledText("Add directly into WhatsApp or WhatsApp Business with no extra apps.", 13, onSurfaceVariant, false), 4);
+        if (source.packs().size() == 1) {
+            PackStore.Pack single = source.packs().get(0);
+            LinearLayout row = row();
+            row.addView(filledButton("Add to WhatsApp", () -> {
+                dismissActiveSheet();
+                importPack(single);
+            }));
+            addFull(waBody, row, 10);
+        } else {
+            for (PackStore.Pack part : source.packs()) {
+                LinearLayout partRow = row();
+                partRow.setPadding(0, dp(6), 0, 0);
+                addWeighted(partRow, styledText(part.title(), 14, onSurface, true), 0);
+                partRow.addView(filledButton("Add", () -> {
+                    dismissActiveSheet();
+                    importPack(part);
+                }));
+                addFull(waBody, partRow, 4);
+            }
         }
+        waCard.addView(waBody);
+        addFull(content, waCard, 14);
+
+        // Quick cloud / cross-provider destinations
+        addSendRow(content, cardBg, outline, onSurface, onSurfaceVariant,
+                "Telegram", "Publish as a new or updated Telegram sticker set.", "Publish", () -> {
+                    dismissActiveSheet();
+                    showSendViaServerDialog(source, "telegram", "Publish to Telegram",
+                            "OWNER_ID/pack_by_bot",
+                            "Enter the Telegram owner numeric ID and set short name (e.g. 123456/cats_by_mybot).", true);
+                });
+
+        addSendRow(content, cardBg, outline, onSurface, onSurfaceVariant,
+                "Signal", "Generate a Signal Desktop creator ZIP bundle.", "Export ZIP", () -> {
+                    dismissActiveSheet();
+                    sendPackViaServer(source, "signal", "", "Signal");
+                });
+
+        addSendRow(content, cardBg, outline, onSurface, onSurfaceVariant,
+                "Discord", "Upload stickers directly to a Discord server.", "Publish", () -> {
+                    dismissActiveSheet();
+                    showSendViaServerDialog(source, "discord", "Publish to Discord",
+                            "SERVER_ID",
+                            "Enter the target Discord server ID.", true);
+                });
+
+        addSendRow(content, cardBg, outline, onSurface, onSurfaceVariant,
+                "Matrix", "Publish or update a Matrix room image pack.", "Publish", () -> {
+                    dismissActiveSheet();
+                    showSendViaServerDialog(source, "matrix", "Publish to Matrix",
+                            "!room:example.org#pack-key",
+                            "Enter the Matrix room ID and pack key.", true);
+                });
+
+        addSendRow(content, cardBg, outline, onSurface, onSurfaceVariant,
+                "More platforms…", "LINE, iMessage, Slack, Teams, GIPHY, .wastickers, Viber, KakaoTalk, WeChat, Snapchat, Instagram, TikTok & more.",
+                "Choose", () -> {
+                    dismissActiveSheet();
+                    showMoreSendDestinationsDialog(source);
+                });
+
+        sheet.setContentView(scroll);
+        sheet.show();
+    }
+
+    private void addSendRow(LinearLayout parent, int cardBg, int outline, int onSurface,
+                            int onSurfaceVariant, String title, String subtitle,
+                            String buttonLabel, Runnable onTap) {
+        MaterialCardView card = surfaceCard(cardBg, outline, 20);
+        LinearLayout row = row();
+        row.setPadding(dp(16), dp(12), dp(14), dp(12));
+        LinearLayout labels = column();
+        labels.addView(styledText(title, 15, onSurface, true));
+        labels.addView(styledText(subtitle, 12, onSurfaceVariant, false));
+        addWeighted(row, labels, 0);
+        MaterialButton btn = tonalButton(buttonLabel, onTap);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMarginStart(dp(10));
+        row.addView(btn, params);
+        card.addView(row);
+        addFull(parent, card, 10);
+    }
+
+    private void showMoreSendDestinationsDialog(PackStore.Source source) {
+        String[] labels = new String[EXTRA_DESTINATIONS.length];
+        for (int i = 0; i < EXTRA_DESTINATIONS.length; i++) {
+            labels[i] = EXTRA_DESTINATIONS[i].label();
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Send to platform")
+                .setItems(labels, (dialog, which) -> {
+                    ExportTarget target = EXTRA_DESTINATIONS[which];
+                    if (target.needsTarget()) {
+                        showSendViaServerDialog(source, target.id(), "Send to " + target.label(),
+                                target.targetHint(), target.description(), true);
+                    } else {
+                        sendPackViaServer(source, target.id(), "", target.label());
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showWhatsAppGetDialog() {
+        int muted = color(com.google.android.material.R.attr.colorOnSurfaceVariant, Color.rgb(67, 81, 75));
+        LinearLayout form = column();
+        form.setPadding(dp(24), dp(10), dp(24), dp(4));
+        form.addView(styledText(
+                "Paste a WhatsApp sticker pack share link (wa.me/stickerpack/…) to download and add it directly to your gallery, or choose a .wastickers / chat export file.",
+                14, muted, false));
+
+        TextInputLayout inputLayout = new TextInputLayout(this);
+        inputLayout.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
+        inputLayout.setBoxCornerRadii(dp(14), dp(14), dp(14), dp(14));
+        inputLayout.setHint("https://wa.me/stickerpack/...");
+
+        TextInputEditText field = new TextInputEditText(inputLayout.getContext());
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        field.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        inputLayout.addView(field);
+        addFull(form, inputLayout, 14);
+
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setTitle("Get from WhatsApp")
+                .setView(form)
+                .setNeutralButton("Pick file", (d, w) -> openPackFile("whatsapp"))
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Get pack", null)
+                .create();
+        dialog.show();
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String raw = field.getText() == null ? "" : field.getText().toString().trim();
+            if (raw.isEmpty()) {
+                inputLayout.setError("Paste a WhatsApp sticker pack link.");
+                return;
+            }
+            dialog.dismiss();
+            importWhatsAppCatalogLink(raw);
+        });
+    }
+
+    private void importWhatsAppCatalogLink(String rawLink) {
+        if (busy) return;
+        runWork("Fetching WhatsApp sticker pack…", () -> {
+            PackStore.Source saved = WhatsAppPackClient.importCatalogLink(this, rawLink);
+            return "Imported \"" + saved.title() + "\" from WhatsApp.";
+        });
+    }
+
+    private void showServerProviderGetDialog(String providerId, String title, String hint, String description) {
+        String serverUrl = SyncEngine.lastServerUrl(this);
+        if (serverUrl.isEmpty()) {
+            showServerUrlDialog(() -> showServerProviderGetDialog(providerId, title, hint, description));
+            return;
+        }
+        int muted = color(com.google.android.material.R.attr.colorOnSurfaceVariant, Color.rgb(67, 81, 75));
+        LinearLayout form = column();
+        form.setPadding(dp(24), dp(10), dp(24), dp(4));
+        form.addView(styledText(description, 14, muted, false));
+
+        TextInputLayout inputLayout = new TextInputLayout(this);
+        inputLayout.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
+        inputLayout.setBoxCornerRadii(dp(14), dp(14), dp(14), dp(14));
+        inputLayout.setHint(hint);
+
+        TextInputEditText field = new TextInputEditText(inputLayout.getContext());
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        field.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        inputLayout.addView(field);
+        addFull(form, inputLayout, 14);
+
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setTitle(title)
+                .setView(form)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Get pack", null)
+                .create();
+        dialog.show();
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String ref = field.getText() == null ? "" : field.getText().toString().trim();
+            if (ref.isEmpty()) {
+                inputLayout.setError("Enter a link or pack ID.");
+                return;
+            }
+            dialog.dismiss();
+            importFromServerProvider(providerId, ref);
+        });
+    }
+
+    private void importFromServerProvider(String providerId, String reference) {
+        if (busy) return;
+        String serverUrl = SyncEngine.lastServerUrl(this);
+        if (serverUrl.isEmpty()) {
+            showServerUrlDialog(() -> importFromServerProvider(providerId, reference));
+            return;
+        }
+        SyncEngine.Session session = SyncEngine.session(this);
+        String token = session == null ? "" : session.sessionToken();
+        runWork("Getting sticker pack from " + providerId + "…", () -> {
+            ServerClient client = new ServerClient(serverUrl, token);
+            byte[] packBytes = client.fetchMobilePack(providerId, reference, "");
+            PackStore.Source saved = PackFile.importPack(this, new ByteArrayInputStream(packBytes), providerId);
+            return "Imported \"" + saved.title() + "\" from " + saved.providerLabel() + ".";
+        });
+    }
+
+    private void showSendViaServerDialog(PackStore.Source source, String receiverId, String title,
+                                         String targetHint, String description, boolean requireTarget) {
+        String serverUrl = SyncEngine.lastServerUrl(this);
+        if (serverUrl.isEmpty()) {
+            showServerUrlDialog(() -> showSendViaServerDialog(source, receiverId, title, targetHint, description, requireTarget));
+            return;
+        }
+        int muted = color(com.google.android.material.R.attr.colorOnSurfaceVariant, Color.rgb(67, 81, 75));
+        LinearLayout form = column();
+        form.setPadding(dp(24), dp(10), dp(24), dp(4));
+        form.addView(styledText(description, 14, muted, false));
+
+        TextInputLayout inputLayout = new TextInputLayout(this);
+        inputLayout.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
+        inputLayout.setBoxCornerRadii(dp(14), dp(14), dp(14), dp(14));
+        inputLayout.setHint(targetHint);
+
+        TextInputEditText field = new TextInputEditText(inputLayout.getContext());
+        field.setSingleLine(true);
+        field.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        inputLayout.addView(field);
+        addFull(form, inputLayout, 14);
+
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setTitle(title)
+                .setView(form)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Send", null)
+                .create();
+        dialog.show();
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String target = field.getText() == null ? "" : field.getText().toString().trim();
+            if (requireTarget && target.isEmpty()) {
+                inputLayout.setError("Enter the destination target.");
+                return;
+            }
+            dialog.dismiss();
+            sendPackViaServer(source, receiverId, target, title);
+        });
+    }
+
+    private void sendPackViaServer(PackStore.Source source, String receiverId, String target, String label) {
+        if (busy) return;
+        String serverUrl = SyncEngine.lastServerUrl(this);
+        if (serverUrl.isEmpty()) {
+            showServerUrlDialog(() -> sendPackViaServer(source, receiverId, target, label));
+            return;
+        }
+        SyncEngine.Session session = SyncEngine.session(this);
+        String token = session == null ? "" : session.sessionToken();
+        runWork("Sending \"" + source.title() + "\" to " + label + "…", () -> {
+            byte[] packBytes = PackFile.exportPack(store, source);
+            ServerClient client = new ServerClient(serverUrl, token);
+            ServerClient.SendResult result = client.sendPackToReceiver(packBytes, receiverId, target, source.title());
+            if (!result.publishResult().isEmpty()) {
+                return "Sent to " + label + ": " + result.publishResult();
+            }
+            if (!result.downloadUrl().isEmpty()) {
+                runOnUiThread(() -> showDownloadReadyDialog(label, result));
+                return label + " package is ready to download.";
+            }
+            return "Sent \"" + source.title() + "\" to " + label + ".";
+        });
+    }
+
+    private void showDownloadReadyDialog(String label, ServerClient.SendResult result) {
+        if (isFinishing() || isDestroyed()) return;
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(label + " export ready")
+                .setMessage("\"" + result.title() + "\" (" + result.stickerCount() + " stickers) is ready as " + result.downloadName() + ".")
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Download", (d, w) -> openExternal(result.downloadUrl()))
+                .show();
+    }
+
+    private void showServerUrlDialog(Runnable afterSave) {
+        int muted = color(com.google.android.material.R.attr.colorOnSurfaceVariant, Color.rgb(67, 81, 75));
+        LinearLayout form = column();
+        form.setPadding(dp(24), dp(10), dp(24), dp(4));
+        form.addView(styledText(
+                "Enter your Sticker Fiesta server address to enable Telegram, Signal, Discord, Matrix, Slack, Teams, and cross-platform exports.",
+                14, muted, false));
+
+        TextInputLayout inputLayout = new TextInputLayout(this);
+        inputLayout.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
+        inputLayout.setBoxCornerRadii(dp(14), dp(14), dp(14), dp(14));
+        inputLayout.setHint("https://stickers.example.com");
+
+        TextInputEditText field = new TextInputEditText(inputLayout.getContext());
+        field.setSingleLine(true);
+        field.setText(SyncEngine.lastServerUrl(this));
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        inputLayout.addView(field);
+        addFull(form, inputLayout, 14);
+
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setTitle("Sticker Fiesta server")
+                .setView(form)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", null)
+                .create();
+        dialog.show();
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String raw = field.getText() == null ? "" : field.getText().toString().trim();
+            try {
+                SyncEngine.saveServerUrl(this, raw);
+            } catch (IllegalArgumentException | IOException error) {
+                inputLayout.setError(error.getMessage());
+                return;
+            }
+            dialog.dismiss();
+            showStatus(raw.isEmpty() ? "Server address cleared." : "Server address saved.", false);
+            if (afterSave != null && !raw.isEmpty()) afterSave.run();
+        });
     }
 
     private void showTrackTelegramDialog(String prefill) {
-        if (busy) return;
-        if (SyncEngine.session(this) == null) {
-            settings(() -> showTrackTelegramDialog(prefill));
-            return;
-        }
-
-        LinearLayout form = column();
-        form.setPadding(dp(24), dp(12), dp(24), 0);
         int muted = color(com.google.android.material.R.attr.colorOnSurfaceVariant, Color.rgb(67, 81, 75));
-        form.addView(styledText("Paste a Telegram sticker pack link or short name.", 14, muted, false));
+        LinearLayout form = column();
+        form.setPadding(dp(24), dp(10), dp(24), dp(4));
+        form.addView(styledText(
+                "Paste a t.me/addstickers/ link or short name. Sticker Fiesta will keep it synced automatically.",
+                14, muted, false));
 
         TextInputLayout inputLayout = new TextInputLayout(this);
         inputLayout.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
         inputLayout.setBoxCornerRadii(dp(14), dp(14), dp(14), dp(14));
         inputLayout.setHint("t.me/addstickers/pack_name");
-        TextInputEditText input = new TextInputEditText(inputLayout.getContext());
-        input.setId(R.id.telegram_link);
-        input.setSingleLine(true);
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        input.setImeOptions(EditorInfo.IME_ACTION_DONE);
-        if (prefill != null && !prefill.isEmpty()) {
-            input.setText(prefill);
-        }
-        inputLayout.addView(input);
-        addFull(form, inputLayout, 12);
+
+        TextInputEditText field = new TextInputEditText(inputLayout.getContext());
+        field.setId(R.id.telegram_link);
+        field.setSingleLine(true);
+        field.setText(prefill == null ? "" : prefill);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        field.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        inputLayout.addView(field);
+        addFull(form, inputLayout, 14);
 
         AlertDialog dialog = new MaterialAlertDialogBuilder(this)
-                .setTitle("Track Telegram pack")
+                .setTitle("Get from Telegram")
                 .setView(form)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Track pack", null)
                 .create();
         dialog.show();
 
-        Runnable submit = () -> {
-            String raw = input.getText() == null ? "" : input.getText().toString();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String value = field.getText() == null ? "" : field.getText().toString().trim();
             String name;
             try {
-                name = TelegramClient.packName(raw);
+                name = TelegramClient.packName(value);
             } catch (IllegalArgumentException error) {
                 inputLayout.setError(error.getMessage());
                 return;
             }
             dialog.dismiss();
-            trackTelegramPack(name);
-        };
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> submit.run());
-        input.setOnEditorActionListener((view, actionId, event) -> {
-            if (actionId == EditorInfo.IME_ACTION_DONE) {
-                submit.run();
-                return true;
-            }
-            return false;
+            addTelegramPack(name);
         });
     }
 
-    private void trackTelegramPack(String name) {
-        startOperation("Checking " + name + "…", () -> {
-            PackStore.Source source = store.find(name);
-            if (source == null) {
-                source = PackStore.pending(name);
-                store.write(source);
-            }
-            SyncJob.schedule(getApplicationContext());
-            SyncEngine.sync(getApplicationContext(), source, SyncEngine.session(this), () -> false);
-            return "Pack ready to add to WhatsApp.";
-        });
-    }
-
-    @SuppressWarnings("deprecation")
-    private void receiveIntent(Intent intent) {
-        if (intent == null) return;
-        if (PACK_MIME.equals(intent.getType())) {
-            if (Intent.ACTION_VIEW.equals(intent.getAction())) {
-                importPackFile(intent.getData());
-            } else if (Intent.ACTION_SEND.equals(intent.getAction())) {
-                if (intent.getParcelableExtra(Intent.EXTRA_STREAM) instanceof Uri uri) importPackFile(uri);
-            }
-        } else if (Intent.ACTION_SEND.equals(intent.getAction())) {
-            CharSequence shared = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
-            if (shared != null && shared.length() <= 10000) {
-                showTrackTelegramDialog(shared.toString().trim());
-            }
+    private void dismissActiveSheet() {
+        if (activeSheet != null) {
+            activeSheet.dismiss();
+            activeSheet = null;
         }
-    }
-
-    private void syncAll() {
-        startOperation("Checking Telegram for updates…", () -> {
-            List<PackStore.Source> sources = store.tracked();
-            int failures = 0;
-            SyncEngine.Session session = SyncEngine.session(this);
-            for (PackStore.Source source : sources) {
-                try {
-                    SyncEngine.sync(getApplicationContext(), source, session, () -> false);
-                } catch (IOException error) {
-                    failures++;
-                }
-            }
-            if (failures == 0) {
-                return "All packs checked.";
-            }
-            throw new IOException(failures + " of " + sources.size() + " packs could not sync.");
-        });
     }
 
     private void sourceActions(PackStore.Source source) {
-        if (source.isFile()) {
-            confirmRemove(source);
-            return;
+        List<String> labels = new ArrayList<>();
+        List<Runnable> handlers = new ArrayList<>();
+        if (!source.packs().isEmpty()) {
+            labels.add("Send to provider…");
+            handlers.add(() -> showSendToProviderSheet(source));
         }
-        String[] options = {"Sync now", "Remove from Sticker Fiesta"};
+        if (!source.isFile()) {
+            labels.add("Sync now");
+            handlers.add(() -> syncOne(source));
+        }
+        labels.add(source.isFile() ? "Remove pack" : "Stop tracking");
+        handlers.add(() -> confirmRemoval(source));
         new MaterialAlertDialogBuilder(this)
                 .setTitle(source.title())
-                .setItems(options, (dialog, which) -> {
-                    if (which == 0) {
-                        if (SyncEngine.session(this) == null) {
-                            settings(() -> syncOne(source.name()));
-                        } else {
-                            syncOne(source.name());
-                        }
-                    } else {
-                        confirmRemove(source);
-                    }
-                })
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> handlers.get(which).run())
                 .show();
     }
 
-    private void confirmRemove(PackStore.Source source) {
-        String message = "You can remove any copies separately in WhatsApp.";
-        if (!source.isFile()) message = "Sticker Fiesta will stop checking this pack. " + message;
+    private void confirmRemoval(PackStore.Source source) {
+        String message = source.isFile()
+                ? "Sticker Fiesta will delete this imported pack from its library. Any copy already added to WhatsApp stays there."
+                : "Sticker Fiesta will stop checking this pack and remove its local copies. Any copy already added to WhatsApp stays there.";
         new MaterialAlertDialogBuilder(this)
-                .setTitle("Remove this pack?")
+                .setTitle((source.isFile() ? "Remove " : "Stop tracking ") + source.title() + "?")
                 .setMessage(message)
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Remove", (confirm, action) -> startOperation("Removing pack…", () -> {
-                    store.remove(source.name());
-                    SyncEngine.notifyProvider(getApplicationContext(), Collections.emptyList(), source.packs());
-                    SyncJob.schedule(getApplicationContext());
-                    return "Pack removed from Sticker Fiesta.";
-                }))
+                .setPositiveButton(source.isFile() ? "Remove" : "Stop tracking", (dialog, which) ->
+                        runWork("Removing pack…", () -> {
+                            store.remove(source.name());
+                            SyncEngine.notifyProvider(this, Collections.emptyList(), source.packs());
+                            SyncEngine.notifyChange(this);
+                            return source.isFile() ? "Pack removed." : "Stopped tracking " + source.title() + ".";
+                        }))
                 .show();
     }
 
-    private void syncOne(String name) {
-        startOperation("Checking " + name + "…", () -> {
-            PackStore.Source current = store.find(name);
-            if (current == null) throw new IOException("This pack is no longer tracked.");
-            SyncEngine.sync(getApplicationContext(), current, SyncEngine.session(this), () -> false);
-            return "Pack checked.";
+    private void addTelegramPack(String name) {
+        if (busy) return;
+        SyncEngine.Session session = SyncEngine.session(this);
+        if (session == null) {
+            showTelegramSettings(() -> addTelegramPack(name));
+            return;
+        }
+        runWork("Fetching Telegram pack…", () -> {
+            PackStore.Source existing = store.find(name);
+            PackStore.Source source = existing != null ? existing : PackStore.pending(name);
+            if (existing == null) store.write(source);
+            SyncEngine.sync(this, source, session, () -> false);
+            return "Sticker pack is ready.";
         });
     }
 
-    private void settings(Runnable afterConnect) {
+    private void syncOne(PackStore.Source source) {
+        if (busy || source.isFile()) return;
+        SyncEngine.Session session = SyncEngine.session(this);
+        if (session == null) {
+            showTelegramSettings(() -> syncOne(source));
+            return;
+        }
+        runWork("Checking " + source.title() + "…", () -> {
+            SyncEngine.sync(this, source, session, () -> false);
+            return source.title() + " is up to date.";
+        });
+    }
+
+    private void syncAll() {
         if (busy) return;
-        SyncEngine.Session current = SyncEngine.session(this);
+        SyncEngine.Session session = SyncEngine.session(this);
+        if (session == null) {
+            showTelegramSettings(this::syncAll);
+            return;
+        }
+        var sources = store.tracked();
+        if (sources.isEmpty()) {
+            showStatus("No tracked Telegram packs yet.", false);
+            return;
+        }
+        runWork("Checking all tracked packs…", () -> {
+            IOException firstError = null;
+            for (PackStore.Source source : sources) {
+                try {
+                    SyncEngine.sync(this, source, session, () -> false);
+                } catch (IOException error) {
+                    if (firstError == null) firstError = error;
+                }
+            }
+            if (firstError != null) throw firstError;
+            return "All packs checked.";
+        });
+    }
+
+    private void showTelegramSettings(Runnable afterConnect) {
+        SyncEngine.Session session = SyncEngine.session(this);
         String bundledServer = SyncEngine.bundledServerUrl();
-        int primary = color(androidx.appcompat.R.attr.colorPrimary, Color.rgb(19, 108, 84));
         int muted = color(com.google.android.material.R.attr.colorOnSurfaceVariant, Color.rgb(67, 81, 75));
 
         LinearLayout form = column();
-        form.setPadding(dp(24), dp(10), dp(24), 0);
+        form.setPadding(dp(24), dp(10), dp(24), dp(4));
 
-        if (current != null) {
-            form.addView(styledText("Connected as " + current.displayName(), 16, primary, true));
-            if (bundledServer.isEmpty()) {
-                addFull(form, styledText(current.serverUrl(), 13, muted, false), 4);
-            }
-            addFull(form, styledText("Background checks run about every 6 hours when Android allows them.",
-                    14, muted, false), 8);
+        if (session != null) {
+            form.addView(styledText("Signed in as " + session.displayName(), 16,
+                    color(com.google.android.material.R.attr.colorOnSurface, Color.BLACK), true));
+            addFull(form, styledText("Server: " + session.serverUrl(), 13, muted, false), 6);
             new MaterialAlertDialogBuilder(this)
-                    .setTitle("Telegram sign-in")
+                    .setTitle("Telegram account")
                     .setView(form)
-                    .setPositiveButton("Done", null)
-                    .setNeutralButton("Sign out", (dialog, which) -> startOperation("Signing out…", () -> {
+                    .setNegativeButton("Close", null)
+                    .setPositiveButton("Sign out", (dialog, which) -> runWork("Signing out…", () -> {
                         try {
-                            new ServerClient(current.serverUrl(), current.sessionToken()).logout();
+                            new ServerClient(session.serverUrl(), session.sessionToken()).logout();
                         } catch (IOException ignored) {
-                            // Still clear the local session if the server is unreachable.
                         }
                         SyncEngine.saveSession(this, null);
-                        SyncJob.schedule(getApplicationContext());
                         return "Signed out of Telegram.";
                     }))
                     .show();
@@ -816,40 +1295,45 @@ public final class MainActivity extends AppCompatActivity {
 
             while (!Thread.currentThread().isInterrupted()) {
                 try {
-                    ServerClient.PollResult poll = client.pollTelegramLogin(challenge.nonce());
-                    if (poll.isApproved()) {
-                        SyncEngine.Session session = new SyncEngine.Session(
-                                serverUrl, poll.sessionToken(), poll.user().displayName());
-                        SyncEngine.saveSession(getApplicationContext(), session);
-                        SyncJob.schedule(getApplicationContext());
-                        runOnUiThread(() -> {
-                            if (isFinishing() || isDestroyed()) return;
-                            dismissAuthWaitDialog();
-                            showStatus("Signed in as " + session.displayName() + ".", false);
-                            renderLibrary();
-                            if (afterConnect != null) afterConnect.run();
-                        });
-                        return;
-                    }
-                    if (!poll.isPending()) {
-                        runOnUiThread(() -> {
-                            if (isFinishing() || isDestroyed()) return;
-                            dismissAuthWaitDialog();
-                            showStatus("Sign-in expired. Tap Connect with Telegram to try again.", true);
-                        });
-                        return;
-                    }
                     Thread.sleep(1500);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     return;
+                }
+                ServerClient.PollResult result;
+                try {
+                    result = client.pollTelegramLogin(challenge.nonce());
                 } catch (IOException ignored) {
+                    continue;
+                }
+                if (result.isApproved()) {
+                    SyncEngine.Session session = new SyncEngine.Session(
+                            serverUrl, result.sessionToken(), result.user().displayName());
                     try {
-                        Thread.sleep(2000);
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
+                        SyncEngine.saveSession(this, session);
+                    } catch (IOException saveError) {
+                        runOnUiThread(() -> {
+                            dismissAuthWaitDialog();
+                            showStatus("Could not save Telegram sign-in.", true);
+                        });
                         return;
                     }
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        dismissAuthWaitDialog();
+                        showStatus("Signed in as " + session.displayName() + ".", false);
+                        renderLibrary();
+                        if (afterConnect != null) afterConnect.run();
+                    });
+                    return;
+                }
+                if (!result.isPending()) {
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        dismissAuthWaitDialog();
+                        showStatus("Sign-in expired. Tap Connect to providers to try again.", true);
+                    });
+                    return;
                 }
             }
         });
@@ -857,22 +1341,15 @@ public final class MainActivity extends AppCompatActivity {
 
     private void showAuthWaitDialog(ServerClient.LoginChallenge challenge) {
         dismissAuthWaitDialog();
-        int onSurface = color(com.google.android.material.R.attr.colorOnSurface, Color.rgb(20, 30, 26));
-        int muted = color(com.google.android.material.R.attr.colorOnSurfaceVariant, Color.rgb(67, 81, 75));
-
-        LinearLayout content = column();
-        content.setPadding(dp(24), dp(12), dp(24), 0);
-        content.addView(styledText("Waiting for confirmation in @" + challenge.botUsername() + "…", 15, onSurface, true));
-        addFull(content, styledText("Tap Start in Telegram, then return to Sticker Fiesta.", 14, muted, false), 6);
         authWaitDialog = new MaterialAlertDialogBuilder(this)
-                .setTitle("Telegram sign-in")
-                .setView(content)
-                .setNeutralButton("Open Telegram again", null)
+                .setTitle("Finish in Telegram")
+                .setMessage("Telegram should open @" + challenge.botUsername()
+                        + ". Tap Start there, then come back here — Sticker Fiesta will connect automatically.")
+                .setNeutralButton("Open Telegram again", (dialog, which) -> openExternal(challenge.botUrl()))
                 .setNegativeButton("Cancel", (dialog, which) -> cancelTelegramSignIn())
                 .setOnCancelListener(dialog -> cancelTelegramSignIn())
                 .create();
         authWaitDialog.show();
-        authWaitDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> openExternal(challenge.botUrl()));
     }
 
     private void dismissAuthWaitDialog() {
@@ -894,7 +1371,7 @@ public final class MainActivity extends AppCompatActivity {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (ActivityNotFoundException error) {
-            Toast.makeText(this, "Install or open Telegram to finish signing in.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Could not open external link.", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -934,8 +1411,9 @@ public final class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void openPackFile() {
+    private void openPackFile(String provider) {
         if (busy) return;
+        pendingImportProvider = provider == null ? "files" : provider;
         try {
             startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PACK_FILE_REQUEST);
@@ -944,90 +1422,195 @@ public final class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void importPackFile(Uri uri) {
+    private void importPackFile(Uri uri, String preferredProvider) {
         if (uri == null || !android.content.ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
             showStatus("Sticker Fiesta could not open this pack file.", true);
             return;
         }
         if (busy) {
             pendingPackFile = uri;
+            pendingImportProvider = preferredProvider;
+            showStatus("Queued the pack file until the current operation finishes.", false);
             return;
         }
-        Context context = getApplicationContext();
-        startOperation("Importing pack file…", () -> {
-            InputStream input;
-            try {
-                input = context.getContentResolver().openInputStream(uri);
-            } catch (SecurityException error) {
-                throw new IOException("Sticker Fiesta could not open this pack file.", error);
+        String displayName = queryDisplayName(uri);
+        String lowerName = displayName.toLowerCase(Locale.ROOT);
+        runWork("Importing sticker pack…", () -> {
+            if (lowerName.endsWith(".wastickers")) {
+                try (InputStream input = getContentResolver().openInputStream(uri)) {
+                    if (input == null) throw new IOException("Could not open the .wastickers file.");
+                    PackStore.Source saved = PackFile.importWastickers(this, input);
+                    return "Imported \"" + saved.title() + "\" from WhatsApp.";
+                }
             }
-            if (input == null) throw new IOException("Sticker Fiesta could not read this pack file.");
-            PackFile.importPack(context, input);
-            return "Pack imported. Tap Add to WhatsApp to continue.";
+            if (lowerName.endsWith(".stickerfiesta") || PACK_MIME.equals(getContentResolver().getType(uri))) {
+                try (InputStream input = getContentResolver().openInputStream(uri)) {
+                    if (input == null) throw new IOException("Could not open the selected pack file.");
+                    PackStore.Source saved = PackFile.importPack(this, input, preferredProvider);
+                    return "Imported \"" + saved.title() + "\".";
+                }
+            }
+            // Try .stickerfiesta first, then .wastickers, then server upload for ZIP/chat exports/images
+            byte[] fileBytes = readContentUri(uri);
+            if (fileBytes.length > 0 && fileBytes[0] == '{') {
+                PackStore.Source saved = PackFile.importPack(this, new ByteArrayInputStream(fileBytes), preferredProvider);
+                return "Imported \"" + saved.title() + "\".";
+            }
+            if (fileBytes.length >= 2 && fileBytes[0] == 'P' && fileBytes[1] == 'K') {
+                try {
+                    PackStore.Source saved = PackFile.importWastickers(this, new ByteArrayInputStream(fileBytes));
+                    return "Imported \"" + saved.title() + "\" from WhatsApp.";
+                } catch (IOException ignored) {
+                    // Fall through to server conversion (WhatsApp chat export ZIP, LINE ZIP, portable ZIP)
+                }
+            }
+            String serverUrl = SyncEngine.lastServerUrl(this);
+            if (serverUrl.isEmpty()) {
+                throw new IOException("Set your Sticker Fiesta server address in Providers to convert ZIP archives or images.");
+            }
+            SyncEngine.Session session = SyncEngine.session(this);
+            ServerClient client = new ServerClient(serverUrl, session == null ? "" : session.sessionToken());
+            byte[] mobilePack = client.uploadArchiveForMobile(displayName.isEmpty() ? "upload.zip" : displayName, fileBytes, "");
+            PackStore.Source saved = PackFile.importPack(this, new ByteArrayInputStream(mobilePack), preferredProvider);
+            return "Imported \"" + saved.title() + "\".";
         });
+    }
+
+    private String queryDisplayName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String name = cursor.getString(0);
+                if (name != null) return name;
+            }
+        } catch (Exception ignored) {
+        }
+        String last = uri.getLastPathSegment();
+        return last == null ? "" : last;
+    }
+
+    private byte[] readContentUri(Uri uri) throws IOException {
+        try (InputStream input = getContentResolver().openInputStream(uri)) {
+            if (input == null) throw new IOException("Could not open the selected file.");
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = input.read(buf)) > 0) {
+                if (out.size() + n > 64 * 1024 * 1024) {
+                    throw new IOException("The selected file exceeds 64 MiB.");
+                }
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == PACK_FILE_REQUEST) {
-            if (result == RESULT_OK && data != null && data.getData() != null) importPackFile(data.getData());
+            if (result == RESULT_OK && data != null) importPackFile(data.getData(), pendingImportProvider);
             return;
         }
         if (request != IMPORT_REQUEST) return;
-        if (result == RESULT_OK) {
-            showStatus("Pack added to WhatsApp.", false);
-        } else if (data != null && data.hasExtra("validation_error")) {
-            String message = data.getStringExtra("validation_error");
-            new MaterialAlertDialogBuilder(this)
-                    .setTitle("WhatsApp could not add this pack")
-                    .setMessage(message == null ? "Open WhatsApp and check your sticker packs." : message)
-                    .setPositiveButton("OK", null)
-                    .show();
+        String error = data == null ? null : data.getStringExtra("validation_error");
+        if (error != null && !error.isEmpty()) {
+            showStatus(error, true);
+        } else if (result == RESULT_OK) {
+            showStatus("WhatsApp received the sticker pack.", false);
+        } else {
+            showStatus("WhatsApp import was cancelled.", false);
         }
     }
 
-    private interface Operation { String run() throws IOException; }
-
-    private void startOperation(String label, Operation operation) {
-        startOperation(label, operation, null);
+    private void receiveIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        String type = intent.getType();
+        if (Intent.ACTION_VIEW.equals(action)) {
+            Uri uri = intent.getData();
+            if (uri != null && ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))) {
+                handleSharedText(uri.toString());
+            } else {
+                importPackFile(uri, "files");
+            }
+            return;
+        }
+        if (Intent.ACTION_SEND.equals(action) && type != null && !type.startsWith("text/")) {
+            importPackFile(intent.getParcelableExtra(Intent.EXTRA_STREAM), "files");
+            return;
+        }
+        if (Intent.ACTION_SEND.equals(action) && "text/plain".equals(type)) {
+            String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+            if (text != null) handleSharedText(text.trim());
+        }
     }
 
-    private void startOperation(String label, Operation operation, Runnable afterSuccess) {
-        if (busy) return;
-        busy = true;
-        showStatus(label, false);
-        progress.setVisibility(View.VISIBLE);
-        renderLibrary();
+    private void handleSharedText(String text) {
+        if (text.isEmpty()) return;
+        if (WhatsAppPackClient.isWhatsAppLink(text)) {
+            importWhatsAppCatalogLink(text);
+            return;
+        }
+        String lower = text.toLowerCase(Locale.ROOT);
+        if (lower.contains("signal.art/addstickers")) {
+            importFromServerProvider("signal", text);
+            return;
+        }
+        if (lower.startsWith("matrix:")) {
+            importFromServerProvider("matrix", text);
+            return;
+        }
+        try {
+            String name = TelegramClient.packName(text);
+            if (SyncEngine.session(this) != null) {
+                addTelegramPack(name);
+            } else {
+                showTrackTelegramDialog(text);
+            }
+        } catch (IllegalArgumentException ignored) {
+            showStatus("Paste a WhatsApp, Telegram, Signal, or Matrix sticker link in Providers.", false);
+        }
+    }
+
+    private void runWork(String label, Work work) {
+        setBusy(true, label);
         SyncEngine.QUEUE.execute(() -> {
             String message;
-            boolean failed;
+            boolean error = false;
             try {
-                message = operation.run();
-                failed = false;
-            } catch (IOException error) {
-                message = error.getMessage() == null ? "The operation could not finish." : error.getMessage();
-                failed = true;
+                message = work.run();
+            } catch (IOException failure) {
+                error = true;
+                message = failure.getMessage() == null ? "Could not finish updating the sticker pack." : failure.getMessage();
             }
-            String status = message;
-            boolean showError = failed;
+            String finalMessage = message;
+            boolean finalError = error;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                busy = false;
-                progress.setVisibility(View.GONE);
-                showStatus(status, showError);
+                setBusy(false, finalMessage);
+                showStatus(finalMessage, finalError);
                 renderLibrary();
-                if (!showError && afterSuccess != null) afterSuccess.run();
-                if (!busy && pendingPackFile != null) {
-                    Uri uri = pendingPackFile;
+                if (pendingPackFile != null) {
+                    Uri queued = pendingPackFile;
+                    String queuedProvider = pendingImportProvider;
                     pendingPackFile = null;
-                    importPackFile(uri);
+                    importPackFile(queued, queuedProvider);
                 }
             });
         });
     }
 
-    private void showStatus(String label, boolean error) {
-        statusBanner.setVisibility(View.VISIBLE);
+    private void setBusy(boolean active, String message) {
+        busy = active;
+        progress.setVisibility(active ? View.VISIBLE : View.GONE);
+        showStatus(message, false);
+        renderLibrary();
+    }
+
+    private void showStatus(String message, boolean error) {
+        if (message == null || message.trim().isEmpty()) {
+            statusBanner.setVisibility(View.GONE);
+            return;
+        }
         int bg = error
                 ? color(com.google.android.material.R.attr.colorErrorContainer, Color.rgb(255, 218, 214))
                 : color(com.google.android.material.R.attr.colorSecondaryContainer, Color.rgb(205, 232, 219));
@@ -1036,7 +1619,8 @@ public final class MainActivity extends AppCompatActivity {
                 : color(com.google.android.material.R.attr.colorOnSecondaryContainer, Color.rgb(7, 32, 23));
         statusBanner.setCardBackgroundColor(bg);
         operationStatus.setTextColor(fg);
-        operationStatus.setText(label);
+        operationStatus.setText(message);
+        statusBanner.setVisibility(View.VISIBLE);
     }
 
     private int color(int attr, int fallback) {
@@ -1045,46 +1629,60 @@ public final class MainActivity extends AppCompatActivity {
 
     private MaterialCardView surfaceCard(int fill, int stroke, int radiusDp) {
         MaterialCardView card = new MaterialCardView(this);
-        card.setCardBackgroundColor(fill);
         card.setRadius(dp(radiusDp));
+        card.setCardBackgroundColor(fill);
         card.setCardElevation(0);
-        if (stroke != Color.TRANSPARENT) {
-            card.setStrokeColor(stroke);
-            card.setStrokeWidth(dp(1));
-        } else {
+        if (stroke == Color.TRANSPARENT) {
             card.setStrokeWidth(0);
+        } else {
+            card.setStrokeWidth(dp(1));
+            card.setStrokeColor(stroke);
         }
         return card;
     }
 
-    private MaterialButton filledButton(String label, Runnable action) {
+    private TextView pillBadge(String text, int bg, int fg) {
+        TextView view = styledText(text, 11, fg, true);
+        view.setPadding(dp(10), dp(4), dp(10), dp(4));
+        view.setBackground(roundedRect(bg, 999, Color.TRANSPARENT));
+        return view;
+    }
+
+    private MaterialButton filledButton(String text, Runnable action) {
+        int primary = color(androidx.appcompat.R.attr.colorPrimary, Color.rgb(19, 108, 84));
+        int onPrimary = color(com.google.android.material.R.attr.colorOnPrimary, Color.WHITE);
         MaterialButton button = new MaterialButton(this);
-        button.setText(label);
+        button.setText(text);
         button.setAllCaps(false);
         button.setTextSize(14);
         button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         button.setCornerRadius(dp(999));
         button.setInsetTop(0);
         button.setInsetBottom(0);
-        button.setMinHeight(dp(42));
-        button.setPadding(dp(16), dp(8), dp(16), dp(8));
-        button.setOnClickListener(v -> action.run());
+        button.setMinHeight(dp(44));
+        button.setBackgroundTintList(ColorStateList.valueOf(primary));
+        button.setTextColor(onPrimary);
+        button.setPadding(dp(18), dp(8), dp(18), dp(8));
+        button.setOnClickListener(view -> action.run());
         return button;
     }
 
-    private MaterialButton tonalButton(String label, Runnable action) {
-        MaterialButton button = new MaterialButton(this, null,
-                com.google.android.material.R.attr.materialButtonTonalStyle);
-        button.setText(label);
+    private MaterialButton tonalButton(String text, Runnable action) {
+        int container = color(com.google.android.material.R.attr.colorSecondaryContainer, Color.rgb(205, 232, 219));
+        int onContainer = color(com.google.android.material.R.attr.colorOnSecondaryContainer, Color.rgb(7, 32, 23));
+        MaterialButton button = new MaterialButton(this, null, com.google.android.material.R.attr.materialButtonTonalStyle);
+        button.setText(text);
         button.setAllCaps(false);
         button.setTextSize(14);
         button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         button.setCornerRadius(dp(999));
         button.setInsetTop(0);
         button.setInsetBottom(0);
-        button.setMinHeight(dp(40));
-        button.setPadding(dp(14), dp(6), dp(14), dp(6));
-        button.setOnClickListener(v -> action.run());
+        button.setMinHeight(dp(44));
+        button.setBackgroundTintList(ColorStateList.valueOf(container));
+        button.setTextColor(onContainer);
+        button.setPadding(dp(16), dp(8), dp(16), dp(8));
+        button.setOnClickListener(view -> action.run());
         return button;
     }
 
@@ -1096,42 +1694,48 @@ public final class MainActivity extends AppCompatActivity {
 
     private LinearLayout row() {
         LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.HORIZONTAL);
         layout.setGravity(Gravity.CENTER_VERTICAL);
         return layout;
     }
 
-    private TextView styledText(String value, int sizeSp, int colorInt, boolean emphasized) {
+    private TextView styledText(String text, int sp, int color, boolean bold) {
         TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextSize(sizeSp);
-        view.setTextColor(colorInt);
-        if (emphasized) view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        view.setText(text);
+        view.setTextSize(sp);
+        view.setTextColor(color);
+        if (bold) {
+            view.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        }
         return view;
     }
 
-    private GradientDrawable roundedRect(int fill, int radiusDp, int outline) {
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(fill);
-        background.setCornerRadius(dp(radiusDp));
-        if (outline != Color.TRANSPARENT) background.setStroke(dp(1), outline);
-        return background;
+    private GradientDrawable roundedRect(int fill, int radiusDp, int stroke) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(fill);
+        drawable.setCornerRadius(dp(radiusDp));
+        if (stroke != Color.TRANSPARENT) drawable.setStroke(dp(1), stroke);
+        return drawable;
     }
 
-    private void addWeighted(LinearLayout parent, View view, int startDp) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        params.setMarginStart(dp(startDp));
-        parent.addView(view, params);
-    }
-
-    private void addFull(LinearLayout parent, View view, int topDp) {
+    private void addFull(LinearLayout parent, View child, int topDp) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.topMargin = dp(topDp);
-        parent.addView(view, params);
+        parent.addView(child, params);
+    }
+
+    private void addWeighted(LinearLayout parent, View child, int startDp) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        params.setMarginStart(dp(startDp));
+        parent.addView(child, params);
     }
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    @FunctionalInterface private interface Work {
+        String run() throws IOException;
     }
 }

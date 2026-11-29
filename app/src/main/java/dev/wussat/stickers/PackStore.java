@@ -34,9 +34,35 @@ final class PackStore {
         }
     }
     record Source(String name, String title, long checkedAt, String error,
-                  int retiredParts, List<Pack> packs) {
+                  int retiredParts, List<Pack> packs, String provider) {
+        Source(String name, String title, long checkedAt, String error,
+               int retiredParts, List<Pack> packs) {
+            this(name, title, checkedAt, error, retiredParts, packs, "");
+        }
+
         boolean isFile() {
             return FILE_SOURCE.matcher(name).matches();
+        }
+
+        String effectiveProvider() {
+            if (provider != null && !provider.isEmpty()) {
+                return provider;
+            }
+            return isFile() ? "files" : "telegram";
+        }
+
+        String providerLabel() {
+            return switch (effectiveProvider()) {
+                case "whatsapp" -> "WhatsApp";
+                case "telegram" -> "Telegram";
+                case "signal" -> "Signal";
+                case "discord" -> "Discord";
+                case "matrix" -> "Matrix";
+                case "slack" -> "Slack";
+                case "teams", "teams-api" -> "Microsoft Teams";
+                case "line", "line-animated" -> "LINE";
+                default -> "Pack file";
+            };
         }
     }
 
@@ -212,7 +238,8 @@ final class PackStore {
                         pack.optString("publisher", DEFAULT_PUBLISHER)));
             }
             return new Source(json.getString("name"), json.getString("title"),
-                    json.getLong("checked_at"), json.getString("error"), json.optInt("retired_parts"), packs);
+                    json.getLong("checked_at"), json.getString("error"), json.optInt("retired_parts"), packs,
+                    json.optString("provider", ""));
         } catch (IOException | JSONException error) {
             Log.w("Wussat", "Could not read saved sticker pack metadata", error);
             return null;
@@ -232,6 +259,7 @@ final class PackStore {
         }
         return new JSONObject().put("name", source.name()).put("title", source.title())
                 .put("checked_at", source.checkedAt()).put("error", source.error())
-                .put("retired_parts", source.retiredParts()).put("packs", packs);
+                .put("retired_parts", source.retiredParts()).put("packs", packs)
+                .put("provider", source.effectiveProvider());
     }
 }

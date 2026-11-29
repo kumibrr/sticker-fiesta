@@ -45,7 +45,7 @@ struct StickerPackFile: Decodable {
         #endif
     }
 
-    private static func parse(_ data: Data) throws -> Self {
+    static func parse(_ data: Data) throws -> Self {
         try checkSize(data.count)
         guard let pack = try? JSONDecoder().decode(Self.self, from: data) else {
             throw WussatError.failure("The file is not a valid Sticker Fiesta pack.")

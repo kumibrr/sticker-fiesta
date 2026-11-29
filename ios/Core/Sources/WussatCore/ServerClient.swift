@@ -41,6 +41,22 @@ public enum TelegramLoginPollResult: Equatable, Sendable {
     case expired
 }
 
+public struct SendPackResult: Equatable, Sendable {
+    public let publishResult: String
+    public let downloadURL: URL?
+    public let downloadName: String
+    public let title: String
+    public let stickerCount: Int
+
+    public init(publishResult: String, downloadURL: URL?, downloadName: String, title: String, stickerCount: Int) {
+        self.publishResult = publishResult
+        self.downloadURL = downloadURL
+        self.downloadName = downloadName
+        self.title = title
+        self.stickerCount = stickerCount
+    }
+}
+
 public enum ServerURL {
     public static func parse(_ raw: String) throws -> URL {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -175,6 +191,96 @@ public struct StickerFiestaServerClient: StickerFeed {
         return try await send(request, limit: 2 * 1024 * 1024)
     }
 
+    public func fetchMobilePack(source: String, reference: String, title: String = "") async throws -> Data {
+        var request = makeRequest(path: "/api/convert", method: "POST", authenticated: false)
+        var body: [String: String] = [
+            "source": source,
+            "reference": reference,
+            "receiver": "mobile",
+        ]
+        if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["title"] = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let encoded = try JSONEncoder().encode(body)
+        request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        request.setValue(String(encoded.count), forHTTPHeaderField: "Content-Length")
+        request.httpBody = encoded
+        let responseData = try await send(request, limit: 1024 * 1024)
+        return try await downloadFirstExportFile(from: responseData)
+    }
+
+    public func uploadArchiveForMobile(filename: String, data: Data, title: String = "") async throws -> Data {
+        let safeName = filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "upload.zip" : filename
+        var query = [
+            URLQueryItem(name: "filename", value: safeName),
+            URLQueryItem(name: "receiver", value: "mobile"),
+        ]
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTitle.isEmpty { query.append(URLQueryItem(name: "title", value: trimmedTitle)) }
+        var request = makeRequest(path: "/api/upload", query: query, method: "POST", authenticated: false)
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue(String(data.count), forHTTPHeaderField: "Content-Length")
+        request.httpBody = data
+        let responseData = try await send(request, limit: 1024 * 1024)
+        return try await downloadFirstExportFile(from: responseData)
+    }
+
+    public func sendPack(packData: Data, receiver: String, target: String = "", title: String = "") async throws -> SendPackResult {
+        var query = [
+            URLQueryItem(name: "filename", value: "pack.stickerfiesta"),
+            URLQueryItem(name: "receiver", value: receiver),
+        ]
+        let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTarget.isEmpty { query.append(URLQueryItem(name: "target", value: trimmedTarget)) }
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTitle.isEmpty { query.append(URLQueryItem(name: "title", value: trimmedTitle)) }
+        var request = makeRequest(path: "/api/upload", query: query, method: "POST", authenticated: false)
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue(String(packData.count), forHTTPHeaderField: "Content-Length")
+        request.httpBody = packData
+        let responseData = try await send(request, limit: 1024 * 1024)
+        guard let export = try? JSONDecoder().decode(ExportPayloadResponse.self, from: responseData) else {
+            throw WussatError.failure("The Sticker Fiesta server returned an unexpected send response.")
+        }
+        let publish = (export.publishResult ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleText = export.title ?? (trimmedTitle.isEmpty ? "Sticker pack" : trimmedTitle)
+        let count = export.stickerCount ?? 0
+        var downloadPath = (export.bundleURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var downloadName = "\(titleText).zip"
+        if downloadPath.isEmpty, let first = export.files?.first {
+            downloadPath = first.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            downloadName = first.downloadName ?? first.name
+        }
+        let downloadURL: URL?
+        if downloadPath.isEmpty {
+            downloadURL = nil
+        } else if downloadPath.hasPrefix("http://") || downloadPath.hasPrefix("https://") {
+            downloadURL = URL(string: downloadPath)
+        } else {
+            var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+            let normalizedBase = (components?.path.hasSuffix("/") == true) ? String(components!.path.dropLast()) : (components?.path ?? "")
+            components?.path = normalizedBase + downloadPath
+            downloadURL = components?.url
+        }
+        return SendPackResult(
+            publishResult: publish,
+            downloadURL: downloadURL,
+            downloadName: downloadName,
+            title: titleText,
+            stickerCount: count
+        )
+    }
+
+    private func downloadFirstExportFile(from responseData: Data) async throws -> Data {
+        guard let export = try? JSONDecoder().decode(ExportPayloadResponse.self, from: responseData),
+              let first = export.files?.first,
+              first.url.hasPrefix("/") else {
+            throw WussatError.failure("The server did not produce a mobile pack file.")
+        }
+        let request = makeRequest(path: first.url, method: "GET", authenticated: false)
+        return try await send(request, limit: 64 * 1024 * 1024)
+    }
+
     private func makeRequest(path: String, query: [URLQueryItem] = [], method: String,
                              authenticated: Bool) -> URLRequest {
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
@@ -279,5 +385,33 @@ private struct ProxyStickerResponse: Decodable {
         case emoji
         case isAnimated = "is_animated"
         case isVideo = "is_video"
+    }
+}
+
+private struct ExportFileEntry: Decodable {
+    let name: String
+    let downloadName: String?
+    let url: String
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case downloadName = "download_name"
+        case url
+    }
+}
+
+private struct ExportPayloadResponse: Decodable {
+    let title: String?
+    let stickerCount: Int?
+    let publishResult: String?
+    let bundleURL: String?
+    let files: [ExportFileEntry]?
+
+    enum CodingKeys: String, CodingKey {
+        case title
+        case stickerCount = "sticker_count"
+        case publishResult = "publish_result"
+        case bundleURL = "bundle_url"
+        case files
     }
 }

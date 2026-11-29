@@ -79,7 +79,7 @@ final class LibraryModel: ObservableObject {
         }
     }
 
-    func importFile(_ url: URL) async -> String? {
+    func importFile(_ url: URL, provider: String = "files") async -> String? {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         while working {
@@ -88,11 +88,111 @@ final class LibraryModel: ObservableObject {
         var collectionID: String?
         let imported = await perform("Importing the sticker pack…") {
             let library = try AppRuntime.library.get()
-            let collection = try await library.importFile(url)
+            if url.pathExtension.lowercased() == "stickerfiesta" {
+                let collection = try await library.importFile(url, provider: provider)
+                collectionID = collection.id
+                return "Imported \"\(collection.title)\"."
+            }
+            let rawData = try Data(contentsOf: url)
+            if rawData.first == UInt8(ascii: "{") {
+                let collection = try await library.importData(rawData, provider: provider)
+                collectionID = collection.id
+                return "Imported \"\(collection.title)\"."
+            }
+            let client = try self.makeServerClient()
+            let mobileData = try await client.uploadArchiveForMobile(
+                filename: url.lastPathComponent.isEmpty ? "upload.zip" : url.lastPathComponent,
+                data: rawData
+            )
+            let effectiveProvider = url.pathExtension.lowercased() == "wastickers" ? "whatsapp" : provider
+            let collection = try await library.importData(mobileData, provider: effectiveProvider)
             collectionID = collection.id
-            return "Sticker pack is ready."
+            return "Imported \"\(collection.title)\" from \(collection.providerLabel)."
         }
         return imported ? collectionID : nil
+    }
+
+    func importWhatsAppLink(_ raw: String) async -> String? {
+        var collectionID: String?
+        let imported = await perform("Fetching WhatsApp sticker pack…") {
+            let library = try AppRuntime.library.get()
+            do {
+                let catalog = try await WhatsAppPackClient.fetchCatalogPack(raw)
+                let collection = try await library.importWhatsAppPack(catalog)
+                collectionID = collection.id
+                return "Imported \"\(collection.title)\" from WhatsApp."
+            } catch {
+                if let client = try? self.makeServerClient() {
+                    let packData = try await client.fetchMobilePack(source: "whatsapp", reference: raw)
+                    let collection = try await library.importData(packData, provider: "whatsapp")
+                    collectionID = collection.id
+                    return "Imported \"\(collection.title)\" from WhatsApp."
+                }
+                throw error
+            }
+        }
+        return imported ? collectionID : nil
+    }
+
+    func importFromProvider(source: String, reference: String, label: String) async -> String? {
+        var collectionID: String?
+        let imported = await perform("Getting sticker pack from \(label)…") {
+            let client = try self.makeServerClient()
+            let packData = try await client.fetchMobilePack(source: source, reference: reference)
+            let library = try AppRuntime.library.get()
+            let collection = try await library.importData(packData, provider: source)
+            collectionID = collection.id
+            return "Imported \"\(collection.title)\" from \(collection.providerLabel)."
+        }
+        return imported ? collectionID : nil
+    }
+
+    func sendPack(collectionID: String, receiver: String, target: String, label: String) async -> SendPackResult? {
+        var sendResult: SendPackResult?
+        let ok = await perform("Sending sticker pack to \(label)…") {
+            let client = try self.makeServerClient()
+            let library = try AppRuntime.library.get()
+            let packData = try await library.exportPackData(in: collectionID)
+            let title = self.collections.first(where: { $0.id == collectionID })?.title ?? "Sticker pack"
+            let result = try await client.sendPack(packData: packData, receiver: receiver, target: target, title: title)
+            sendResult = result
+            if !result.publishResult.isEmpty {
+                return "Sent to \(label): \(result.publishResult)"
+            }
+            return "\(label) export is ready."
+        }
+        return ok ? sendResult : nil
+    }
+
+    func saveServerAddress(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            UserDefaults.standard.removeObject(forKey: "stickerFiestaServerURL")
+            serverAddress = AppRuntime.bundledServerURL?.absoluteString ?? ""
+            notice = "Server address cleared."
+            return true
+        }
+        do {
+            let parsed = try ServerURL.parse(trimmed)
+            UserDefaults.standard.set(parsed.absoluteString, forKey: "stickerFiestaServerURL")
+            serverAddress = parsed.absoluteString
+            notice = "Server address saved."
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    private func makeServerClient() throws -> StickerFiestaServerClient {
+        let candidate = AppRuntime.bundledServerURL?.absoluteString
+            ?? (serverAddress.isEmpty ? (UserDefaults.standard.string(forKey: "stickerFiestaServerURL") ?? "") : serverAddress)
+        guard !candidate.isEmpty else {
+            throw WussatError.failure("Set your Sticker Fiesta server address in Providers to use this provider.")
+        }
+        let parsed = try ServerURL.parse(candidate)
+        let session = try? ServerSessionStore.read()
+        return StickerFiestaServerClient(baseURL: parsed, sessionToken: session?.sessionToken)
     }
 
     func startTelegramSignIn(serverInput: String, onConnected: @escaping () -> Void) async -> URL? {
@@ -304,8 +404,10 @@ final class LibraryModel: ObservableObject {
             connectedAccount = session?.displayName
             if let session {
                 serverAddress = session.serverURL
-            } else if serverAddress.isEmpty, let bundled = AppRuntime.bundledServerURL {
+            } else if let bundled = AppRuntime.bundledServerURL {
                 serverAddress = bundled.absoluteString
+            } else if let saved = UserDefaults.standard.string(forKey: "stickerFiestaServerURL"), !saved.isEmpty {
+                serverAddress = saved
             }
             AppRuntime.scheduleBackground(enabled: connected && !trackedSets.isEmpty)
         } catch {
