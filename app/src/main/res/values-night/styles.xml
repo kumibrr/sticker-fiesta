@@ -1,0 +1,25 @@
+<resources>
+    <style name="WussatBaseTheme" parent="Theme.Material3Expressive.DayNight.NoActionBar">
+        <item name="colorPrimary">#8CD6B9</item>
+        <item name="colorOnPrimary">#003828</item>
+        <item name="colorPrimaryContainer">#00513C</item>
+        <item name="colorOnPrimaryContainer">#A9F2D4</item>
+        <item name="colorSecondary">#B2CCC0</item>
+        <item name="colorOnSecondary">#1E352C</item>
+        <item name="colorSecondaryContainer">#344C42</item>
+        <item name="colorOnSecondaryContainer">#CDE8DB</item>
+        <item name="colorSurface">#0F1512</item>
+        <item name="colorOnSurface">#DFE4E0</item>
+        <item name="colorOnSurfaceVariant">#BFC9C2</item>
+        <item name="colorSurfaceContainerLowest">#0A100D</item>
+        <item name="colorSurfaceContainerLow">#171D1A</item>
+        <item name="colorSurfaceContainer">#1B211E</item>
+        <item name="colorSurfaceContainerHigh">#252C28</item>
+        <item name="colorOutlineVariant">#3F4944</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+    <style name="WussatTheme" parent="WussatBaseTheme" />
+</resources>

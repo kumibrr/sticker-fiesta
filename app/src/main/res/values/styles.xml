@@ -1,8 +1,25 @@
 <resources>
-    <style name="WussatBaseTheme" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#136C54</item>
-        <item name="android:windowBackground">#F4F7F1</item>
+    <style name="WussatBaseTheme" parent="Theme.Material3Expressive.DayNight.NoActionBar">
+        <item name="colorPrimary">#136C54</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#A9F2D4</item>
+        <item name="colorOnPrimaryContainer">#002116</item>
+        <item name="colorSecondary">#4A6359</item>
+        <item name="colorOnSecondary">#FFFFFF</item>
+        <item name="colorSecondaryContainer">#CDE8DB</item>
+        <item name="colorOnSecondaryContainer">#072017</item>
+        <item name="colorTertiary">#3E6375</item>
+        <item name="colorTertiaryContainer">#C2E8FD</item>
+        <item name="colorSurface">#F4F7F5</item>
+        <item name="colorOnSurface">#141E1A</item>
+        <item name="colorOnSurfaceVariant">#43514B</item>
+        <item name="colorSurfaceContainerLowest">#FFFFFF</item>
+        <item name="colorSurfaceContainerLow">#ECF2EE</item>
+        <item name="colorSurfaceContainer">#E5ECE8</item>
+        <item name="colorSurfaceContainerHigh">#DCE5DF</item>
+        <item name="colorOutlineVariant">#C5D3CB</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>

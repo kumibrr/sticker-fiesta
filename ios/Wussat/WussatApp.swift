@@ -220,6 +220,28 @@ final class LibraryModel: ObservableObject {
         try? await AppRuntime.library.get().cover(for: part, in: id)
     }
 
+    func previewStickers(in id: String, limit: Int = 4) async -> [Data] {
+        guard let library = try? AppRuntime.library.get() else { return [] }
+        if let source = try? await library.stickerSources(in: id) {
+            var images: [Data] = []
+            var seen: Set<URL> = []
+            for item in source.stickers {
+                guard images.count < limit else { break }
+                guard seen.insert(item.url).inserted else { continue }
+                if let bytes = try? Data(contentsOf: item.url) {
+                    images.append(bytes)
+                }
+            }
+            if !images.isEmpty { return images }
+        }
+        if let collection = collections.first(where: { $0.id == id }),
+           let firstPart = collection.parts.first,
+           let coverData = try? await library.cover(for: firstPart, in: id) {
+            return [coverData]
+        }
+        return []
+    }
+
     func open(_ part: StickerPack, in id: String) async {
         _ = await perform("Opening the pack in WhatsApp…") {
             let library = try AppRuntime.library.get()

@@ -9,49 +9,47 @@ private let stickerFiestaPackType = UTType(exportedAs: "dev.wussat.stickers.pack
 struct LibraryView: View {
     @ObservedObject var model: LibraryModel
     @Environment(\.scenePhase) private var scenePhase
-    @State private var link = ""
     @State private var navigationPath: [String] = []
-    @State private var showingSettings = false
+    @State private var showingProviders = false
     @State private var showingFileImporter = false
-    @State private var trackAfterConnecting = false
-    @FocusState private var editingLink: Bool
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    trackingForm
-                    Button {
-                        editingLink = false
-                        showingFileImporter = true
-                    } label: {
-                        Label("Import pack file", systemImage: "doc.badge.plus")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
-                    .disabled(model.working)
+                VStack(alignment: .leading, spacing: 20) {
+                    heroBanner
                     SyncStatus(label: model.syncLabel, notice: model.notice)
-                    library
+                    gallerySection
                 }
-                .padding()
+                .padding(.horizontal)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
             }
-            .scrollDismissesKeyboard(.interactively)
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Sticker Fiesta")
             .navigationDestination(for: String.self) { id in
                 CollectionView(model: model, id: id)
             }
             .toolbar {
+                if model.connected && !model.trackedSets.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            Task { await model.syncAll() }
+                        } label: {
+                            Label("Sync all", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(model.working)
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        editingLink = false
-                        showingSettings = true
+                        showingProviders = true
                     } label: {
-                        Label("Settings", systemImage: "gearshape")
+                        Label("Connect to providers", systemImage: "plus.circle")
                     }
+                    .disabled(model.working)
                 }
             }
         }
@@ -74,11 +72,12 @@ struct LibraryView: View {
                 model.errorMessage = error.localizedDescription
             }
         }
-        .sheet(isPresented: $showingSettings, onDismiss: { trackAfterConnecting = false }) {
-            TelegramSettingsView(model: model) {
-                let shouldTrack = trackAfterConnecting
-                showingSettings = false
-                if shouldTrack { track() }
+        .sheet(isPresented: $showingProviders) {
+            ProvidersSheetView(model: model) {
+                showingProviders = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    showingFileImporter = true
+                }
             }
         }
         .alert("Couldn’t complete the action", isPresented: showError) {
@@ -88,102 +87,98 @@ struct LibraryView: View {
         }
     }
 
-    private var trackingForm: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Track a Telegram set")
-                .font(.title3.bold())
-                .accessibilityAddTraits(.isHeader)
-            HStack {
-                TextField("t.me/addstickers/pack_name", text: $link)
-                    .accessibilityLabel("Telegram sticker set link")
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.go)
-                    .focused($editingLink)
-                    .onSubmit(track)
-                PasteButton(payloadType: String.self) { strings in
-                    if let first = strings.first { link = first }
+    private var heroBanner: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Sticker Gallery")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.white)
+                    Text(heroSubtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.86))
                 }
-                .accessibilityLabel("Paste Telegram link")
+                Spacer(minLength: 8)
+                Image(systemName: "sparkles.rectangle.stack.fill")
+                    .font(.title2)
+                    .foregroundStyle(.white.opacity(0.9))
+                    .accessibilityHidden(true)
             }
-            .padding(10)
-            .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
-            Button(action: track) {
-                Text("Track pack")
+            Button {
+                showingProviders = true
+            } label: {
+                Label("Connect to providers", systemImage: "link.badge.plus")
+                    .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .tint(.white)
+            .foregroundStyle(Color.accentColor)
             .controlSize(.large)
-            .disabled(model.working || link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            if !model.connected {
-                Text("Sign in with Telegram in Settings to fetch sticker sets.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
+            .disabled(model.working)
         }
-        .padding()
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .padding(18)
+        .background(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(Color.accentColor.gradient)
+        )
     }
 
-    private var library: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private var heroSubtitle: String {
+        if model.connected {
+            return "Telegram signed in as \(model.connectedAccount ?? "User") · Auto-sync"
+        }
+        return "Link Telegram or import pack files to keep WhatsApp synced."
+    }
+
+    private var gallerySection: some View {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Sticker library")
-                    .font(.title2.bold())
+                Text("Tracked packs")
+                    .font(.title3.weight(.bold))
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("Sync all") {
-                    Task { await model.syncAll() }
+                if !model.collections.isEmpty {
+                    Text(model.collections.count == 1 ? "1 pack" : "\(model.collections.count) packs")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
-                .disabled(model.working || !model.connected || model.trackedSets.isEmpty)
             }
+
             if model.collections.isEmpty {
-                Text("Tracked sets and imported files will appear here.")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
-            }
-            ForEach(model.collections, id: \.id) { collection in
-                NavigationLink(value: collection.id) {
-                    HStack(spacing: 12) {
-                        Image(systemName: collection.isFileImport ? "doc" : "square.stack")
-                            .font(.title2)
-                            .foregroundStyle(Color.accentColor)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(collection.title)
-                                .font(.headline)
-                                .foregroundStyle(.primary)
-                            if collection.parts.isEmpty {
-                                Text(collection.lastError == nil ? "Waiting for first sync" : "Sync needs attention")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Text(collectionSummary(collection))
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.forward")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
+                ContentUnavailableView {
+                    Label("No Sticker Packs Yet", systemImage: "sparkles.rectangle.stack")
+                } description: {
+                    Text("Connect Telegram or import a .stickerfiesta file to build your WhatsApp sticker gallery.")
+                } actions: {
+                    Button("Connect to providers") {
+                        showingProviders = true
                     }
-                    .padding()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
                 }
-                .buttonStyle(.plain)
+                .padding(.vertical, 24)
+                .frame(maxWidth: .infinity)
+                .background(
+                    Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+                )
+            } else {
+                LazyVStack(spacing: 14) {
+                    ForEach(model.collections, id: \.id) { collection in
+                        GalleryPackCard(model: model, collection: collection) {
+                            navigationPath.append(collection.id)
+                        }
+                    }
+                }
             }
         }
     }
 
     private var showError: Binding<Bool> {
         Binding {
-            !showingSettings && model.errorMessage != nil
+            !showingProviders && model.errorMessage != nil
         } set: { presented in
             if !presented { model.errorMessage = nil }
         }
@@ -194,28 +189,313 @@ struct LibraryView: View {
             if let id = await model.importFile(url) { navigationPath = [id] }
         }
     }
+}
 
-    private func track() {
-        guard !model.working else { return }
-        let value = link.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
-        editingLink = false
-        if !model.connected {
-            trackAfterConnecting = true
-            showingSettings = true
-            return
+@MainActor
+private struct GalleryPackCard: View {
+    @ObservedObject var model: LibraryModel
+    let collection: StickerCollection
+    let openDetail: () -> Void
+    @State private var previews: [UIImage] = []
+    @State private var confirmingRemoval = false
+
+    private let mosaicColumns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // Top header (tap opens full collection detail)
+            HStack(alignment: .top, spacing: 10) {
+                Button(action: openDetail) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(collection.title)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                        Text(summaryText)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+
+                Menu {
+                    Button("View details", systemImage: "rectangle.grid.2x2", action: openDetail)
+                    if !collection.isFileImport {
+                        Button("Sync now", systemImage: "arrow.clockwise") {
+                            Task { await model.sync(collection.id) }
+                        }
+                        .disabled(!model.connected)
+                    }
+                    Button(collection.isFileImport ? "Remove pack" : "Stop tracking",
+                           systemImage: "trash", role: .destructive) {
+                        confirmingRemoval = true
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle.fill")
+                        .font(.title3)
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(.secondary)
+                }
+                .disabled(model.working)
+            }
+
+            // 4-Sticker Visual Mosaic
+            Button(action: openDetail) {
+                LazyVGrid(columns: mosaicColumns, spacing: 8) {
+                    ForEach(0..<4, id: \.self) { index in
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                                .opacity(index < previews.count ? 1 : 0.35)
+                            if index < previews.count {
+                                Image(uiImage: previews[index])
+                                    .resizable()
+                                    .scaledToFit()
+                                    .padding(6)
+                            } else if index == 0 && previews.isEmpty {
+                                Image(systemName: collection.parts.first?.animated == true ? "play.square" : "square.stack")
+                                    .font(.title3)
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .frame(height: 64)
+                    }
+                }
+                .padding(8)
+                .background(
+                    Color(uiColor: .tertiarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open \(collection.title)")
+
+            if let error = collection.lastError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+
+            // Footer: Source metadata + Quick Action
+            HStack(spacing: 10) {
+                Label(sourceMeta, systemImage: collection.isFileImport ? "doc.fill" : "paperplane.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if collection.parts.count == 1, let single = collection.parts.first {
+                    Button("Add to WhatsApp") {
+                        Task { await model.open(single, in: collection.id) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .disabled(model.working)
+                } else if collection.parts.count > 1 {
+                    Button(action: openDetail) {
+                        Text("Import \(collection.parts.count) parts")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .disabled(model.working)
+                }
+            }
         }
+        .padding(16)
+        .background(
+            Color(uiColor: .secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+        )
+        .task(id: previewTaskKey) {
+            let items = await model.previewStickers(in: collection.id, limit: 4)
+            guard !Task.isCancelled else { return }
+            previews = items.compactMap { UIImage(data: $0) }
+        }
+        .confirmationDialog(
+            collection.isFileImport ? "Remove this pack?" : "Stop tracking this set?",
+            isPresented: $confirmingRemoval,
+            titleVisibility: .visible
+        ) {
+            Button(collection.isFileImport ? "Remove pack" : "Stop tracking", role: .destructive) {
+                Task { await model.remove(collection.id) }
+            }
+        } message: {
+            Text("You can manage any imported copies in WhatsApp.")
+        }
+    }
+
+    private var previewTaskKey: String {
+        let revisions = collection.parts.map(\.revision.uuidString).joined(separator: ",")
+        return "\(collection.id):\(revisions)"
+    }
+
+    private var summaryText: String {
+        if collection.parts.isEmpty {
+            return collection.lastError == nil ? "Waiting for first sync" : "Sync needs attention"
+        }
+        let animated = collection.parts.contains(where: \.animated)
+        let kind = animated ? "Animated" : "Static"
+        let count = collection.stickerCount
+        let stickers = count == 1 ? "1 sticker" : "\(count) stickers"
+        return collection.parts.count > 1
+            ? "\(stickers) · \(collection.parts.count) parts · \(kind)"
+            : "\(stickers) · \(kind)"
+    }
+
+    private var sourceMeta: String {
+        let base = collection.isFileImport ? "Pack file" : "Telegram"
+        if let checked = collection.lastChecked {
+            return "\(base) · \(checked.formatted(.relative(presentation: .named)))"
+        }
+        return base
+    }
+}
+
+@MainActor
+private struct ProvidersSheetView: View {
+    @ObservedObject var model: LibraryModel
+    let onImportFile: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var serverInput = ""
+    @State private var telegramLink = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if model.connected {
+                        Label("Connected as \(model.connectedAccount ?? "Telegram User")",
+                              systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(Color.accentColor)
+                        if !model.hasBundledServerURL && !model.serverAddress.isEmpty {
+                            Text(model.serverAddress)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        HStack {
+                            TextField("t.me/addstickers/pack_name", text: $telegramLink)
+                                .accessibilityLabel("Telegram sticker set link")
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .submitLabel(.go)
+                                .onSubmit(trackTelegram)
+                            PasteButton(payloadType: String.self) { strings in
+                                if let first = strings.first { telegramLink = first }
+                            }
+                            .accessibilityLabel("Paste Telegram link")
+                        }
+                        Button(action: trackTelegram) {
+                            Label("Track Telegram pack", systemImage: "plus.circle.fill")
+                        }
+                        .disabled(model.working || telegramLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } else if let pending = model.pendingLogin {
+                        ProgressView("Waiting for confirmation in @\(pending.botUsername)…")
+                        Text("Tap Start in Telegram to finish signing in, then return to Sticker Fiesta.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Button("Open Telegram again") {
+                            openURL(pending.botURL)
+                        }
+                        Button("Cancel sign-in", role: .cancel) {
+                            model.cancelTelegramSignIn()
+                        }
+                    } else {
+                        Text("Sign in through the Sticker Fiesta Telegram bot to sync sticker sets directly to WhatsApp.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        if !model.hasBundledServerURL {
+                            TextField("https://stickers.example.com", text: $serverInput)
+                                .accessibilityLabel("Sticker Fiesta server address")
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .submitLabel(.go)
+                                .onSubmit(connectTelegram)
+                        }
+                        Button(action: connectTelegram) {
+                            Label("Connect with Telegram", systemImage: "paperplane.fill")
+                        }
+                        .disabled(model.working || (!model.hasBundledServerURL && serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                    }
+                    if let error = model.errorMessage {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                    if let label = model.syncLabel {
+                        ProgressView(label)
+                    }
+                } header: {
+                    Text("Telegram")
+                }
+
+                Section {
+                    Button(action: onImportFile) {
+                        Label("Import .stickerfiesta file", systemImage: "doc.badge.plus")
+                    }
+                    .disabled(model.working)
+                } header: {
+                    Text("Pack files & other providers")
+                } footer: {
+                    Text("Import packs exported from Discord, Signal, Matrix, Slack, Teams, or local artwork using Sticker Fiesta.")
+                }
+
+                if model.connected {
+                    Section {
+                        Button("Sign out of Telegram", role: .destructive) {
+                            Task {
+                                await model.disconnect()
+                            }
+                        }
+                        .disabled(model.working)
+                    } footer: {
+                        Text("Existing packs stay in your gallery. iOS schedules background checks when it can.")
+                    }
+                }
+            }
+            .navigationTitle("Connect to providers")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") {
+                        model.cancelTelegramSignIn()
+                        model.errorMessage = nil
+                        dismiss()
+                    }
+                    .disabled(model.working)
+                }
+            }
+            .onAppear {
+                if serverInput.isEmpty {
+                    serverInput = model.serverAddress
+                }
+            }
+        }
+        .interactiveDismissDisabled(model.working)
+    }
+
+    private func connectTelegram() {
+        guard !model.working else { return }
         Task {
-            if await model.add(value) {
-                link = ""
+            if let botURL = await model.startTelegramSignIn(serverInput: serverInput, onConnected: {}) {
+                openURL(botURL)
             }
         }
     }
 
-    private func collectionSummary(_ collection: StickerCollection) -> String {
-        let count = collection.stickerCount
-        let stickers = count == 1 ? "1 sticker" : "\(count) stickers"
-        return collection.parts.count <= 1 ? stickers : "\(stickers) · \(collection.parts.count) WhatsApp packs"
+    private func trackTelegram() {
+        let value = telegramLink.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !model.working else { return }
+        Task {
+            if await model.add(value) {
+                telegramLink = ""
+                dismiss()
+            }
+        }
     }
 }
 
@@ -250,6 +530,7 @@ private struct CollectionView: View {
                                 Task { await model.addToMessages(id) }
                             }
                             .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
                             .controlSize(.large)
                             .disabled(model.working)
                         }
@@ -377,6 +658,7 @@ private struct CollectionView: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
         .controlSize(.large)
         .disabled(model.working)
     }
@@ -440,116 +722,16 @@ private struct StickerPackRow: View {
                 }
                 .disabled(model.working)
                 .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .task(id: part.revision) {
             let data = await model.cover(part, in: collectionID)
             guard !Task.isCancelled else { return }
             cover = data.flatMap { UIImage(data: $0) }
-        }
-    }
-}
-
-@MainActor
-private struct TelegramSettingsView: View {
-    @ObservedObject var model: LibraryModel
-    let onConnect: () -> Void
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
-    @State private var serverInput = ""
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    if model.connected {
-                        Label("Connected as \(model.connectedAccount ?? "Telegram User")", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(Color.accentColor)
-                        if !model.hasBundledServerURL && !model.serverAddress.isEmpty {
-                            Text(model.serverAddress)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    } else if let pending = model.pendingLogin {
-                        ProgressView("Waiting for confirmation in @\(pending.botUsername)…")
-                        Text("Tap Start in Telegram to finish signing in, then return to Sticker Fiesta.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        Button("Open Telegram again") {
-                            openURL(pending.botURL)
-                        }
-                        Button("Cancel sign-in", role: .cancel) {
-                            model.cancelTelegramSignIn()
-                        }
-                    } else {
-                        Text("Sign in through the Sticker Fiesta Telegram bot to sync sticker sets. Tap Connect with Telegram, then tap Start in Telegram.")
-                        if !model.hasBundledServerURL {
-                            TextField("https://stickers.example.com", text: $serverInput)
-                                .accessibilityLabel("Sticker Fiesta server address")
-                                .keyboardType(.URL)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .submitLabel(.go)
-                                .onSubmit(connect)
-                        }
-                        Button(action: connect) {
-                            Label("Connect with Telegram", systemImage: "paperplane.fill")
-                        }
-                        .disabled(model.working || (!model.hasBundledServerURL && serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                    }
-                    if let error = model.errorMessage {
-                        Text(error).foregroundStyle(.secondary)
-                    }
-                    if let label = model.syncLabel {
-                        ProgressView(label)
-                    }
-                } header: {
-                    Text("Telegram sign-in")
-                }
-                if model.connected {
-                    Section {
-                        Button("Sign out", role: .destructive) {
-                            Task {
-                                await model.disconnect()
-                                if !model.connected { dismiss() }
-                            }
-                        }
-                        .disabled(model.working)
-                    } footer: {
-                        Text("Existing packs stay in your library. iOS schedules background checks when it can.")
-                    }
-                }
-            }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") {
-                        model.cancelTelegramSignIn()
-                        model.errorMessage = nil
-                        dismiss()
-                    }
-                    .disabled(model.working)
-                }
-            }
-            .onAppear {
-                if serverInput.isEmpty {
-                    serverInput = model.serverAddress
-                }
-            }
-        }
-        .interactiveDismissDisabled(model.working)
-    }
-
-    private func connect() {
-        guard !model.working else { return }
-        Task {
-            if let botURL = await model.startTelegramSignIn(serverInput: serverInput, onConnected: onConnect) {
-                openURL(botURL)
-            }
         }
     }
 }
@@ -562,10 +744,23 @@ private struct SyncStatus: View {
         if let label {
             ProgressView(label)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
         } else if let notice {
             Text(notice)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
         }
     }
 }
