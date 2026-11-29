@@ -6,7 +6,8 @@ let package = Package(
     platforms: [.iOS(.v17), .macOS(.v13)],
     products: [.library(name: "WussatCore", targets: ["WussatCore"])],
     targets: [
-        .target(name: "WussatCore"),
+        .systemLibrary(name: "WussatZlib"),
+        .target(name: "WussatCore", dependencies: ["WussatZlib"]),
         .testTarget(name: "WussatCoreTests", dependencies: ["WussatCore"])
     ]
 )

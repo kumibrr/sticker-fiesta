@@ -144,17 +144,19 @@ public actor StickerLibrary {
         guard !pack.stickers.isEmpty else {
             throw WussatError.failure("This WhatsApp sticker pack is empty.")
         }
-        if pack.stickers.contains(where: { $0.format == "was" }) {
-            throw WussatError.failure("Animated WhatsApp Lottie (.was) packs require a Sticker Fiesta server connection to convert.")
+        let animated = pack.stickers.contains {
+            $0.format == "was" || StickerWebP($0.data)?.isAnimated == true
         }
-        let animated = pack.stickers.contains { StickerWebP($0.data)?.isAnimated == true }
         let limit = animated ? 500_000 : 100_000
         var converted: [StickerPackFile.Sticker] = []
         for item in pack.stickers {
             try Task.checkCancellation()
             let webp: Data
-            if let existing = StickerWebP(item.data),
-               (animated ? existing.isValidAnimation : existing.isValidStaticSticker) {
+            if item.format == "was" {
+                let json = try WhatsAppPackClient.unwrapWasToLottieJSON(item.data)
+                webp = try await processor.convert(json, format: .tgs, animated: true)
+            } else if let existing = StickerWebP(item.data),
+                      (animated ? existing.isValidAnimation : existing.isValidStaticSticker) {
                 webp = item.data
             } else {
                 webp = try await processor.convert(item.data, format: .still, animated: animated)

@@ -189,6 +189,35 @@ final class LibraryTests: XCTestCase {
         XCTAssertNotNil(json["tray_image"] as? String)
     }
 
+    func testWhatsAppCatalogImportConvertsWASAndStaticWebPAsAnimated() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let processor = CatalogProcessor()
+        let library = try StickerLibrary(root: root, processor: processor)
+        let still = try XCTUnwrap(Data(base64Encoded: fileSticker))
+        let pack = WhatsAppCatalogPack(packID: "MixedPack", title: "Mixed pack", publisher: "Artist", stickers: [
+            WhatsAppCatalogSticker(data: still, format: "webp", emoji: "👍"),
+            WhatsAppCatalogSticker(data: makeWasArchive([.animation(deflated: true)]), format: "was", emoji: "😀"),
+        ])
+
+        let collection = try await library.importWhatsAppPack(pack)
+
+        let calls = await processor.calls
+        XCTAssertEqual(calls, [
+            .init(data: still, format: .still, animated: true),
+            .init(data: WasZIPEntry.animationJSON, format: .tgs, animated: true),
+        ])
+        XCTAssertEqual(collection.effectiveProvider, "whatsapp")
+        XCTAssertEqual(collection.stickerCount, 2)
+        let part = try XCTUnwrap(collection.parts.first)
+        XCTAssertTrue(part.animated)
+        let stored = try await library.stickerSources(in: collection.id)
+        XCTAssertEqual(stored.stickers.map(\.emojis), [["👍"], ["😀"]])
+        XCTAssertEqual(try stored.stickers.map { try Data(contentsOf: $0.url) }, [
+            Data("converted-still".utf8), Data("converted-tgs".utf8),
+        ])
+    }
+
     func testFileImportReusesWhatsAppHandoffAndPreservesUnchangedProgress() async throws {
         let root = temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -312,6 +341,23 @@ private struct FakeProcessor: StickerProcessor {
         var result = Data((animated ? "animated-" : "still-").utf8)
         result.append(data)
         return result
+    }
+
+    func tray(from sticker: Data) async throws -> Data { sticker }
+}
+
+private actor CatalogProcessor: StickerProcessor {
+    struct Call: Equatable {
+        let data: Data
+        let format: StickerFormat
+        let animated: Bool
+    }
+
+    private(set) var calls: [Call] = []
+
+    func convert(_ data: Data, format: StickerFormat, animated: Bool) async throws -> Data {
+        calls.append(Call(data: data, format: format, animated: animated))
+        return Data("converted-\(format.rawValue)".utf8)
     }
 
     func tray(from sticker: Data) async throws -> Data { sticker }

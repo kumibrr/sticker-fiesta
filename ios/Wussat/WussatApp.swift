@@ -119,12 +119,11 @@ final class LibraryModel: ObservableObject {
         var collectionID: String?
         let imported = await perform("Fetching WhatsApp sticker pack…") {
             let library = try AppRuntime.library.get()
+            let catalog: WhatsAppCatalogPack
             do {
-                let catalog = try await WhatsAppPackClient.fetchCatalogPack(raw)
-                let collection = try await library.importWhatsAppPack(catalog)
-                collectionID = collection.id
-                return "Imported \"\(collection.title)\" from WhatsApp."
+                catalog = try await WhatsAppPackClient.fetchCatalogPack(raw)
             } catch {
+                try Task.checkCancellation()
                 if let client = try? self.makeServerClient() {
                     let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                     let reference = WhatsAppPackClient.isValidPackID(value) ? "https://wa.me/stickerpack/\(value)" : value
@@ -135,6 +134,9 @@ final class LibraryModel: ObservableObject {
                 }
                 throw error
             }
+            let collection = try await library.importWhatsAppPack(catalog)
+            collectionID = collection.id
+            return "Imported \"\(collection.title)\" from WhatsApp."
         }
         return imported ? collectionID : nil
     }

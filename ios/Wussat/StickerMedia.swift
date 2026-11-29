@@ -23,7 +23,8 @@ struct StickerMedia: StickerProcessor {
 
     func convert(_ data: Data, format: StickerFormat, animated: Bool) async throws -> Data {
         try Task.checkCancellation()
-        guard data.count > 0, data.count <= 2 * 1024 * 1024 else { throw MediaError.unreadable }
+        let limit = (format == .tgs ? 4 : 2) * 1024 * 1024
+        guard (1...limit).contains(data.count) else { throw MediaError.unreadable }
 
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
             "wussat-media-\(UUID().uuidString)", isDirectory: true
@@ -151,7 +152,8 @@ struct StickerMedia: StickerProcessor {
 
     @MainActor
     private func renderTGS(_ data: Data, in folder: URL) async throws -> (duration: Int, count: Int) {
-        guard let json = WussatNativeMedia.inflateStickerGzip(data),
+        let lottieJSON = data.starts(with: [0x1f, 0x8b]) ? WussatNativeMedia.inflateStickerGzip(data) : data
+        guard let json = lottieJSON,
               let animation = try? JSONDecoder().decode(LottieAnimation.self, from: json) else {
             throw MediaError.invalidVector
         }

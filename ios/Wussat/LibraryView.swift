@@ -450,6 +450,7 @@ private struct ProvidersSheetView: View {
                             onPickFile("whatsapp")
                         }
                         .buttonStyle(.bordered)
+                        .tint(accentInk)
                         .buttonBorderShape(.capsule)
                         .disabled(model.working)
                     }
@@ -505,6 +506,7 @@ private struct ProvidersSheetView: View {
                             .buttonBorderShape(.capsule)
                         Button("Cancel sign-in", role: .cancel) { model.cancelTelegramSignIn() }
                             .buttonStyle(.bordered)
+                            .tint(accentInk)
                             .buttonBorderShape(.capsule)
                     } else {
                         if needsServerAddress {

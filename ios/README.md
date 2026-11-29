@@ -6,8 +6,8 @@ Sticker Fiesta tracks Telegram sticker sets and imports sticker pack files on an
 
 1. On a Mac, open `Sticker Fiesta.xcodeproj` in Xcode 16 or later. Use an Xcode version that supports your iPhone’s iOS version. Xcode downloads the pinned media dependencies on the first build.
 2. In **Signing & Capabilities**, choose the same Apple development team for **Sticker Fiesta**, **StickerFiestaImportWidget**, and **StickerFiestaMessages**. If your team needs a unique bundle identifier, change the project-level `WUSSAT_BUNDLE_IDENTIFIER` build setting so all targets use the same prefix. Connect the iPhone, select it as the run destination, and click **Run**. [Apple’s device signing instructions](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
-3. Open Sticker Fiesta and connect a Telegram bot token in **Settings**. Create a free bot using `/newbot` in BotFather. Sticker Fiesta stores the token in this iPhone’s Keychain and makes its requests directly to Telegram. [BotFather setup](https://core.telegram.org/bots/tutorial#obtain-your-bot-token)
-4. Paste a Telegram sticker set link or enter its short name and tap **Track pack**. Open the tracked set and tap **Add to WhatsApp**. Confirm in WhatsApp. Allow paste if iOS asks.
+3. Open Sticker Fiesta and tap **Connect to providers**. Enter your HTTPS Sticker Fiesta server address (unless bundled via `WUSSAT_SERVER_URL`), tap **Connect with Telegram**, and tap **Start** in the bot chat to sign in. Your Telegram bot token stays on the server and Sticker Fiesta stores only your session token in this iPhone’s Keychain.
+4. Paste a Telegram or public WhatsApp (`https://wa.me/stickerpack/...`) sticker link, or import a `.stickerfiesta` / `.wastickers` file. Open the pack and tap **Add to WhatsApp** (confirm in WhatsApp, then return and tap **Mark added**). Allow paste if iOS asks.
 
 ## Import a pack file
 
