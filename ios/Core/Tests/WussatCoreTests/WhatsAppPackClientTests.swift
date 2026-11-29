@@ -33,7 +33,8 @@ final class WhatsAppPackClientTests: XCTestCase {
         let macKey = keys.subdata(in: 48..<80)
 
         let plaintext = Data("RIFF....WEBPtest-sticker-payload".utf8)
-        var ciphertext = Data(count: plaintext.count + kCCBlockSizeAES128)
+        let outputCapacity = plaintext.count + kCCBlockSizeAES128
+        var ciphertext = Data(count: outputCapacity)
         var cipherLength: size_t = 0
         let status = ciphertext.withUnsafeMutableBytes { outPtr in
             plaintext.withUnsafeBytes { inPtr in
@@ -46,7 +47,7 @@ final class WhatsAppPackClientTests: XCTestCase {
                             keyPtr.baseAddress, cipherKey.count,
                             ivPtr.baseAddress,
                             inPtr.baseAddress, plaintext.count,
-                            outPtr.baseAddress, ciphertext.count,
+                            outPtr.baseAddress, outputCapacity,
                             &cipherLength
                         )
                     }
