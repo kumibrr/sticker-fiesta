@@ -159,7 +159,7 @@ final class WhatsAppPackClient {
             int retired = (int) oldPacks.stream().filter(old -> packs.stream().noneMatch(p -> p.id().equals(old.id()))).count();
             if (previous != null) retired = Math.max(retired, previous.retiredParts());
             PackStore.Source result = new PackStore.Source(sourceName, PackRules.displayName(title, ""),
-                    System.currentTimeMillis(), "", retired, packs, "whatsapp");
+                    System.currentTimeMillis(), "", retired, packs, "whatsapp", prepared.size());
             store.installFile(result, assets);
             if (!packs.equals(oldPacks)) SyncEngine.notifyProvider(context, packs, oldPacks);
             SyncEngine.notifyChange(context);

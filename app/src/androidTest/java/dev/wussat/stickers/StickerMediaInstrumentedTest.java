@@ -53,7 +53,7 @@ public final class StickerMediaInstrumentedTest {
         File sticker = new File(directory, "static.webp");
         StickerMedia.convert(redRectangle(), "source.png", sticker, false);
 
-        assertTrue(sticker.length() > 0 && sticker.length() <= 100 * 1024);
+        assertTrue(sticker.length() > 0 && sticker.length() <= 100_000);
         Bitmap result = BitmapFactory.decodeFile(sticker.getPath());
         assertNotNull(result);
         try {
@@ -115,7 +115,7 @@ public final class StickerMediaInstrumentedTest {
         File sticker = new File(directory, "animated.webp");
         StickerMedia.convert(source.toByteArray(), asset, sticker, true);
 
-        assertTrue(sticker.length() > 0 && sticker.length() <= 500 * 1024);
+        assertTrue(sticker.length() > 0 && sticker.length() <= 500_000);
         Bitmap frame = decodeAnimated(sticker);
         try {
             assertEquals(512, frame.getWidth());

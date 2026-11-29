@@ -6,7 +6,8 @@ import java.io.IOException;
 /** WebP container handling for WhatsApp's animated sticker format. */
 final class AnimatedWebp {
     static final int STICKER_SIZE = 512;
-    static final int ANIMATED_LIMIT = 500 * 1024;
+    static final int ANIMATED_LIMIT = 500_000;
+    static final int LEGACY_ANIMATED_LIMIT = 500 * 1024;
     static final int MAX_DURATION_MS = 10_000;
     private static final int FRAME_HEADER_SIZE = 16;
     private static final int ANIMATION_FLAG = 0x02;
@@ -25,12 +26,16 @@ final class AnimatedWebp {
     }
 
     static boolean isValid(byte[] bytes) {
-        Animation animation = inspect(bytes);
+        return isValid(bytes, ANIMATED_LIMIT);
+    }
+
+    static boolean isValid(byte[] bytes, int sizeLimit) {
+        Animation animation = inspect(bytes, sizeLimit);
         return animation != null && animation.frames() >= 2;
     }
 
-    private static Animation inspect(byte[] bytes) {
-        if (bytes.length > ANIMATED_LIMIT || !isAnimated(bytes) || !isWebp(bytes)
+    private static Animation inspect(byte[] bytes, int sizeLimit) {
+        if (bytes.length > sizeLimit || !isAnimated(bytes) || !isWebp(bytes)
                 || readInt(bytes, 16, 4) != 10
                 || readInt(bytes, 24, 3) + 1 != STICKER_SIZE
                 || readInt(bytes, 27, 3) + 1 != STICKER_SIZE) {
@@ -75,7 +80,7 @@ final class AnimatedWebp {
 
     // libwebp may retain its animation header while coalescing all identical frames into one.
     static byte[] repeatOnlyFrame(byte[] source) {
-        Animation animation = inspect(source);
+        Animation animation = inspect(source, ANIMATED_LIMIT);
         if (animation == null || animation.frames() != 1) {
             return null;
         }

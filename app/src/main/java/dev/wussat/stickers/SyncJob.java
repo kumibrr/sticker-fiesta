@@ -17,7 +17,7 @@ public final class SyncJob extends JobService {
     private static final int JOB_ID = 0x575553;
     private AtomicBoolean cancellation;
 
-    static void schedule(Context context) {
+    static synchronized void schedule(Context context) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
         if (SyncEngine.session(context) == null || new PackStore(context).tracked().isEmpty()) {
             scheduler.cancel(JOB_ID);

@@ -36,7 +36,8 @@ import java.util.zip.GZIPInputStream;
 
 final class StickerMedia {
     static final int TRAY_SIZE = 96;
-    static final int STATIC_LIMIT = 100 * 1024;
+    static final int STATIC_LIMIT = 100_000;
+    static final int LEGACY_STATIC_LIMIT = 100 * 1024;
     private static final int TRAY_LIMIT = 50 * 1024;
     private static final int MAX_LOTTIE_JSON = 4 * 1024 * 1024;
     private static final int TGS_RENDER_FPS = 24;
@@ -64,7 +65,7 @@ final class StickerMedia {
         boolean animatedWebp = AnimatedWebp.isAnimated(source);
         if (animated) {
             if (animatedWebp) {
-                if (!AnimatedWebp.isValid(source)) {
+                if (!AnimatedWebp.isValid(source, AnimatedWebp.LEGACY_ANIMATED_LIMIT)) {
                     throw new IOException("The WebP animation exceeds WhatsApp's sticker limits.");
                 }
                 write(target, source);
@@ -102,7 +103,7 @@ final class StickerMedia {
         }
     }
 
-    private static byte[] encodeStill(byte[] source) throws IOException {
+    static byte[] encodeStill(byte[] source) throws IOException {
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(source, 0, source.length, options);

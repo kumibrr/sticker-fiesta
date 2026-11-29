@@ -43,17 +43,21 @@ final class SyncEngine {
         }
     }
 
-    static String lastServerUrl(Context context) {
+    static synchronized String lastServerUrl(Context context) {
         String bundled = bundledServerUrl();
         if (!bundled.isEmpty()) return bundled;
         return preferences(context).getString("server_url", "");
     }
 
-    static void saveServerUrl(Context context, String serverUrl) throws IOException {
+    static synchronized void saveServerUrl(Context context, String serverUrl) throws IOException {
         String normalized = serverUrl == null || serverUrl.trim().isEmpty()
                 ? ""
                 : ServerClient.normalizeServerUrl(serverUrl);
-        SharedPreferences.Editor editor = preferences(context).edit();
+        SharedPreferences prefs = preferences(context);
+        SharedPreferences.Editor editor = prefs.edit();
+        if (!normalized.equals(prefs.getString("server_url", ""))) {
+            editor.remove("session_token").remove("session_display_name");
+        }
         if (normalized.isEmpty()) {
             editor.remove("server_url");
         } else {
@@ -64,7 +68,7 @@ final class SyncEngine {
         }
     }
 
-    static Session session(Context context) {
+    static synchronized Session session(Context context) {
         SharedPreferences prefs = preferences(context);
         String url = prefs.getString("server_url", "");
         String token = prefs.getString("session_token", "");
@@ -75,7 +79,7 @@ final class SyncEngine {
         return new Session(url, token, display.isEmpty() ? "Telegram User" : display);
     }
 
-    static void saveSession(Context context, Session session) throws IOException {
+    static synchronized void saveSession(Context context, Session session) throws IOException {
         SharedPreferences.Editor editor = preferences(context).edit();
         if (session == null) {
             editor.remove("session_token").remove("session_display_name");
@@ -89,6 +93,13 @@ final class SyncEngine {
         }
     }
 
+    static ServerClient clientForServer(Context context, String serverUrl) {
+        String normalized = ServerClient.normalizeServerUrl(serverUrl);
+        Session session = session(context);
+        String token = session != null && normalized.equals(session.serverUrl()) ? session.sessionToken() : "";
+        return new ServerClient(normalized, token);
+    }
+
     static void notifyChange(Context context) {
         context.sendBroadcast(new Intent(CHANGED).setPackage(context.getPackageName()));
     }
@@ -96,13 +107,20 @@ final class SyncEngine {
     static void sync(Context context, PackStore.Source previous, Session session, BooleanSupplier cancelled)
             throws IOException {
         PackStore store = new PackStore(context);
+        PackStore.Source latest = store.find(previous.name());
+        if (latest == null) return;
         try {
             checkCancelled(cancelled);
             if (session == null) {
                 throw new IOException("Sign in with Telegram in Settings first.");
             }
-            ServerClient client = new ServerClient(session.serverUrl(), session.sessionToken());
-            publish(context, previous, client.getSet(previous.name()), client::download, cancelled);
+            ServerClient client;
+            try {
+                client = new ServerClient(session.serverUrl(), session.sessionToken());
+            } catch (IllegalArgumentException invalidUrl) {
+                throw new IOException(invalidUrl.getMessage(), invalidUrl);
+            }
+            publish(context, latest, client.getSet(latest.name()), client::download, cancelled);
         } catch (InterruptedIOException error) {
             if (cancelled.getAsBoolean()) {
                 throw error;
@@ -119,10 +137,12 @@ final class SyncEngine {
 
     private static void saveFailure(PackStore store, PackStore.Source previous, IOException error) {
         try {
+            PackStore.Source latest = store.find(previous.name());
+            if (latest == null) return;
             String message = error.getMessage();
-            store.write(new PackStore.Source(previous.name(), previous.title(), previous.checkedAt(),
+            store.write(new PackStore.Source(latest.name(), latest.title(), latest.checkedAt(),
                     message == null ? "Could not sync this pack." : message,
-                    previous.retiredParts(), previous.packs()));
+                    latest.retiredParts(), latest.packs(), latest.provider(), latest.stickerCount()));
         } catch (IOException writeError) {
             error.addSuppressed(writeError);
         }
@@ -161,7 +181,7 @@ final class SyncEngine {
             }
         }
         PackStore.Source result = new PackStore.Source(name, remote.title(), System.currentTimeMillis(),
-                "", Math.max(previous.retiredParts(), retired), packs);
+                "", Math.max(previous.retiredParts(), retired), packs, previous.provider(), remote.stickers().size());
         store.write(result);
         if (!packs.equals(previous.packs())) {
             notifyProvider(context, packs, previous.packs());

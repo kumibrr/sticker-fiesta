@@ -15,6 +15,7 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -28,20 +29,37 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
+import java.util.zip.ZipFile;
 
 final class PackFile {
-    private static final int MAX_FILE_BYTES = 128 * 1024 * 1024;
+    static final int MAX_FILE_BYTES = 128 * 1024 * 1024;
     private static final int MAX_STICKERS = 500;
     private static final int COVER_LIMIT = 50_000;
-    private static final int MAX_STRING_BYTES = base64Length(AnimatedWebp.ANIMATED_LIMIT);
+    private static final int MAX_STRING_BYTES = base64Length(AnimatedWebp.LEGACY_ANIMATED_LIMIT);
+    private static final Pattern CHAT_STICKER = Pattern.compile("(?:^STK-|(?:^|[-_])STICKER[-_]).*\\.(?:webp|was)$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern WHATSAPP_ATTACHMENT = Pattern.compile("^STK-\\d{8}-WA\\d+\\.(?:webp|was)$", Pattern.CASE_INSENSITIVE);
 
     private record Sticker(String hash, String emoji, boolean animated) {}
+    private record RawSticker(String name, byte[] data) {}
     private record Content(String name, String title, String publisher, boolean animated,
                            String tray, List<Sticker> stickers) {}
 
     private PackFile() {}
+
+    static final class ArchiveWithoutMetadata extends IOException {
+        private final boolean chatExport;
+
+        ArchiveWithoutMetadata(boolean chatExport) {
+            super("The ZIP file does not have .wastickers metadata.");
+            this.chatExport = chatExport;
+        }
+
+        boolean chatExport() {
+            return chatExport;
+        }
+    }
 
     static PackStore.Source importPack(Context context, InputStream input) throws IOException {
         return importPack(context, input, "files");
@@ -64,27 +82,40 @@ final class PackFile {
         }
     }
 
-    static PackStore.Source importWastickers(Context context, InputStream input) throws IOException {
+    static PackStore.Source importWastickers(Context context, InputStream input, boolean requireMetadata) throws IOException {
         File staging = Files.createTempDirectory(context.getCacheDir().toPath(), "wastickers-import-").toFile();
         try {
             String title = "";
             String author = "";
             byte[] cover = null;
-            List<Map.Entry<String, byte[]>> rawStickers = new ArrayList<>();
+            List<RawSticker> rawStickers = new ArrayList<>();
             long totalBytes = 0;
 
-            try (ZipInputStream zip = new ZipInputStream(input)) {
-                ZipEntry entry;
-                while ((entry = zip.getNextEntry()) != null) {
+            File archive = new File(staging, "archive.zip");
+            try (OutputStream output = Files.newOutputStream(archive.toPath())) {
+                copyZipBytes(input, output, MAX_FILE_BYTES);
+            }
+            try (ZipFile zip = new ZipFile(archive)) {
+                if (requireMetadata) requireWastickersMetadata(zip);
+                var entries = zip.entries();
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement();
                     if (entry.isDirectory()) continue;
                     String entryName = entry.getName();
                     if (entryName.contains("/") || entryName.contains("\\") || entryName.contains("..")) continue;
-                    byte[] data = readZipEntry(zip, AnimatedWebp.ANIMATED_LIMIT * 2);
+                    String lower = entryName.toLowerCase(Locale.ROOT);
+                    if (!lower.endsWith(".webp") && !lower.endsWith(".png")
+                            && !"title.txt".equals(lower) && !"author.txt".equals(lower)) continue;
+                    byte[] data;
+                    try (InputStream stream = zip.getInputStream(entry)) {
+                        ByteArrayOutputStream output = new ByteArrayOutputStream();
+                        copyZipBytes(stream, output, AnimatedWebp.LEGACY_ANIMATED_LIMIT * 2);
+                        data = output.toByteArray();
+                    }
                     totalBytes += data.length;
                     if (totalBytes > MAX_FILE_BYTES) {
                         throw new IOException("The .wastickers file exceeds 128 MiB.");
                     }
-                    String lower = entryName.toLowerCase(Locale.ROOT);
                     if ("title.txt".equals(lower)) {
                         title = new String(data, StandardCharsets.UTF_8).trim();
                     } else if ("author.txt".equals(lower)) {
@@ -95,7 +126,7 @@ final class PackFile {
                         if (rawStickers.size() >= MAX_STICKERS) {
                             throw new IOException("The .wastickers pack has too many stickers.");
                         }
-                        rawStickers.add(Map.entry(entryName, data));
+                        rawStickers.add(new RawSticker(entryName, data));
                     }
                 }
             }
@@ -103,13 +134,13 @@ final class PackFile {
             if (rawStickers.isEmpty()) {
                 throw new IOException("This .wastickers file does not contain any stickers.");
             }
-            rawStickers.sort(Comparator.comparing(e -> e.getKey().toLowerCase(Locale.ROOT)));
+            rawStickers.sort(Comparator.comparing(e -> e.name().toLowerCase(Locale.ROOT)));
             if (title.isEmpty()) title = "WhatsApp Pack";
             if (author.isEmpty()) author = PackStore.DEFAULT_PUBLISHER;
 
             boolean animated = false;
             for (var item : rawStickers) {
-                if (AnimatedWebp.isAnimated(item.getValue())) {
+                if (AnimatedWebp.isAnimated(item.data())) {
                     animated = true;
                     break;
                 }
@@ -122,7 +153,7 @@ final class PackFile {
             File firstStickerFile = null;
             for (var item : rawStickers) {
                 File tmp = File.createTempFile("wa-stk-", ".webp", staging);
-                StickerMedia.convert(item.getValue(), item.getKey(), tmp, animated);
+                StickerMedia.convert(item.data(), item.name(), tmp, animated);
                 byte[] converted = Files.readAllBytes(tmp.toPath());
                 String hash = PackRules.digest(converted);
                 File dest = new File(staging, stickerFilename(hash));
@@ -157,6 +188,27 @@ final class PackFile {
         }
     }
 
+    private static void requireWastickersMetadata(ZipFile zip) throws ArchiveWithoutMetadata {
+        boolean hasTranscript = false;
+        boolean hasWhatsAppTranscript = false;
+        boolean hasChatSticker = false;
+        boolean hasWhatsAppAttachment = false;
+        var entries = zip.entries();
+        while (entries.hasMoreElements()) {
+            ZipEntry entry = entries.nextElement();
+            if (entry.isDirectory()) continue;
+            String name = entry.getName().toLowerCase(Locale.ROOT);
+            if ("title.txt".equals(name) || "author.txt".equals(name)) return;
+            String basename = name.substring(name.lastIndexOf('/') + 1);
+            hasTranscript |= basename.endsWith(".txt");
+            hasWhatsAppTranscript |= "_chat.txt".equals(basename)
+                    || (basename.startsWith("whatsapp chat") && basename.endsWith(".txt"));
+            hasChatSticker |= CHAT_STICKER.matcher(basename).find();
+            hasWhatsAppAttachment |= WHATSAPP_ATTACHMENT.matcher(basename).matches();
+        }
+        throw new ArchiveWithoutMetadata(hasWhatsAppTranscript || hasWhatsAppAttachment || (hasTranscript && hasChatSticker));
+    }
+
     static byte[] exportPack(PackStore store, PackStore.Source source) throws IOException {
         if (source.packs().isEmpty()) {
             throw new IOException("This pack has no stickers to send yet.");
@@ -170,12 +222,21 @@ final class PackFile {
         Base64.Encoder b64 = Base64.getEncoder();
         boolean animated = first.animated();
         JSONArray stickersJson = new JSONArray();
+        int remaining = source.stickerCount();
         try {
+            originalStickers:
             for (PackStore.Pack pack : source.packs()) {
                 for (PackStore.Sticker sticker : pack.stickers()) {
+                    if (remaining-- == 0) break originalStickers;
                     File file = store.asset(source.name(), sticker.file());
                     if (!file.isFile()) continue;
                     byte[] bytes = Files.readAllBytes(file.toPath());
+                    if (animated && bytes.length > AnimatedWebp.ANIMATED_LIMIT) {
+                        throw new IOException("An animated sticker exceeds the server's 500 KB export limit.");
+                    }
+                    if (!animated && bytes.length > StickerMedia.STATIC_LIMIT) {
+                        bytes = StickerMedia.encodeStill(bytes);
+                    }
                     JSONArray emojis = new JSONArray();
                     if (sticker.emoji() != null && !sticker.emoji().isEmpty()) {
                         emojis.put(sticker.emoji());
@@ -203,17 +264,17 @@ final class PackFile {
         }
     }
 
-    private static byte[] readZipEntry(ZipInputStream zip, int maxBytes) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
+    private static void copyZipBytes(InputStream input, OutputStream output, int maxBytes) throws IOException {
         byte[] buf = new byte[8192];
+        int total = 0;
         int n;
-        while ((n = zip.read(buf)) > 0) {
-            if (out.size() + n > maxBytes) {
-                throw new IOException("An entry inside the .wastickers archive is too large.");
+        while ((n = input.read(buf)) != -1) {
+            if (n > maxBytes - total) {
+                throw new IOException("The .wastickers archive or one of its entries is too large.");
             }
-            out.write(buf, 0, n);
+            output.write(buf, 0, n);
+            total += n;
         }
-        return out.toByteArray();
     }
 
     private static void cleanupStaging(File staging) {
@@ -290,7 +351,7 @@ final class PackFile {
             json.beginObject();
             while (json.hasNext()) {
                 switch (uniqueField(json, fields)) {
-                    case "data" -> image = readMedia(json, AnimatedWebp.ANIMATED_LIMIT);
+                    case "data" -> image = readMedia(json, AnimatedWebp.LEGACY_ANIMATED_LIMIT);
                     case "emojis" -> emoji = readEmojis(json);
                     default -> throw new IOException("Unexpected field in a sticker in this pack file.");
                 }
@@ -300,7 +361,8 @@ final class PackFile {
                 throw new IOException("Every sticker in a pack file must be a WebP image.");
             }
             boolean animated = AnimatedWebp.isAnimated(image);
-            if ((animated ? !AnimatedWebp.isValid(image) : image.length > StickerMedia.STATIC_LIMIT)
+            if ((animated ? !AnimatedWebp.isValid(image, AnimatedWebp.LEGACY_ANIMATED_LIMIT)
+                    : image.length > StickerMedia.LEGACY_STATIC_LIMIT)
                     || !decodesImage(image, "image/webp", AnimatedWebp.STICKER_SIZE)) {
                 throw new IOException("Sticker " + (stickers.size() + 1) + " exceeds WhatsApp’s WebP limits or is damaged.");
             }
@@ -410,7 +472,8 @@ final class PackFile {
         int retired = (int) oldPacks.stream().filter(old -> packs.stream().noneMatch(pack -> pack.id().equals(old.id()))).count();
         if (previous != null) retired = Math.max(retired, previous.retiredParts());
         String effectiveProvider = (provider == null || provider.isEmpty()) ? "files" : provider;
-        var result = new PackStore.Source(name, content.title(), System.currentTimeMillis(), "", retired, packs, effectiveProvider);
+        var result = new PackStore.Source(name, content.title(), System.currentTimeMillis(), "", retired, packs,
+                effectiveProvider, content.stickers().size());
         store.installFile(result, assets);
         if (!packs.equals(oldPacks)) SyncEngine.notifyProvider(context, packs, oldPacks);
         SyncEngine.notifyChange(context);

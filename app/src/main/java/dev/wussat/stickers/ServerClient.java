@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit;
 final class ServerClient {
     private static final int JSON_LIMIT = 1024 * 1024;
     private static final int STICKER_LIMIT = 2 * 1024 * 1024;
-    private static final int PACK_LIMIT = 64 * 1024 * 1024;
+    private static final int PACK_LIMIT = PackFile.MAX_FILE_BYTES;
     private static final int MAX_STICKERS = 200;
 
     record ProviderEntry(String id, String label, String hint, String category,
@@ -42,7 +42,11 @@ final class ServerClient {
         }
     }
 
-    record LoginChallenge(String nonce, String botUsername, String botUrl, long expiresAt) {}
+    record LoginChallenge(String nonce, String botUsername, String botUrl, long expiresAt) {
+        boolean isExpired(long nowEpochSeconds) {
+            return expiresAt > 0 && nowEpochSeconds > expiresAt;
+        }
+    }
 
     record PollResult(String status, String sessionToken, AuthenticatedUser user) {
         boolean isApproved() {
@@ -82,6 +86,11 @@ final class ServerClient {
         if (host == null || host.isEmpty()) {
             throw new IllegalArgumentException("Enter a valid http:// or https:// server address.");
         }
+        host = host.toLowerCase(Locale.ROOT);
+        if ("http".equals(scheme) && !"localhost".equals(host) && !"127.0.0.1".equals(host)
+                && !"10.0.2.2".equals(host) && !"[::1]".equals(host)) {
+            throw new IllegalArgumentException("Use https:// for remote servers (http:// is allowed for localhost only).");
+        }
         String path = parsed.getPath() == null ? "" : parsed.getPath();
         while (path.endsWith("/")) {
             path = path.substring(0, path.length() - 1);
@@ -114,14 +123,14 @@ final class ServerClient {
         byte[] bytes = request("/api/auth/telegram/poll?nonce=" + query, "GET", false, JSON_LIMIT);
         try {
             JSONObject json = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
-            String status = json.optString("status", "expired");
+            String status = optString(json, "status");
             if ("approved".equals(status)) {
                 String token = requireString(json, "session_token", 128);
                 JSONObject userObj = json.getJSONObject("user");
                 AuthenticatedUser user = new AuthenticatedUser(
                         userObj.optLong("id", 0L),
-                        userObj.optString("username", ""),
-                        userObj.optString("name", ""));
+                        optString(userObj, "username"),
+                        optString(userObj, "name"));
                 return new PollResult("approved", token, user);
             }
             if ("pending".equals(status)) {
@@ -143,7 +152,7 @@ final class ServerClient {
         byte[] bytes = request("/api/telegram/sticker-set/" + name, "GET", true, JSON_LIMIT);
         try {
             JSONObject set = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
-            String title = set.optString("title", "").trim();
+            String title = optString(set, "title");
             if (title.isEmpty()) title = name;
             JSONArray items = set.getJSONArray("stickers");
             if (items.length() == 0 || items.length() > MAX_STICKERS) {
@@ -184,9 +193,9 @@ final class ServerClient {
                 for (int i = 0; i < srcArr.length(); i++) {
                     JSONObject o = srcArr.getJSONObject(i);
                     sources.add(new ProviderEntry(
-                            o.optString("id", ""),
-                            o.optString("label", ""),
-                            o.optString("hint", ""),
+                            optString(o, "id"),
+                            optString(o, "label"),
+                            optString(o, "hint"),
                             "source",
                             "",
                             "",
@@ -198,13 +207,14 @@ final class ServerClient {
             if (rcvArr != null) {
                 for (int i = 0; i < rcvArr.length(); i++) {
                     JSONObject o = rcvArr.getJSONObject(i);
+                    String category = optString(o, "category");
                     receivers.add(new ProviderEntry(
-                            o.optString("id", ""),
-                            o.optString("label", ""),
+                            optString(o, "id"),
+                            optString(o, "label"),
                             "",
-                            o.optString("category", "download"),
-                            o.optString("description", ""),
-                            o.optString("target_hint", ""),
+                            category.isEmpty() ? "download" : category,
+                            optString(o, "description"),
+                            optString(o, "target_hint"),
                             o.optBoolean("configured", true)));
                 }
             }
@@ -228,19 +238,22 @@ final class ServerClient {
         } catch (JSONException error) {
             throw new IOException("Could not prepare conversion request.", error);
         }
-        byte[] response = request("/api/convert", "POST", false, JSON_LIMIT, payload, "application/json; charset=utf-8", 90_000);
+        byte[] response = request("/api/convert", "POST", true, JSON_LIMIT, payload, "application/json; charset=utf-8", 90_000);
         return downloadFirstExportFile(response);
     }
 
-    byte[] uploadArchiveForMobile(String filename, byte[] fileBytes, String title) throws IOException {
+    byte[] uploadArchiveForMobile(String filename, byte[] fileBytes, String title, String source) throws IOException {
         String safeName = (filename == null || filename.trim().isEmpty()) ? "upload.zip" : filename.trim();
         StringBuilder path = new StringBuilder("/api/upload?filename=")
                 .append(URLEncoder.encode(safeName, "UTF-8"))
                 .append("&receiver=mobile");
+        if ("whatsapp".equals(source)) {
+            path.append("&source=whatsapp");
+        }
         if (title != null && !title.trim().isEmpty()) {
             path.append("&title=").append(URLEncoder.encode(title.trim(), "UTF-8"));
         }
-        byte[] response = request(path.toString(), "POST", false, JSON_LIMIT, fileBytes, "application/octet-stream", 90_000);
+        byte[] response = request(path.toString(), "POST", true, JSON_LIMIT, fileBytes, "application/octet-stream", 90_000);
         return downloadFirstExportFile(response);
     }
 
@@ -253,27 +266,33 @@ final class ServerClient {
         if (title != null && !title.trim().isEmpty()) {
             path.append("&title=").append(URLEncoder.encode(title.trim(), "UTF-8"));
         }
-        byte[] response = request(path.toString(), "POST", false, JSON_LIMIT, packBytes, "application/octet-stream", 90_000);
+        byte[] response = request(path.toString(), "POST", true, JSON_LIMIT, packBytes, "application/octet-stream", 90_000);
         try {
-            JSONObject json = new JSONObject(new String(response, StandardCharsets.UTF_8));
-            String publishResult = json.optString("publish_result", "").trim();
-            String packTitle = json.optString("title", title == null ? "Sticker pack" : title);
-            int count = json.optInt("sticker_count", 0);
-            String downloadPath = json.optString("bundle_url", "").trim();
-            String downloadName = packTitle + ".zip";
-            if (downloadPath.isEmpty()) {
-                JSONArray files = json.optJSONArray("files");
-                if (files != null && files.length() > 0) {
-                    JSONObject first = files.getJSONObject(0);
-                    downloadPath = first.optString("url", "").trim();
-                    downloadName = first.optString("download_name", first.optString("name", downloadName));
-                }
-            }
-            String fullUrl = downloadPath.isEmpty() ? "" : (downloadPath.startsWith("http") ? downloadPath : baseUrl + downloadPath);
-            return new SendResult(publishResult, fullUrl, downloadName, packTitle, count);
+            return parseSendResult(new JSONObject(new String(response, StandardCharsets.UTF_8)), title);
         } catch (JSONException error) {
             throw new IOException("The Sticker Fiesta server returned an unexpected send response.");
         }
+    }
+
+    SendResult parseSendResult(JSONObject json, String title) throws JSONException {
+        String publishResult = optString(json, "publish_result");
+        String packTitle = optString(json, "title");
+        if (packTitle.isEmpty()) packTitle = title == null || title.trim().isEmpty() ? "Sticker pack" : title.trim();
+        int count = json.optInt("sticker_count", 0);
+        String downloadPath = optString(json, "bundle_url");
+        String downloadName = "";
+        if (downloadPath.isEmpty()) {
+            JSONArray files = json.optJSONArray("files");
+            if (files != null && files.length() > 0) {
+                JSONObject first = files.getJSONObject(0);
+                downloadPath = optString(first, "url");
+                downloadName = optString(first, "download_name");
+                if (downloadName.isEmpty()) downloadName = optString(first, "name");
+            }
+        }
+        if (downloadName.isEmpty()) downloadName = packTitle + ".zip";
+        String fullUrl = downloadPath.isEmpty() ? "" : (downloadPath.startsWith("http") ? downloadPath : baseUrl + downloadPath);
+        return new SendResult(publishResult, fullUrl, downloadName, packTitle, count);
     }
 
     private byte[] downloadFirstExportFile(byte[] convertResponse) throws IOException {
@@ -283,7 +302,7 @@ final class ServerClient {
             if (files == null || files.length() == 0) {
                 throw new IOException("The server did not produce a mobile pack file.");
             }
-            String fileUrl = files.getJSONObject(0).optString("url", "").trim();
+            String fileUrl = optString(files.getJSONObject(0), "url");
             if (fileUrl.isEmpty() || !fileUrl.startsWith("/")) {
                 throw new IOException("The server returned an invalid pack download path.");
             }
@@ -360,11 +379,15 @@ final class ServerClient {
             if (errorStream == null) return null;
             byte[] body = readBounded(errorStream, 16 * 1024);
             JSONObject json = new JSONObject(new String(body, StandardCharsets.UTF_8));
-            String message = json.optString("error", "").trim();
+            String message = optString(json, "error");
             return message.isEmpty() ? null : message;
         } catch (IOException | JSONException ignored) {
             return null;
         }
+    }
+
+    private static String optString(JSONObject obj, String key) {
+        return obj.isNull(key) ? "" : obj.optString(key, "").trim();
     }
 
     private static String requireString(JSONObject object, String field, int limit) throws JSONException {

@@ -34,10 +34,17 @@ final class PackStore {
         }
     }
     record Source(String name, String title, long checkedAt, String error,
-                  int retiredParts, List<Pack> packs, String provider) {
+                  int retiredParts, List<Pack> packs, String provider, int stickerCount) {
+        Source {
+            int storedCount = packs.stream().mapToInt(pack -> pack.stickers().size()).sum();
+            if (stickerCount < 0 || stickerCount > storedCount || (stickerCount == 0 && storedCount > 0)) {
+                stickerCount = storedCount;
+            }
+        }
+
         Source(String name, String title, long checkedAt, String error,
                int retiredParts, List<Pack> packs) {
-            this(name, title, checkedAt, error, retiredParts, packs, "");
+            this(name, title, checkedAt, error, retiredParts, packs, "", -1);
         }
 
         boolean isFile() {
@@ -239,7 +246,7 @@ final class PackStore {
             }
             return new Source(json.getString("name"), json.getString("title"),
                     json.getLong("checked_at"), json.getString("error"), json.optInt("retired_parts"), packs,
-                    json.optString("provider", ""));
+                    json.optString("provider", ""), json.optInt("sticker_count", -1));
         } catch (IOException | JSONException error) {
             Log.w("Wussat", "Could not read saved sticker pack metadata", error);
             return null;
@@ -260,6 +267,6 @@ final class PackStore {
         return new JSONObject().put("name", source.name()).put("title", source.title())
                 .put("checked_at", source.checkedAt()).put("error", source.error())
                 .put("retired_parts", source.retiredParts()).put("packs", packs)
-                .put("provider", source.effectiveProvider());
+                .put("provider", source.effectiveProvider()).put("sticker_count", source.stickerCount());
     }
 }
