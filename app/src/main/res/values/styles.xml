@@ -18,8 +18,8 @@
         <item name="colorSurfaceContainer">#E5ECE8</item>
         <item name="colorSurfaceContainerHigh">#DCE5DF</item>
         <item name="colorOutlineVariant">#C5D3CB</item>
-        <item name="android:statusBarColor">@android:color/transparent</item>
-        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:statusBarColor">?attr/colorSurface</item>
+        <item name="android:navigationBarColor">?attr/colorSurface</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>

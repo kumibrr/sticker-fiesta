@@ -178,7 +178,7 @@ public class PackFileInstrumentedTest {
 
     @Test public void networkPolicyAllowsLocalCleartextOnly() {
         var policy = NetworkSecurityPolicy.getInstance();
-        for (String host : new String[]{"localhost", "127.0.0.1", "10.0.2.2", "[::1]"}) {
+        for (String host : new String[]{"localhost", "127.0.0.1", "10.0.2.2"}) {
             assertTrue(host, policy.isCleartextTrafficPermitted(host));
         }
         assertFalse(policy.isCleartextTrafficPermitted("stickers.example.com"));

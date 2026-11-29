@@ -29,6 +29,9 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.result.ActivityResult;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
@@ -62,8 +65,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 public final class MainActivity extends AppCompatActivity {
-    private static final int IMPORT_REQUEST = 130;
-    private static final int PACK_FILE_REQUEST = 131;
+    private static final String STATE_IMPORT_PROVIDER = "pendingImportProvider";
     private static final String PACK_MIME = "application/vnd.stickerfiesta.pack+json";
     private static final String[] CLIENTS = {"com.whatsapp", "com.whatsapp.w4b"};
 
@@ -109,6 +111,15 @@ public final class MainActivity extends AppCompatActivity {
     private boolean busy;
     private final ArrayDeque<PendingFile> pendingPackFiles = new ArrayDeque<>();
     private String pendingImportProvider = "files";
+    private final ActivityResultLauncher<Intent> whatsAppImportLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), this::handleWhatsAppImportResult);
+    private final ActivityResultLauncher<Intent> packFileLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                Intent data = result.getData();
+                if (result.getResultCode() == RESULT_OK && data != null) {
+                    importPackFile(data.getData(), pendingImportProvider);
+                }
+            });
     private final ExecutorService authExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService previewExecutor = Executors.newSingleThreadExecutor();
     private volatile Object galleryRevision;
@@ -119,10 +130,16 @@ public final class MainActivity extends AppCompatActivity {
     @Override public void onCreate(Bundle state) {
         DynamicColors.applyToActivityIfAvailable(this);
         super.onCreate(state);
+        if (state != null) pendingImportProvider = state.getString(STATE_IMPORT_PROVIDER, "files");
         store = new PackStore(this);
         createScreen();
         if (state == null) receiveIntent(getIntent());
         SyncJob.schedule(this);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString(STATE_IMPORT_PROVIDER, pendingImportProvider);
     }
 
     @Override protected void onDestroy() {
@@ -159,9 +176,6 @@ public final class MainActivity extends AppCompatActivity {
         int onPrimary = color(com.google.android.material.R.attr.colorOnPrimary, Color.WHITE);
         int primaryContainer = color(com.google.android.material.R.attr.colorPrimaryContainer, Color.rgb(169, 242, 212));
         int onPrimaryContainer = color(com.google.android.material.R.attr.colorOnPrimaryContainer, Color.rgb(0, 33, 22));
-
-        getWindow().setStatusBarColor(surface);
-        getWindow().setNavigationBarColor(surface);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -1435,7 +1449,7 @@ public final class MainActivity extends AppCompatActivity {
 
     private void launchImport(Intent intent, String client) {
         try {
-            startActivityForResult(new Intent(intent).setPackage(client), IMPORT_REQUEST);
+            whatsAppImportLauncher.launch(new Intent(intent).setPackage(client));
         } catch (ActivityNotFoundException error) {
             Toast.makeText(this, "WhatsApp could not open the pack importer.", Toast.LENGTH_LONG).show();
         }
@@ -1445,8 +1459,8 @@ public final class MainActivity extends AppCompatActivity {
         if (busy) return;
         pendingImportProvider = provider == null ? "files" : provider;
         try {
-            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PACK_FILE_REQUEST);
+            packFileLauncher.launch(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"));
         } catch (ActivityNotFoundException error) {
             showStatus("Android could not open the file picker.", true);
         }
@@ -1535,17 +1549,12 @@ public final class MainActivity extends AppCompatActivity {
         }
     }
 
-    @Override protected void onActivityResult(int request, int result, Intent data) {
-        super.onActivityResult(request, result, data);
-        if (request == PACK_FILE_REQUEST) {
-            if (result == RESULT_OK && data != null) importPackFile(data.getData(), pendingImportProvider);
-            return;
-        }
-        if (request != IMPORT_REQUEST) return;
+    private void handleWhatsAppImportResult(ActivityResult result) {
+        Intent data = result.getData();
         String error = data == null ? null : data.getStringExtra("validation_error");
         if (error != null && !error.isEmpty()) {
             showStatus(error, true);
-        } else if (result == RESULT_OK) {
+        } else if (result.getResultCode() == RESULT_OK) {
             showStatus("WhatsApp received the sticker pack.", false);
         } else {
             showStatus("WhatsApp import was cancelled.", false);

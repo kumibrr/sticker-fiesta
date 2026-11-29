@@ -88,7 +88,7 @@ final class ServerClient {
         }
         host = host.toLowerCase(Locale.ROOT);
         if ("http".equals(scheme) && !"localhost".equals(host) && !"127.0.0.1".equals(host)
-                && !"10.0.2.2".equals(host) && !"[::1]".equals(host)) {
+                && !"10.0.2.2".equals(host)) {
             throw new IllegalArgumentException("Use https:// for remote servers (http:// is allowed for localhost only).");
         }
         String path = parsed.getPath() == null ? "" : parsed.getPath();

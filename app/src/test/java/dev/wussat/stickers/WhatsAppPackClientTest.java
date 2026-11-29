@@ -3,12 +3,19 @@ package dev.wussat.stickers;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
@@ -52,5 +59,75 @@ public final class WhatsAppPackClientTest {
 
         byte[] decrypted = WhatsAppPackClient.decryptMedia(encrypted, mediaKey);
         assertArrayEquals(plaintext, decrypted);
+    }
+
+    @Test
+    public void unwrapsWasAnimationAfterManifest() throws IOException {
+        byte[] manifest = "{\"manifest\":true}".getBytes(StandardCharsets.UTF_8);
+        byte[] animation = "{\"animation\":true}".getBytes(StandardCharsets.UTF_8);
+        byte[] archive = wasArchive(new WasEntry("manifest.json", manifest),
+                new WasEntry("animation/animation.json", animation));
+
+        assertArrayEquals(animation, unwrapWasJson(archive));
+    }
+
+    @Test
+    public void matchesWasAnimationPathIgnoringCase() throws IOException {
+        byte[] manifest = "{\"manifest\":true}".getBytes(StandardCharsets.UTF_8);
+        byte[] animation = "{\"animation\":true}".getBytes(StandardCharsets.UTF_8);
+        byte[] archive = wasArchive(new WasEntry("manifest.json", manifest),
+                new WasEntry("ANIMATION/Animation.JSON", animation));
+
+        assertArrayEquals(animation, unwrapWasJson(archive));
+    }
+
+    @Test
+    public void unwrapsFirstSafeJsonWhenWasAnimationIsAbsent() throws IOException {
+        byte[] first = "{\"first\":true}".getBytes(StandardCharsets.UTF_8);
+        byte[] second = "{\"second\":true}".getBytes(StandardCharsets.UTF_8);
+        byte[] archive = wasArchive(new WasEntry("directory.json/", new byte[0]),
+                new WasEntry("../unsafe.json", second), new WasEntry("first.JSON", first),
+                new WasEntry("second.json", second));
+
+        assertArrayEquals(first, unwrapWasJson(archive));
+    }
+
+    @Test
+    public void ignoresOversizedFallbackWhenWasAnimationIsPresent() throws IOException {
+        byte[] animation = "{\"animation\":true}".getBytes(StandardCharsets.UTF_8);
+        byte[] archive = wasArchive(new WasEntry("manifest.json", new byte[4 * 1024 * 1024 + 1]),
+                new WasEntry("animation/animation.json", animation));
+
+        assertArrayEquals(animation, unwrapWasJson(archive));
+    }
+
+    @Test
+    public void rejectsOversizedWasAnimationEvenWithAFallback() throws IOException {
+        byte[] manifest = "{\"manifest\":true}".getBytes(StandardCharsets.UTF_8);
+        byte[] archive = wasArchive(new WasEntry("manifest.json", manifest),
+                new WasEntry("animation/animation.json", new byte[4 * 1024 * 1024 + 1]));
+
+        assertThrows(IOException.class, () -> WhatsAppPackClient.unwrapWasToTgs(archive));
+    }
+
+    private record WasEntry(String name, byte[] contents) {}
+
+    private static byte[] wasArchive(WasEntry... entries) throws IOException {
+        ByteArrayOutputStream archive = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(archive)) {
+            for (WasEntry entry : entries) {
+                zip.putNextEntry(new ZipEntry(entry.name()));
+                zip.write(entry.contents());
+                zip.closeEntry();
+            }
+        }
+        return archive.toByteArray();
+    }
+
+    private static byte[] unwrapWasJson(byte[] archive) throws IOException {
+        byte[] tgs = WhatsAppPackClient.unwrapWasToTgs(archive);
+        try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(tgs))) {
+            return gzip.readAllBytes();
+        }
     }
 }

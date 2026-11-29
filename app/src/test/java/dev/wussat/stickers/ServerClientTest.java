@@ -36,11 +36,11 @@ public class ServerClientTest {
     }
 
     @Test public void allowsCleartextOnlyForLocalHosts() {
-        for (String host : List.of("localhost", "127.0.0.1", "10.0.2.2", "[::1]")) {
+        for (String host : List.of("localhost", "127.0.0.1", "10.0.2.2")) {
             String url = "http://" + host + ":8765";
             assertEquals(url, ServerClient.normalizeServerUrl(url));
         }
-        for (String host : List.of("stickers.example.com", "192.168.1.1", "localhost.example.com")) {
+        for (String host : List.of("stickers.example.com", "192.168.1.1", "localhost.example.com", "[::1]")) {
             var error = assertThrows(IllegalArgumentException.class,
                     () -> ServerClient.normalizeServerUrl("http://" + host));
             assertEquals("Use https:// for remote servers (http:// is allowed for localhost only).",

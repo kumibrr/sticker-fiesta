@@ -6,7 +6,6 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -16,6 +15,7 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -25,14 +25,16 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.CRC32;
 import java.util.zip.GZIPOutputStream;
 import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
+import java.util.zip.ZipFile;
 
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
@@ -279,36 +281,62 @@ final class WhatsAppPackClient {
         return out.toByteArray();
     }
 
-    private static byte[] unwrapWasToTgs(byte[] wasBytes) throws IOException {
-        byte[] lottieJson = null;
-        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(wasBytes))) {
-            ZipEntry entry;
-            while ((entry = zip.getNextEntry()) != null) {
-                if (entry.isDirectory()) continue;
-                String name = entry.getName().toLowerCase();
-                if (name.endsWith(".json")) {
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    byte[] buf = new byte[4096];
-                    int n;
-                    while ((n = zip.read(buf)) > 0) {
-                        if (out.size() + n > 4 * 1024 * 1024) {
-                            throw new IOException("WhatsApp animation JSON is too large.");
-                        }
-                        out.write(buf, 0, n);
+    static byte[] unwrapWasToTgs(byte[] wasBytes) throws IOException {
+        if (wasBytes.length > MEDIA_LIMIT) {
+            throw new IOException("WhatsApp animation archive is too large.");
+        }
+        // Inspect the central directory via JDK ZipFile without inflating unrelated entries.
+        Path tempZip = Files.createTempFile("wussat-was-", ".zip");
+        try {
+            Files.write(tempZip, wasBytes);
+            try (ZipFile zip = new ZipFile(tempZip.toFile())) {
+                ZipEntry animation = null;
+                var entries = zip.entries();
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement();
+                    String name = entry.getName().toLowerCase(Locale.ROOT);
+                    if (entry.isDirectory() || name.contains("..") || name.startsWith("/") || name.contains("\\")) continue;
+                    if ("animation/animation.json".equals(name)) {
+                        animation = entry;
+                        break;
                     }
-                    lottieJson = out.toByteArray();
-                    break;
+                    if (animation == null && name.endsWith(".json")) animation = entry;
                 }
+                if (animation == null || animation.getSize() == 0) {
+                    throw new IOException("WhatsApp animated sticker is missing Lottie JSON.");
+                }
+                if (animation.getSize() > MEDIA_LIMIT) {
+                    throw new IOException("WhatsApp animation JSON is too large.");
+                }
+                if (animation.getMethod() != ZipEntry.STORED && animation.getMethod() != ZipEntry.DEFLATED) {
+                    throw new IOException("WhatsApp animation JSON uses unsupported ZIP compression.");
+                }
+
+                ByteArrayOutputStream tgs = new ByteArrayOutputStream();
+                CRC32 crc = new CRC32();
+                int size = 0;
+                try (InputStream input = zip.getInputStream(animation);
+                     GZIPOutputStream gzip = new GZIPOutputStream(tgs)) {
+                    byte[] buffer = new byte[4096];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        size += count;
+                        if (size > MEDIA_LIMIT) throw new IOException("WhatsApp animation JSON is too large.");
+                        crc.update(buffer, 0, count);
+                        gzip.write(buffer, 0, count);
+                    }
+                }
+                if (animation.getSize() >= 0 && size != animation.getSize()) {
+                    throw new IOException("WhatsApp animation JSON failed ZIP size check.");
+                }
+                if (animation.getCrc() >= 0 && crc.getValue() != animation.getCrc()) {
+                    throw new IOException("WhatsApp animation JSON failed ZIP integrity checks.");
+                }
+                return tgs.toByteArray();
             }
+        } finally {
+            Files.deleteIfExists(tempZip);
         }
-        if (lottieJson == null || lottieJson.length == 0) {
-            throw new IOException("WhatsApp animated sticker is missing Lottie JSON.");
-        }
-        ByteArrayOutputStream gz = new ByteArrayOutputStream();
-        try (GZIPOutputStream gzip = new GZIPOutputStream(gz)) {
-            gzip.write(lottieJson);
-        }
-        return gz.toByteArray();
     }
 
     private static byte[] decodeHash(String b64) throws IOException {
