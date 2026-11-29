@@ -39,21 +39,25 @@ async function checksum(path: string): Promise<string> {
   return hash.digest("hex");
 }
 
-async function previousRevision(root: string, revision: string): Promise<boolean> {
+export async function verifyDelivery(root: string, { revision, expectedFiles }: {
+  revision?: string; expectedFiles?: readonly { name: string; size: number }[];
+}): Promise<boolean> {
   try {
     if (!(await lstat(root)).isDirectory()) return false;
     const path = join(root, "transfer.json");
     if (!(await lstat(path)).isFile()) return false;
     const manifest = JSON.parse(await readFile(path, "utf8"));
-    if (manifest.digest !== revision || !manifest.files || Array.isArray(manifest.files) ||
+    if ((revision !== undefined && manifest.digest !== revision) || !manifest.files || Array.isArray(manifest.files) ||
         typeof manifest.files !== "object") return false;
     const files = Object.entries(manifest.files) as [string, { size: number; sha256: string }][];
     if (!files.length) return false;
+    if (expectedFiles && (files.length !== expectedFiles.length || expectedFiles.some(({ name, size }) =>
+      !Object.hasOwn(manifest.files, name) || manifest.files[name]?.size !== size))) return false;
     for (const [name, metadata] of files) {
       if (name !== basename(name) || !name || name === "transfer.json" || name === ".." || name === ".") return false;
       const file = join(root, name);
       const info = await lstat(file);
-      if (!info.isFile() || info.size !== metadata.size || await checksum(file) !== metadata.sha256) return false;
+      if (!info.isFile() || !info.size || info.size !== metadata.size || await checksum(file) !== metadata.sha256) return false;
     }
     return true;
   } catch {
@@ -72,7 +76,7 @@ export async function deliver(
   for (const name of (await readdir(output)).sort()) {
     if (name !== prefix && !name.startsWith(prefix + "-")) continue;
     const candidate = join(output, name);
-    if (await previousRevision(candidate, revision)) return { directory: candidate, changed: false };
+    if (await verifyDelivery(candidate, { revision })) return { directory: candidate, changed: false };
   }
   const temp = await mkdtemp(join(output, ".transfer-"));
   try {
@@ -94,7 +98,7 @@ export async function deliver(
       await rename(stage, target);
     } catch (error) {
       if (!(await lstat(target).catch(() => null))) throw error;
-      if (await previousRevision(target, revision)) return { directory: target, changed: false };
+      if (await verifyDelivery(target, { revision })) return { directory: target, changed: false };
       target = join(output, `${prefix}-${randomUUID().slice(0, 8)}`);
       await rename(stage, target);
     }

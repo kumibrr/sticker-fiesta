@@ -219,14 +219,14 @@ function checkTgs(sticker: Sticker) {
 
 async function prepare(sticker: Sticker): Promise<Prepared> {
   const { data, format: kind } = sticker;
-  if (kind === "png" || kind === "jpeg") return staticFile(sticker);
-  if (kind === "webp") {
+  if (kind === "jpeg") return staticFile(sticker);
+  if (kind === "webp" || kind === "png") {
     let info;
     try {
       info = await imageInfo(data);
-      if (info.format !== "webp") throw new Error();
+      if (info.format !== kind && !(kind === "png" && info.format === "apng")) throw new Error();
     } catch {
-      throw new TransferError(`'${sticker.name}' is not a readable WEBP file.`);
+      throw new TransferError(`'${sticker.name}' is not a readable ${kind.toUpperCase()} file.`);
     }
     if (!info.animated) return staticFile(sticker, data, kind, info);
   }

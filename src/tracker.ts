@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { lstat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -10,7 +10,7 @@ import { renderFrames } from "./media.ts";
 import { TransferError } from "./model.ts";
 import type { Pack, Sticker } from "./model.ts";
 import { executeTransfer, PROVIDERS, readPack } from "./registry.ts";
-import { digest } from "./transfer.ts";
+import { digest, verifyDelivery } from "./transfer.ts";
 import type { Delivery } from "./transfer.ts";
 
 export interface ExportFile {
@@ -50,6 +50,7 @@ export interface TrackedPack {
   title: string;
   chat_id: string | null;
   last_digest: string;
+  last_notified_digest: string;
   last_export_token: string | null;
   last_publish_result: string | null;
   sticker_count: number;
@@ -82,6 +83,7 @@ export interface AuthSession {
   user: AuthUser;
   created_at: number;
   last_used_at: number;
+  expires_at: number;
 }
 
 export type AuthPollResult =
@@ -96,6 +98,7 @@ export interface FiestaStoreDeps {
 }
 
 const MAX_PREVIEW_STICKERS = 40;
+const AUTH_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 const VALID_TOKEN = /^[A-Za-z0-9_-]{16,64}$/;
 const isArchive = (name: string) => /\.(?:wastickers|zip|stickerfiesta)$/.test(name);
 const timestamp = () => Math.floor(Date.now() / 1000);
@@ -129,6 +132,25 @@ async function renderPreviewPng(sticker: Sticker): Promise<Buffer | null> {
     }).png().toBuffer();
   } catch {
     return null;
+  }
+}
+
+async function exportIsIntact(record: ExportRecord | null): Promise<boolean> {
+  if (!record?.directory || !record.files.length) return false;
+  try {
+    // Standard deliveries include SHA-256 checksums in the transfer manifest.
+    const hasManifest = await lstat(join(record.directory, "transfer.json")).then(() => true, (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return false;
+    });
+    if (hasManifest) return verifyDelivery(record.directory, { expectedFiles: record.files });
+    for (const file of record.files) {
+      const info = await lstat(file.path);
+      if (!info.isFile() || !info.size || info.size !== file.size) return false;
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -179,6 +201,7 @@ export class FiestaStore {
         title TEXT NOT NULL DEFAULT '',
         chat_id TEXT,
         last_digest TEXT NOT NULL DEFAULT '',
+        last_notified_digest TEXT NOT NULL DEFAULT '',
         last_export_token TEXT,
         last_publish_result TEXT,
         sticker_count INTEGER NOT NULL DEFAULT 0,
@@ -205,9 +228,25 @@ export class FiestaStore {
         telegram_username TEXT NOT NULL DEFAULT '',
         telegram_name TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL,
-        last_used_at INTEGER NOT NULL
+        last_used_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
       );
     `);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!this.db.prepare("PRAGMA table_info(tracked_packs)").all().some(({ name }) => name === "last_notified_digest")) {
+        this.db.exec("ALTER TABLE tracked_packs ADD COLUMN last_notified_digest TEXT NOT NULL DEFAULT ''");
+      }
+      if (!this.db.prepare("PRAGMA table_info(auth_sessions)").all().some(({ name }) => name === "expires_at")) {
+        this.db.exec("ALTER TABLE auth_sessions ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0");
+        this.db.prepare("UPDATE auth_sessions SET expires_at = created_at + ?").run(AUTH_SESSION_TTL_SECONDS);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      this.db.close();
+      throw error;
+    }
   }
 
   close(): void {
@@ -248,9 +287,9 @@ export class FiestaStore {
       name: (user.name ?? "").trim().slice(0, 128),
     };
     this.db.prepare(`
-      INSERT INTO auth_sessions (token, telegram_user_id, telegram_username, telegram_name, created_at, last_used_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(sessionToken, normalized.id, normalized.username, normalized.name, now, now);
+      INSERT INTO auth_sessions (token, telegram_user_id, telegram_username, telegram_name, created_at, last_used_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(sessionToken, normalized.id, normalized.username, normalized.name, now, now, now + AUTH_SESSION_TTL_SECONDS);
     const updated = this.db.prepare(`
       UPDATE auth_challenges
       SET status = 'approved', session_token = ?, telegram_user_id = ?, telegram_username = ?, telegram_name = ?
@@ -291,25 +330,26 @@ export class FiestaStore {
 
   getAuthSession(token: string): AuthSession | null {
     if (!VALID_TOKEN.test(token)) return null;
+    const now = timestamp();
     const row = this.db.prepare(`
-      SELECT token, telegram_user_id, telegram_username, telegram_name, created_at, last_used_at
-      FROM auth_sessions WHERE token = ?
-    `).get(token) as {
+      SELECT token, telegram_user_id, telegram_username, telegram_name, created_at, expires_at
+      FROM auth_sessions WHERE token = ? AND expires_at > ?
+    `).get(token, now) as {
       token: string;
       telegram_user_id: number;
       telegram_username: string;
       telegram_name: string;
       created_at: number;
-      last_used_at: number;
+      expires_at: number;
     } | undefined;
     if (!row) return null;
-    const now = timestamp();
     this.db.prepare("UPDATE auth_sessions SET last_used_at = ? WHERE token = ?").run(now, token);
     return {
       token: row.token,
       user: { id: row.telegram_user_id, username: row.telegram_username, name: row.telegram_name },
       created_at: row.created_at,
       last_used_at: now,
+      expires_at: row.expires_at,
     };
   }
 
@@ -365,6 +405,12 @@ export class FiestaStore {
   }
 
   getExport(token: string): ExportRecord | null {
+    const record = this.readExportRecord(token);
+    if (record) record.files = record.files.filter(({ path }) => statSync(path, { throwIfNoEntry: false })?.isFile());
+    return record;
+  }
+
+  private readExportRecord(token: string): ExportRecord | null {
     if (!VALID_TOKEN.test(token)) return null;
     const row = this.db.prepare("SELECT * FROM exports WHERE token = ?").get(token) as
       (ExportRow & { files_json: string }) | undefined;
@@ -374,8 +420,7 @@ export class FiestaStore {
     if (record.directory) {
       for (const file of JSON.parse(files_json) as Omit<ExportFile, "path">[]) {
         if (basename(file.name) !== file.name) continue;
-        const path = join(record.directory, file.name);
-        if (statSync(path, { throwIfNoEntry: false })?.isFile()) files.push({ ...file, path });
+        files.push({ ...file, path: join(record.directory, file.name) });
       }
     }
     return { ...record, files };
@@ -442,6 +487,13 @@ export class FiestaStore {
     return (this.db.prepare("SELECT * FROM tracked_packs WHERE id = ?").get(id) as unknown as TrackedPack) ?? null;
   }
 
+  markTrackedNotified(id: number, exportToken: string): void {
+    this.db.prepare(`
+      UPDATE tracked_packs SET last_notified_digest = last_digest
+      WHERE id = ? AND last_export_token = ? AND chat_id != ''
+    `).run(id, exportToken);
+  }
+
   removeTracked(id: number, { chatId }: { chatId?: string | null } = {}): boolean {
     const result = chatId == null ? this.db.prepare("DELETE FROM tracked_packs WHERE id = ?").run(id)
       : this.db.prepare("DELETE FROM tracked_packs WHERE id = ? AND chat_id = ?").run(id, chatId);
@@ -471,8 +523,8 @@ export class FiestaStore {
     try {
       const pack = await this.deps.readPack(source, reference);
       const newDigest = digest(pack, receiver, target);
-      const existing = item.last_export_token ? this.getExport(item.last_export_token) : null;
-      if (item.last_digest === newDigest && (item.last_publish_result || existing?.files.length)) {
+      const existing = item.last_export_token ? this.readExportRecord(item.last_export_token) : null;
+      if (item.last_digest === newDigest && (item.last_publish_result || await exportIsIntact(existing))) {
         this.db.prepare(`
           UPDATE tracked_packs SET title = ?, sticker_count = ?, last_checked_at = ?, last_error = '' WHERE id = ?
         `).run(pack.title, pack.stickers.length, now, id);

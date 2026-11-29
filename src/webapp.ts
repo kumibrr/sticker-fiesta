@@ -17,6 +17,7 @@ import { FiestaStore } from "./tracker.ts";
 import type { ExportRecord, SyncResult, TrackedPack } from "./tracker.ts";
 
 const MAX_JSON_BYTES = 64 * 1024;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
 
 function serializeExport(store: FiestaStore, record: ExportRecord | null) {
   if (!record) return null;
@@ -33,7 +34,7 @@ function serializeExport(store: FiestaStore, record: ExportRecord | null) {
 }
 
 function serializeTracked(store: FiestaStore, item: TrackedPack) {
-  const { chat_id, last_digest, last_export_token, title, created_at, ...metadata } = item;
+  const { chat_id, last_digest, last_notified_digest, last_export_token, title, created_at, ...metadata } = item;
   return {
     ...metadata,
     title: title || item.reference,
@@ -327,6 +328,14 @@ const INDEX_HTML = `<!doctype html>
       gap: 10px;
       margin-bottom: 6px;
     }
+    .auth-bar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 12px 18px;
+    }
+    .auth-bar .status { margin: 0; }
   </style>
 </head>
 <body>
@@ -340,6 +349,13 @@ const INDEX_HTML = `<!doctype html>
         </div>
       </div>
     </header>
+
+    <div class="card auth-bar">
+      <button class="secondary" id="sign-in-btn" type="button">Sign in with Telegram</button>
+      <a class="btn-primary hidden" id="auth-link" target="_blank" rel="noopener noreferrer">Open Telegram</a>
+      <button class="secondary hidden" id="sign-out-btn" type="button">Sign out</button>
+      <div class="status" id="auth-status" role="status"></div>
+    </div>
 
     <section class="card">
       <h2>Convert &amp; export a sticker pack</h2>
@@ -368,9 +384,19 @@ const INDEX_HTML = `<!doctype html>
         </div>
 
         <div id="pane-upload" class="hidden">
-          <div style="margin-bottom: 12px;">
-            <label for="upload-file">Sticker image, .wastickers, or creator ZIP</label>
-            <input id="upload-file" type="file" accept=".zip,.wastickers,.png,.webp,.gif,.jpg,.jpeg,.tgs,.webm" />
+          <div class="row">
+            <div>
+              <label for="upload-file">Sticker file or pack archive</label>
+              <input id="upload-file" type="file" accept=".stickerfiesta,.wastickers,.was,.lottie,.apng,.tgs,.webm,.zip,image/*" />
+            </div>
+            <div>
+              <label for="upload-source">Upload format</label>
+              <select id="upload-source">
+                <option value="files">Sticker file or archive</option>
+                <option value="whatsapp">WhatsApp chat export ZIP</option>
+                <option value="line">LINE creator ZIP</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -416,6 +442,7 @@ const INDEX_HTML = `<!doctype html>
         <button class="secondary" id="sync-all-btn" type="button">Sync all</button>
       </div>
       <p class="hint">Tracked packs check for changes and keep the latest export ready to download or publish.</p>
+      <div class="status" id="tracked-status" role="status"></div>
       <div id="tracked-list"></div>
     </section>
 
@@ -427,16 +454,88 @@ const INDEX_HTML = `<!doctype html>
   </div>
 
   <script>
-    const state = { mode: "link", providers: null };
+    const tokenKey = "sticker-fiesta-session";
+    const state = { mode: "link", providers: null, token: sessionStorage.getItem(tokenKey) || "" };
 
     const $ = (id) => document.getElementById(id);
 
-    function setStatus(msg, kind = "info") {
-      const el = $("convert-status");
-      if (!msg) { el.className = "status"; el.textContent = ""; return; }
-      el.className = "status " + kind;
+    function setStatus(msg, kind = "info", id = "convert-status") {
+      const el = $(id);
+      el.className = msg ? "status " + kind : "status";
       el.textContent = msg;
     }
+
+    function renderSession(user) {
+      $("sign-in-btn").classList.toggle("hidden", Boolean(state.token));
+      $("sign-out-btn").classList.toggle("hidden", !state.token);
+      const name = user?.name || user?.username;
+      setStatus(state.token ? (name ? "Signed in as " + name : "Signed in with Telegram") : "", "info", "auth-status");
+    }
+
+    function setSession(token, user) {
+      state.token = token;
+      if (token) sessionStorage.setItem(tokenKey, token);
+      else {
+        sessionStorage.removeItem(tokenKey);
+        $("tracked-list").innerHTML = "";
+        $("result-card").classList.add("hidden");
+      }
+      renderSession(user);
+    }
+
+    async function apiJson(path, options, fallback) {
+      const token = state.token;
+      const headers = new Headers(options?.headers);
+      if (token) headers.set("Authorization", "Bearer " + token);
+      const res = await fetch(path, { ...options, headers });
+      if (res.status === 401 && token && token === state.token) setSession("");
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) throw new Error(data?.error || fallback);
+      return data;
+    }
+
+    $("sign-in-btn").onclick = async () => {
+      const button = $("sign-in-btn");
+      const link = $("auth-link");
+      button.disabled = true;
+      setStatus("Starting Telegram sign-in…", "info", "auth-status");
+      try {
+        const challenge = await apiJson("/api/auth/telegram/start", { method: "POST" }, "Could not start Telegram sign-in.");
+        link.href = challenge.bot_url;
+        link.classList.remove("hidden");
+        setStatus("Open Telegram and tap Start to sign in.", "info", "auth-status");
+        const pollUrl = "/api/auth/telegram/poll?nonce=" + encodeURIComponent(challenge.nonce);
+        while (true) {
+          const result = await apiJson(pollUrl, {}, "Could not check Telegram sign-in.");
+          if (result.status === "approved") {
+            setSession(result.session_token, result.user);
+            await refreshTracked();
+            break;
+          }
+          if (result.status !== "pending") throw new Error("Telegram sign-in expired. Try again.");
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+      } catch (err) {
+        setStatus(err.message, "error", "auth-status");
+      } finally {
+        link.classList.add("hidden");
+        button.disabled = false;
+      }
+    };
+
+    $("sign-out-btn").onclick = async () => {
+      const button = $("sign-out-btn");
+      button.disabled = true;
+      try {
+        await apiJson("/api/auth/logout", { method: "POST" }, "Could not sign out.");
+        setSession("");
+        await refreshTracked();
+      } catch (err) {
+        setStatus(err.message, "error", "auth-status");
+      } finally {
+        button.disabled = false;
+      }
+    };
 
     function fmtSize(bytes) {
       if (bytes < 1024) return bytes + " B";
@@ -515,8 +614,7 @@ const INDEX_HTML = `<!doctype html>
     }
 
     async function loadProviders() {
-      const res = await fetch("/api/providers");
-      const data = await res.json();
+      const data = await apiJson("/api/providers", {}, "Could not load providers.");
       state.providers = data;
 
       const srcSel = $("source");
@@ -561,8 +659,8 @@ const INDEX_HTML = `<!doctype html>
     }
 
     async function loadTracked() {
-      const res = await fetch("/api/tracked");
-      const data = await res.json();
+      const data = await apiJson("/api/tracked", {}, "Could not load tracked packs.");
+      setStatus("", "info", "tracked-status");
       const root = $("tracked-list");
       root.innerHTML = "";
       if (!data.items.length) {
@@ -601,9 +699,7 @@ const INDEX_HTML = `<!doctype html>
         syncBtn.onclick = async () => {
           syncBtn.disabled = true;
           try {
-            const r = await fetch(\`/api/tracked/\${item.id}/sync\`, { method: "POST" });
-            const out = await r.json();
-            if (!r.ok) throw new Error(out.error || "Sync failed");
+            const out = await apiJson(\`/api/tracked/\${item.id}/sync\`, { method: "POST" }, "Sync failed.");
             if (out.export) renderResult(out.export);
             setStatus(out.changed ? \`Updated \${item.title}.\` : \`\${item.title} is already up to date.\`);
             await loadTracked();
@@ -618,8 +714,15 @@ const INDEX_HTML = `<!doctype html>
         delBtn.className = "danger";
         delBtn.textContent = "Remove";
         delBtn.onclick = async () => {
-          await fetch(\`/api/tracked/\${item.id}\`, { method: "DELETE" });
-          await loadTracked();
+          delBtn.disabled = true;
+          try {
+            await apiJson(\`/api/tracked/\${item.id}\`, { method: "DELETE" }, "Could not remove the tracked pack.");
+            await loadTracked();
+          } catch (err) {
+            setStatus(err.message, "error", "tracked-status");
+          } finally {
+            delBtn.disabled = false;
+          }
         };
         btns.append(syncBtn, delBtn);
         top.append(info, btns);
@@ -648,6 +751,10 @@ const INDEX_HTML = `<!doctype html>
       }
     }
 
+    function refreshTracked() {
+      return loadTracked().catch((err) => setStatus(err.message, "error", "tracked-status"));
+    }
+
     $("tab-link").onclick = () => {
       state.mode = "link";
       $("tab-link").classList.add("active");
@@ -672,23 +779,24 @@ const INDEX_HTML = `<!doctype html>
       $("convert-btn").disabled = true;
       setStatus("Converting sticker pack…");
       try {
-        let res;
+        let data;
         if (state.mode === "upload") {
           const file = $("upload-file").files[0];
-          if (!file) throw new Error("Choose an image, .wastickers, or ZIP file first.");
+          if (!file) throw new Error("Choose a sticker file or pack archive first.");
           const params = new URLSearchParams({
             filename: file.name,
+            source: $("upload-source").value,
             receiver: $("receiver").value,
             target: $("target").value.trim(),
             title: $("title").value.trim(),
           });
-          res = await fetch("/api/upload?" + params.toString(), {
+          data = await apiJson("/api/upload?" + params.toString(), {
             method: "POST",
             headers: { "Content-Type": "application/octet-stream" },
             body: file,
-          });
+          }, "Upload failed.");
         } else {
-          res = await fetch("/api/convert", {
+          data = await apiJson("/api/convert", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -698,10 +806,8 @@ const INDEX_HTML = `<!doctype html>
               target: $("target").value.trim(),
               title: $("title").value.trim(),
             }),
-          });
+          }, "Conversion failed.");
         }
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Conversion failed.");
         renderResult(data);
         setStatus(\`Ready: \${data.title} (\${data.sticker_count} stickers).\`);
       } catch (err) {
@@ -715,7 +821,7 @@ const INDEX_HTML = `<!doctype html>
       $("track-btn").disabled = true;
       setStatus("Adding tracked pack and running initial sync…");
       try {
-        const res = await fetch("/api/tracked", {
+        const data = await apiJson("/api/tracked", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -724,9 +830,7 @@ const INDEX_HTML = `<!doctype html>
             receiver: $("receiver").value,
             target: $("target").value.trim(),
           }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Could not track pack.");
+        }, "Could not track pack.");
         if (data.export) renderResult(data.export);
         setStatus(data.error ? \`Tracked, but sync failed: \${data.error}\` : "Pack is now tracked.", data.error ? "error" : "info");
         await loadTracked();
@@ -741,9 +845,7 @@ const INDEX_HTML = `<!doctype html>
       $("sync-all-btn").disabled = true;
       setStatus("Checking all tracked packs…");
       try {
-        const res = await fetch("/api/tracked/sync-all", { method: "POST" });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Sync all failed.");
+        const data = await apiJson("/api/tracked/sync-all", { method: "POST" }, "Sync all failed.");
         setStatus(\`Checked \${data.checked} tracked pack(s): \${data.updated} updated, \${data.failed} failed.\`);
         await loadTracked();
       } catch (err) {
@@ -753,7 +855,8 @@ const INDEX_HTML = `<!doctype html>
       }
     };
 
-    loadProviders().then(loadTracked);
+    renderSession();
+    Promise.all([loadProviders().catch((err) => setStatus(err.message, "error")), refreshTracked()]);
   </script>
 </body>
 </html>
@@ -822,6 +925,9 @@ function download(response: ServerResponse, name: string, bytes: Uint8Array): vo
 }
 
 export interface WebServerDeps {
+  host?: string;
+  requireAuth?: boolean;
+  botActive?: boolean;
   fetchBotUsername?: () => Promise<string>;
   fetchStickerSet?: (name: string) => Promise<RawTelegramStickerSet>;
   fetchStickerFile?: (fileId: string) => Promise<Buffer>;
@@ -830,7 +936,7 @@ export interface WebServerDeps {
 function bearerToken(request: IncomingMessage): string {
   const header = request.headers.authorization;
   if (typeof header !== "string") return "";
-  const match = /^Bearer\s+([A-Za-z0-9_-]{16,64})$/.exec(header.trim());
+  const match = /^Bearer\s+([A-Za-z0-9_-]{16,64})$/i.exec(header.trim());
   return match?.[1] ?? "";
 }
 
@@ -845,7 +951,7 @@ async function resolveBotUsername(store: FiestaStore, deps: WebServerDeps): Prom
 }
 
 async function handleRequest(store: FiestaStore, request: IncomingMessage, response: ServerResponse,
-  deps: WebServerDeps = {}): Promise<void> {
+  deps: WebServerDeps, requireAuth: boolean): Promise<void> {
   const json = (status: number, data: object | null) => send(response, status, JSON.stringify(data), "application/json; charset=utf-8");
   const method = request.method;
   if ((method === "POST" || method === "DELETE") && !originAllowed(request)) {
@@ -854,6 +960,12 @@ async function handleRequest(store: FiestaStore, request: IncomingMessage, respo
   }
   const url = new URL(request.url ?? "/", "http://localhost");
   const path = url.pathname;
+  const protectedRoute = path === "/api/convert" || path === "/api/upload" ||
+    path === "/api/tracked" || path.startsWith("/api/tracked/");
+  if (protectedRoute && (requireAuth || request.headers.authorization !== undefined) &&
+      !store.getAuthSession(bearerToken(request))) {
+    return json(401, { error: "Sign in with Telegram first." });
+  }
   if (method === "GET") {
     if (path === "/" || path === "/index.html") {
       send(response, 200, INDEX_HTML, "text/html; charset=utf-8");
@@ -913,6 +1025,9 @@ async function handleRequest(store: FiestaStore, request: IncomingMessage, respo
 
   if (method === "POST") {
     if (path === "/api/auth/telegram/start") {
+      if (deps.botActive === false) {
+        return json(503, { error: "Telegram sign-in requires bot polling. Run sticker-fiesta serve to enable it." });
+      }
       const botUsername = await resolveBotUsername(store, deps);
       const challenge = store.createAuthChallenge();
       return json(200, {
@@ -949,6 +1064,10 @@ async function handleRequest(store: FiestaStore, request: IncomingMessage, respo
       return json(200, { ...serializeSync(store, result), error: result.error });
     }
     if (path === "/api/upload") {
+      const source = text(url.searchParams.get("source"), "files");
+      if (!["files", "whatsapp", "line"].includes(source)) {
+        throw new TransferError("Choose a supported upload source: files, whatsapp, or line.");
+      }
       const rawName = url.searchParams.get("filename") || "upload.zip";
       const filename = basename(rawName);
       if (!filename || filename === "." || filename === ".." || /[\\\x00]/.test(filename)) {
@@ -960,7 +1079,7 @@ async function handleRequest(store: FiestaStore, request: IncomingMessage, respo
       try {
         const uploadPath = join(temporary, filename);
         await writeFile(uploadPath, payload);
-        const record = await store.convertAndStore("files", uploadPath, text(url.searchParams.get("receiver"), "whatsapp"), {
+        const record = await store.convertAndStore(source, uploadPath, text(url.searchParams.get("receiver"), "whatsapp"), {
           target: text(url.searchParams.get("target")), title: text(url.searchParams.get("title")),
         });
         return json(200, serializeExport(store, record));
@@ -994,8 +1113,12 @@ async function handleRequest(store: FiestaStore, request: IncomingMessage, respo
 }
 
 export function createWebServer(store: FiestaStore, deps: WebServerDeps = {}): Server {
-  return createServer((request, response) => {
-    void handleRequest(store, request, response, deps).catch((error: unknown) => {
+  const authRequired = deps.requireAuth === true || process.env.STICKER_FIESTA_REQUIRE_AUTH === "1" ||
+    (deps.host !== undefined && !LOOPBACK_HOSTS.has(deps.host.toLowerCase()));
+  const server = createServer((request, response) => {
+    const address = server.address();
+    const nonLoopback = address !== null && typeof address !== "string" && !LOOPBACK_HOSTS.has(address.address);
+    void handleRequest(store, request, response, deps, authRequired || nonLoopback).catch((error: unknown) => {
       if (response.headersSent) {
         response.destroy();
         return;
@@ -1004,12 +1127,14 @@ export function createWebServer(store: FiestaStore, deps: WebServerDeps = {}): S
       send(response, 400, JSON.stringify({ error: message }), "application/json; charset=utf-8");
     });
   });
+  return server;
 }
 
 export async function serveWebApp(dataDir: string, {
-  host = "127.0.0.1", port = 8765, syncIntervalMinutes = 0, withTelegramBot = false, allowedUsersRaw,
+  host = "127.0.0.1", port = 8765, syncIntervalMinutes = 0, withTelegramBot = false, allowedUsersRaw, requireAuth,
 }: {
   host?: string; port?: number; syncIntervalMinutes?: number; withTelegramBot?: boolean; allowedUsersRaw?: string;
+  requireAuth?: boolean;
 } = {}): Promise<number> {
   const client = withTelegramBot ? new TelegramBotClient(getTelegramToken()) : null;
   const allowedUsers = client ? parseAllowedUsers(allowedUsersRaw ?? process.env.TELEGRAM_ALLOWED_USERS) : undefined;
@@ -1017,7 +1142,7 @@ export async function serveWebApp(dataDir: string, {
   const controller = new AbortController();
   const { signal } = controller;
   const shutdown = onShutdown(controller);
-  const server = createWebServer(store);
+  const server = createWebServer(store, { host, requireAuth, botActive: withTelegramBot });
   const background: Promise<void>[] = [];
   try {
     server.listen(port, host);

@@ -17,9 +17,9 @@ export async function readSlack(reference: string): Promise<Pack> {
     throw new TransferError("Slack could not list workspace emoji. Check the token and emoji:read scope.");
   }
   const emoji = reply.emoji;
-  const names = reference === "all"
+  const names = reference.trim() === "all"
     ? Object.keys(emoji).filter((name) => typeof emoji[name] === "string" && !emoji[name].startsWith("alias:")).sort()
-    : [...new Set(reference.split(","))];
+    : [...new Set(reference.split(",").map((name) => name.trim()))];
   if (!names.length || names.length > MAX_STICKERS) throw new TransferError("Choose 1–500 Slack custom emoji by name.");
   const stickers: Sticker[] = [];
   let total = 0;

@@ -124,6 +124,7 @@ function validReceiver(name: string): boolean {
 export class StickerFiestaBot {
   readonly store: FiestaStore;
   readonly client: BotClient;
+  private readonly notifying = new Set<number>();
   private readonly allowedUsers: ReadonlySet<number>;
   private readonly defaultReceiver: string;
 
@@ -137,20 +138,22 @@ export class StickerFiestaBot {
     this.defaultReceiver = defaultReceiver;
   }
 
-  private async deliverExport(chatId: ChatId, record: ExportRecord, prefix = "", replyTo?: number): Promise<void> {
+  private async deliverExport(chatId: ChatId, record: ExportRecord, prefix = "", replyTo?: number): Promise<boolean> {
     if (record.publish_result) {
       await this.client.sendMessage(chatId,
         `${prefix}${record.title} (${record.sticker_count} stickers) published to ${record.receiver}:\n${record.publish_result}`, replyTo);
-      return;
+      return true;
     }
     if (!record.files.length) {
       await this.client.sendMessage(chatId, `${prefix}Export completed, but no downloadable files were created.`, replyTo);
-      return;
+      return false;
     }
     const total = record.files.length;
+    let complete = true;
     for (const [index, file] of record.files.entries()) {
       if (file.size > MAX_BOT_UPLOAD_BYTES) {
         await this.client.sendMessage(chatId, `${file.download_name} exceeds Telegram's 50 MB bot upload limit.`, replyTo);
+        complete = false;
         continue;
       }
       const data = await readFile(file.path);
@@ -161,6 +164,23 @@ export class StickerFiestaBot {
           ? `${prefix}${record.title} (${record.sticker_count} stickers total)\nOpen in Sticker Fiesta (iPhone/Android) → Add to WhatsApp.`
           : `${prefix}${record.title} — ${part}${record.receiver} export (${record.sticker_count} stickers).`;
       await this.client.sendDocument(chatId, file.download_name, data, caption, index === 0 ? replyTo : undefined);
+    }
+    return complete;
+  }
+
+  private async notifyTracked(chatId: ChatId, result: SyncResult, prefix: string, replyTo?: number): Promise<boolean> {
+    const { export: record, tracked: { id } } = result;
+    if (result.error || !record || this.notifying.has(id)) return false;
+    const current = this.store.getTracked(id);
+    if (!current || current.chat_id !== String(chatId) || current.last_export_token !== record.token ||
+        current.last_notified_digest === current.last_digest) return false;
+    this.notifying.add(id);
+    try {
+      if (!await this.deliverExport(chatId, record, prefix, replyTo)) return false;
+      this.store.markTrackedNotified(id, record.token);
+      return true;
+    } finally {
+      this.notifying.delete(id);
     }
   }
 
@@ -286,7 +306,7 @@ export class StickerFiestaBot {
         await send(`Tracking #${item.id}: ${reference} → ${receiver}. Checking now…`);
         const result = await this.store.syncTracked(item.id, { generatePreviews: false });
         if (result.error) await send(`Initial sync failed: ${result.error}`);
-        else if (result.export) await this.deliverExport(chatId, result.export, `[Tracked #${item.id}] `, replyTo);
+        else await this.notifyTracked(chatId, result, `[Tracked #${item.id}] `, replyTo);
         return;
       }
       case "/list": {
@@ -313,9 +333,13 @@ export class StickerFiestaBot {
           if (result.error) {
             errors += 1;
             await this.client.sendMessage(chatId, `#${id} (${reference}) failed: ${result.error}`);
-          } else if (result.changed && result.export) {
-            updated += 1;
-            await this.deliverExport(chatId, result.export, `[Updated #${id}] `);
+          } else {
+            try {
+              if (await this.notifyTracked(chatId, result, `[Updated #${id}] `)) updated += 1;
+            } catch {
+              errors += 1;
+              await this.client.sendMessage(chatId, `Could not deliver tracked pack #${id}. It will retry on the next sync.`);
+            }
           }
         }
         const failures = errors ? `, ${errors} failed` : "";
@@ -343,14 +367,12 @@ export class StickerFiestaBot {
       if (!item.chat_id || !this.store.getTracked(item.id)) continue;
       const result = await this.store.syncTracked(item.id, { generatePreviews: false });
       results.push(result);
-      if (result.changed && result.export) {
-        try {
-          const chatId = Number(item.chat_id);
-          await this.deliverExport(Number.isSafeInteger(chatId) ? chatId : item.chat_id,
-            result.export, `[Auto-update #${item.id}] `);
-        } catch {
-          console.warn(`Could not deliver auto-update for tracked pack #${item.id}.`);
-        }
+      try {
+        const chatId = Number(item.chat_id);
+        await this.notifyTracked(Number.isSafeInteger(chatId) ? chatId : item.chat_id,
+          result, `[Auto-update #${item.id}] `);
+      } catch {
+        console.warn(`Could not deliver auto-update for tracked pack #${item.id}.`);
       }
     }
     return results;

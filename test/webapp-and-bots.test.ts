@@ -3,13 +3,15 @@ import { test } from "node:test";
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import type { TestContext } from "node:test";
-import { unzipSync } from "fflate";
+import { runInNewContext } from "node:vm";
+import { unzipSync, zipSync } from "fflate";
 import sharp from "sharp";
 import { encodeFrames } from "../src/media.ts";
 import { createPack, createSticker } from "../src/model.ts";
@@ -19,6 +21,7 @@ import type { BotClient, TelegramUpdate } from "../src/telegram-bot.ts";
 import { FiestaStore } from "../src/tracker.ts";
 import type { FiestaStoreDeps } from "../src/tracker.ts";
 import { createWebServer } from "../src/webapp.ts";
+import type { WebServerDeps } from "../src/webapp.ts";
 
 test("provider registry detects shared pack links and reports credential availability", () => {
   assert.deepEqual(detectSource(" https://t.me/addstickers/Cats "), ["telegram", "https://t.me/addstickers/Cats"]);
@@ -178,6 +181,85 @@ test("Telegram supports tracking, manual sync, automatic delivery, listing and u
   assert.deepEqual(store.listTracked({ chatId: "555" }), []);
 });
 
+test("Telegram retries a failed tracked document delivery on the next bot sync", async (t) => {
+  const pack = await makePack("Retry Pack", 31);
+  const store = await makeStore(t, { readPack: () => pack });
+  const item = store.addTracked("telegram", "RetryPack", "whatsapp", { chatId: "555" });
+  const client = new FakeBotClient();
+  const sendDocument = client.sendDocument.bind(client);
+  let fail = true;
+  client.sendDocument = (...args) => {
+    if (fail && args[1].endsWith("-part-02.wastickers")) throw new Error("Telegram is temporarily unavailable");
+    sendDocument(...args);
+  };
+  const bot = new StickerFiestaBot(store, client);
+  await bot.checkAllAndNotify();
+  assert.deepEqual(client.documents.map((file) => file.filename), ["Retry-Pack-part-01.wastickers"]);
+  const exportToken = store.getTracked(item.id)?.last_export_token;
+  fail = false;
+  const restarted = new FiestaStore(store.root, { readPack: () => pack });
+  try {
+    await new StickerFiestaBot(restarted, client).handleUpdate(update({ text: "/sync" }));
+    assert.ok(client.documents.some((file) => file.filename === "Retry-Pack-part-02.wastickers"));
+    assert.equal(restarted.getTracked(item.id)?.last_export_token, exportToken);
+  } finally {
+    restarted.close();
+  }
+  const count = client.documents.length;
+  await bot.checkAllAndNotify();
+  assert.equal(client.documents.length, count);
+});
+
+test("older tracker databases migrate without discarding pending Telegram deliveries", async (t) => {
+  const root = await temporaryDirectory(t);
+  const pack = await makePack("Legacy Pack", 1);
+  const deps = { readPack: () => pack };
+  const original = new FiestaStore(root, deps);
+  const item = original.addTracked("telegram", "LegacyPack", "whatsapp", { chatId: "555" });
+  const initial = await original.syncTracked(item.id, { generatePreviews: false });
+  original.close();
+  const db = new DatabaseSync(original.dbPath);
+  if (db.prepare("PRAGMA table_info(tracked_packs)").all().some(({ name }) => name === "last_notified_digest")) {
+    db.exec("ALTER TABLE tracked_packs DROP COLUMN last_notified_digest");
+  }
+  db.close();
+
+  const migrated = new FiestaStore(root, deps);
+  try {
+    const client = new FakeBotClient();
+    const bot = new StickerFiestaBot(migrated, client);
+    await bot.checkAllAndNotify();
+    assert.equal(client.documents.length, 1);
+    assert.equal(migrated.getTracked(item.id)?.last_export_token, initial.export?.token);
+    await bot.checkAllAndNotify();
+    assert.equal(client.documents.length, 1);
+  } finally {
+    migrated.close();
+  }
+});
+
+test("tracked sync repairs every missing, truncated or modified export part", async (t) => {
+  const pack = await makePack("Multi-part Pack", 31);
+  const store = await makeStore(t, { readPack: () => pack });
+  const item = store.addTracked("telegram", "MultipartPack");
+  let result = await store.syncTracked(item.id, { generatePreviews: false });
+  assert.equal(result.export?.files.length, 2);
+  const original = await Promise.all(result.export!.files.map((file) => readFile(file.path)));
+  const corrupt = Buffer.from(original[1]);
+  corrupt[0] ^= 1;
+  for (const damage of [undefined, Buffer.alloc(1), corrupt]) {
+    const previous = result.export!;
+    if (damage === undefined) await rm(previous.files[1].path);
+    else await writeFile(previous.files[1].path, damage);
+    result = await store.syncTracked(item.id, { generatePreviews: false });
+    assert.equal(result.changed, true);
+    assert.notEqual(result.export?.token, previous.token);
+    assert.equal(result.export?.files.length, 2);
+    const repaired = await Promise.all(result.export!.files.map((file) => readFile(file.path)));
+    assert.deepEqual(repaired.map((bytes) => unzipSync(bytes)), original.map((bytes) => unzipSync(bytes)));
+  }
+});
+
 test("Telegram rejects unauthorized users and persists the update offset across restarts", async (t) => {
   const store = await makeStore(t);
   const client = new FakeBotClient();
@@ -195,16 +277,16 @@ test("Telegram rejects unauthorized users and persists the update offset across 
   }
 });
 
-async function startWeb(t: TestContext, deps: FiestaStoreDeps = {}) {
+async function startWeb(t: TestContext, deps: FiestaStoreDeps = {}, options: WebServerDeps = {}, bind = "127.0.0.1") {
   const dir = await mkdtemp(join(tmpdir(), "sticker-fiesta-web-test-"));
   const store = new FiestaStore(dir, deps);
-  const server = createWebServer(store);
+  const server = createWebServer(store, options);
   t.after(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     store.close();
     await rm(dir, { recursive: true, force: true });
   });
-  server.listen(0, "127.0.0.1");
+  server.listen(0, bind);
   await once(server, "listening");
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -214,8 +296,28 @@ async function startWeb(t: TestContext, deps: FiestaStoreDeps = {}) {
     method: "POST", headers: { "Content-Type": "application/json", ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return { request, post, origin };
+  return { request, post, origin, store };
 }
+
+test("Telegram delivers bot-owned revisions synchronized by either web endpoint", async (t) => {
+  let pack = await makePack("Shared Pack", 1);
+  const { store, post } = await startWeb(t, { readPack: () => pack });
+  const client = new FakeBotClient();
+  const bot = new StickerFiestaBot(store, client);
+  await bot.handleUpdate(update({ text: "/track SharedPack" }));
+  const [item] = store.listTracked();
+  for (const path of [`/api/tracked/${item.id}/sync`, "/api/tracked/sync-all"]) {
+    pack = await makePack("Shared Pack", pack.stickers.length + 1);
+    assert.equal((await post(path)).status, 200);
+    const before = client.documents.length;
+    const [result] = await bot.checkAllAndNotify();
+    assert.equal(result.changed, false);
+    assert.equal(client.documents.length, before + 1);
+    assert.match(client.documents.at(-1)?.caption ?? "", /Auto-update/);
+    await bot.checkAllAndNotify();
+    assert.equal(client.documents.length, before + 1);
+  }
+});
 
 test("web app renders the index and catalog without exposing token values", async (t) => {
   const { request } = await startWeb(t);
@@ -226,6 +328,7 @@ test("web app renders the index and catalog without exposing token values", asyn
   for (const text of ["Sticker Fiesta", ".wastickers", "Sync all", "prefers-color-scheme", 'id="upload-file"']) {
     assert.ok(html.includes(text), text);
   }
+  assert.match(html, /accept="\.stickerfiesta,\.wastickers,\.was,\.lottie,\.apng,\.tgs,\.webm,\.zip,image\/\*"/);
   const oldToken = process.env.TELEGRAM_BOT_TOKEN;
   process.env.TELEGRAM_BOT_TOKEN = "123:secret-value-never-exposed";
   try {
@@ -241,6 +344,86 @@ test("web app renders the index and catalog without exposing token values", asyn
     if (oldToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
     else process.env.TELEGRAM_BOT_TOKEN = oldToken;
   }
+});
+
+test("web UI displays load and removal errors and uses the Telegram session on API requests", async (t) => {
+  const { request } = await startWeb(t);
+  const html = await (await request("/")).text();
+  const script = /<script>([\s\S]+)<\/script>/.exec(html)?.[1];
+  assert.ok(script);
+  class Element {
+    children: Element[] = [];
+    classList = { add() {}, remove() {}, toggle() {} };
+    style = {};
+    textContent = "";
+    onclick?: () => Promise<void>;
+    set innerHTML(_value: string) { this.children = []; }
+    append(...nodes: Element[]) { this.children.push(...nodes); }
+    appendChild(node: Element) { this.append(node); }
+  }
+  const elements = new Map<string, Element>();
+  const el = (id: string) => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id)!;
+  };
+  const storage = new Map<string, string>();
+  const token = "a".repeat(32);
+  let pollCount = 0;
+  let authorizedReads = 0;
+  const item = { id: 1, title: "Test pack", source: "telegram", receiver: "whatsapp", sticker_count: 1 };
+  await runInNewContext(script, {
+    document: { getElementById: el, createElement: () => new Element() },
+    sessionStorage: {
+      getItem: (key: string) => storage.get(key), setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    },
+    Headers, URL, URLSearchParams, encodeURIComponent,
+    setTimeout: (callback: () => void) => callback(),
+    fetch: async (path: string, init: RequestInit = {}) => {
+      if (path === "/api/providers") return Response.json({ error: "Providers unavailable" }, { status: 502 });
+      if (path === "/api/auth/telegram/start") {
+        assert.equal(init.method, "POST");
+        return Response.json({ nonce: "nonce", bot_url: "https://t.me/StickerFiestaBot?start=login_nonce" });
+      }
+      if (path === "/api/auth/telegram/poll?nonce=nonce") {
+        pollCount++;
+        return Response.json(pollCount === 1 ? { status: "pending" }
+          : { status: "approved", session_token: token, user: { name: "Test User" } });
+      }
+      const bearer = new Headers(init.headers).get("authorization");
+      if (path === "/api/tracked" && !bearer) return Response.json({ error: "Sign in first" }, { status: 401 });
+      assert.equal(bearer, `Bearer ${token}`);
+      if (path === "/api/tracked") {
+        authorizedReads++;
+        return Response.json({ items: [item] });
+      }
+      if (path === "/api/auth/logout") {
+        assert.equal(init.method, "POST");
+        return Response.json({ ok: true });
+      }
+      assert.equal(path, "/api/tracked/1");
+      assert.equal(init.method, "DELETE");
+      return Response.json({ error: "Cannot remove pack" }, { status: 403 });
+    },
+  });
+  assert.match(el("convert-status").textContent, /Providers unavailable/);
+  assert.match(el("tracked-status").textContent, /Sign in first/);
+  assert.ok(el("sign-in-btn").onclick);
+  await el("sign-in-btn").onclick!();
+  assert.equal(pollCount, 2);
+  assert.deepEqual([...storage.values()], [token]);
+  assert.match(el("auth-status").textContent, /Test User/);
+  const [box] = el("tracked-list").children;
+  const [, buttons] = box.children[0].children;
+  const remove = buttons.children.find((button) => button.textContent === "Remove");
+  assert.ok(remove?.onclick);
+  await remove.onclick();
+  assert.match(el("tracked-status").textContent, /Cannot remove pack/);
+  assert.equal(authorizedReads, 1);
+  assert.deepEqual(el("tracked-list").children, [box]);
+  await el("sign-out-btn").onclick!();
+  assert.equal(storage.size, 0);
+  assert.equal(el("tracked-list").children.length, 0);
 });
 
 test("web conversion provides split archives, a combined ZIP and PNG previews", async (t) => {
@@ -287,6 +470,151 @@ test("web uploads local artwork for both WhatsApp and Signal", async (t) => {
     assert.equal(result.title, "My Cat");
     assert.match(result.files[0].download_name, suffix);
   }
+});
+
+test("identical uploads produce the same mobile pack ID", async (t) => {
+  const { request } = await startWeb(t);
+  async function upload(data: Buffer) {
+    const response = await request("/api/upload?filename=cat.png&receiver=mobile", {
+      method: "POST", body: new Uint8Array(data),
+    });
+    assert.equal(response.status, 200);
+    const { files } = await response.json() as { files: { url: string }[] };
+    const archive = await request(files[0].url);
+    assert.equal(archive.status, 200);
+    return (await archive.json() as { id: string }).id;
+  }
+  const data = await makePng();
+  const id = await upload(data);
+  assert.match(id, /^[0-9a-f]{64}$/);
+  assert.equal(await upload(data), id);
+  assert.notEqual(await upload(await makePng(1)), id);
+});
+
+test("uploads use the selected WhatsApp chat or LINE creator ZIP parser", async (t) => {
+  const { request } = await startWeb(t);
+  const photo = await makePng();
+  const sticker = await sharp(await makePng(1)).webp().toBuffer();
+  const whatsapp = zipSync({ "IMG-001.png": photo, "STK-20260101-WA0001.webp": sticker });
+  const line = zipSync({ "main.png": photo, "tab.png": photo, "01.png": photo });
+  for (const [source, data, count] of [["files", whatsapp, 2], ["whatsapp", whatsapp, 1], ["line", line, 1]] as const) {
+    const response = await request(`/api/upload?filename=pack.zip&source=${source}`, { method: "POST", body: new Uint8Array(data) });
+    assert.equal(response.status, 200);
+    const exportData = await response.json() as { sticker_count: number };
+    assert.equal(exportData.sticker_count, count);
+  }
+  const unsupported = await request("/api/upload?filename=pack.zip&source=telegram", {
+    method: "POST", body: new Uint8Array(whatsapp),
+  });
+  assert.equal(unsupported.status, 400);
+});
+
+test("auth sessions expire at 30 days, including sessions from the old database schema", async (t) => {
+  const now = Date.now();
+  const ttl = 30 * 24 * 60 * 60;
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const root = await temporaryDirectory(t);
+  const legacyToken = "a".repeat(32);
+  const database = new DatabaseSync(join(root, "fiesta.sqlite3"));
+  database.exec(`
+    CREATE TABLE auth_sessions (
+      token TEXT PRIMARY KEY, telegram_user_id INTEGER NOT NULL, telegram_username TEXT NOT NULL DEFAULT '',
+      telegram_name TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL
+    );
+  `);
+  const created = Math.floor(now / 1000);
+  database.prepare("INSERT INTO auth_sessions VALUES (?, 42, '', '', ?, ?)").run(legacyToken, created, created);
+  database.close();
+  const store = new FiestaStore(root);
+  try {
+    const { nonce } = store.createAuthChallenge();
+    const session = store.approveAuthChallenge(nonce, { id: 42 });
+    assert.ok(session);
+    t.mock.timers.tick(ttl * 1000 - 1_000);
+    for (const token of [legacyToken, session.session_token]) assert.equal(store.getAuthSession(token)?.user.id, 42);
+    t.mock.timers.tick(1_000);
+    for (const token of [legacyToken, session.session_token]) assert.equal(store.getAuthSession(token), null);
+  } finally {
+    store.close();
+  }
+});
+
+test("web protects conversion, publishing, uploads and tracker routes when requireAuth is enabled", async (t) => {
+  const pack = await makePack("Authorized Pack", 1);
+  const publish = t.mock.fn(() => [null, "Published fixture"] as [null, string]);
+  const { store, request, post } = await startWeb(t, { readPack: () => pack, executeTransfer: publish }, { requireAuth: true });
+  const item = store.addTracked("telegram", "DemoPack", "discord", { target: "1234" });
+  const { nonce } = store.createAuthChallenge();
+  const session = store.approveAuthChallenge(nonce, { id: 42 });
+  assert.ok(session);
+  const good = { Authorization: `Bearer ${session.session_token}` };
+  const bad = { Authorization: `Bearer ${"b".repeat(32)}` };
+  const conversion = { source: "telegram", reference: "DemoPack", receiver: "discord", target: "1234" };
+  const png = await makePng();
+  const calls = [
+    (headers: Record<string, string>) => post("/api/convert", conversion, headers),
+    (headers: Record<string, string>) => request("/api/upload?filename=cat.png", {
+      method: "POST", body: new Uint8Array(png), headers,
+    }),
+    (headers: Record<string, string>) => request("/api/tracked", { headers }),
+    (headers: Record<string, string>) => post("/api/tracked", conversion, headers),
+    (headers: Record<string, string>) => post(`/api/tracked/${item.id}/sync`, undefined, headers),
+    (headers: Record<string, string>) => post("/api/tracked/sync-all", undefined, headers),
+    (headers: Record<string, string>) => request(`/api/tracked/${item.id}`, { method: "DELETE", headers }),
+  ];
+  for (const call of calls) {
+    for (const headers of [{}, bad]) {
+      const response = await call(headers);
+      assert.equal(response.status, 401);
+      assert.match((await response.json() as { error: string }).error, /sign in/i);
+    }
+  }
+  assert.equal(publish.mock.callCount(), 0);
+  for (const call of calls) assert.equal((await call(good)).status, 200);
+  const db = new DatabaseSync(store.dbPath);
+  try {
+    db.prepare("UPDATE auth_sessions SET expires_at = 0 WHERE token = ?").run(session.session_token);
+  } finally {
+    db.close();
+  }
+  assert.equal((await request("/api/tracked", { headers: good })).status, 401);
+});
+
+test("web requires auth on non-loopback bindings and when forced by the environment", async (t) => {
+  const { request: publicRequest } = await startWeb(t, {}, {}, "0.0.0.0");
+  assert.equal((await publicRequest("/api/tracked")).status, 401);
+  const previous = process.env.STICKER_FIESTA_REQUIRE_AUTH;
+  process.env.STICKER_FIESTA_REQUIRE_AUTH = "1";
+  t.after(() => {
+    if (previous === undefined) delete process.env.STICKER_FIESTA_REQUIRE_AUTH;
+    else process.env.STICKER_FIESTA_REQUIRE_AUTH = previous;
+  });
+  const { request: localRequest } = await startWeb(t, {}, { requireAuth: false });
+  assert.equal((await localRequest("/api/tracked")).status, 401);
+});
+
+test("loopback honors an optional Bearer session and permits anonymous tracker access", async (t) => {
+  const { store, request } = await startWeb(t, {}, { requireAuth: false });
+  const session = store.approveAuthChallenge(store.createAuthChallenge().nonce, { id: 42 });
+  assert.ok(session);
+  const db = new DatabaseSync(store.dbPath);
+  try {
+    db.prepare("UPDATE auth_sessions SET last_used_at = 0 WHERE token = ?").run(session.session_token);
+    assert.equal((await request("/api/tracked")).status, 200);
+    assert.equal((await request("/api/tracked", { headers: { Authorization: `Bearer ${session.session_token}` } })).status, 200);
+    assert.ok(Number(db.prepare("SELECT last_used_at FROM auth_sessions WHERE token = ?").get(session.session_token)?.last_used_at) > 0);
+  } finally {
+    db.close();
+  }
+});
+
+test("Telegram auth start reports disabled polling before looking up the bot username", async (t) => {
+  const fetchBotUsername = t.mock.fn(async () => "InactiveBot");
+  const { post } = await startWeb(t, {}, { botActive: false, fetchBotUsername });
+  const response = await post("/api/auth/telegram/start");
+  assert.equal(response.status, 503);
+  assert.match((await response.json() as { error: string }).error, /sticker-fiesta serve/);
+  assert.equal(fetchBotUsername.mock.callCount(), 0);
 });
 
 test("web tracked packs can sync and be deleted, with CSRF checks on mutations", async (t) => {
@@ -421,6 +749,8 @@ test("CLI web subprocess serves health and shuts down on SIGINT", { timeout: 15_
     const health = await fetch(origin + "/api/health");
     assert.equal(health.status, 200);
     assert.deepEqual(await health.json(), { ok: true });
+    const login = await fetch(origin + "/api/auth/telegram/start", { method: "POST" });
+    assert.equal(login.status, 503);
     child.kill("SIGINT");
     assert.deepEqual(await exited, [130, null]);
   } finally {

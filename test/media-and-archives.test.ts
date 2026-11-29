@@ -122,6 +122,32 @@ test("roundtrips portable, WhatsApp and mobile packs", async (t) => {
   assert.deepEqual(mobile.stickers[1].emojis, moving.emojis);
 });
 
+test("validates mobile cover and sticker formats, sizes, animation flags and byte limits", async (t) => {
+  const path = join(await directory(t), "pack.stickerfiesta");
+  const create = (width: number, height: number) => sharp({ create: { width, height, channels: 4, background: "red" } });
+  const cover = await create(96, 96).png().toBuffer();
+  const still = await create(512, 512).webp().toBuffer();
+  const moving = await promoteStillWebp(still);
+  async function read({ image = still, tray = cover, animated = false }: { image?: Buffer; tray?: Buffer; animated?: boolean } = {}) {
+    await writeFile(path, JSON.stringify({ schema: 1, id: "a".repeat(64), title: "Mobile", animated,
+      cover: tray.toString("base64"), stickers: [{ data: image.toString("base64"), emojis: ["😺"] }],
+    }));
+    return readArchive(path);
+  }
+  assert.deepEqual((await read()).cover, cover);
+  assert.deepEqual((await read({ image: moving, animated: true })).stickers[0].data, moving);
+  await assert.rejects(read({ tray: await create(96, 96).webp().toBuffer() }), /cover.*96.*PNG/i);
+  await assert.rejects(read({ tray: await create(96, 95).png().toBuffer() }), /cover.*96.*PNG/i);
+  await assert.rejects(read({ image: await create(512, 511).webp().toBuffer() }), /stickers.*512.*WebP/i);
+  await assert.rejects(read({ image: await create(512, 512).png().toBuffer() }), /stickers.*512.*WebP/i);
+  await assert.rejects(read({ image: moving }), /animation/i);
+  await assert.rejects(read({ animated: true }), /animation/i);
+  assert.deepEqual((await read({ image: Buffer.concat([still], 100_000) })).stickers[0].data.length, 100_000);
+  await assert.rejects(read({ image: Buffer.concat([still], 100_001) }), /too large/i);
+  assert.deepEqual((await read({ image: Buffer.concat([moving], 500_000), animated: true })).stickers[0].data.length, 500_000);
+  await assert.rejects(read({ image: Buffer.concat([moving], 500_001), animated: true }), /too large/i);
+});
+
 test("writes Signal, static and animated LINE, and iMessage receivers", async (t) => {
   const dir = await directory(t);
   const still = await staticSticker();

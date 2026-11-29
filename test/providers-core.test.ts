@@ -5,6 +5,7 @@ import { afterEach, test } from "node:test";
 import sharp from "sharp";
 import { setFetchForTesting } from "../src/http.ts";
 import type { FetchImpl } from "../src/http.ts";
+import { encodeFrames } from "../src/media.ts";
 import { createPack, createSticker } from "../src/model.ts";
 import { readDiscord, writeDiscord } from "../src/providers/discord.ts";
 import { readMatrix, writeMatrix } from "../src/providers/matrix.ts";
@@ -90,6 +91,27 @@ test("Telegram stages all assets before creating a set and adds overflow sequent
   await assert.rejects(writeTelegram(createPack({ title: "Cats", stickers: [tgs("Long", 91)] }),
     "7/Cats_by_testbot"), /valid 512×512 TGS/);
   assert.equal(actions.length, 54);
+});
+
+test("Telegram publishes APNG artwork labeled as PNG as a video sticker", async (t) => {
+  withEnv(t, telegramEnv);
+  const red = { width: 1, height: 1, rgba: Buffer.from([255, 0, 0, 255]) };
+  const blue = { ...red, rgba: Buffer.from([0, 0, 255, 255]) };
+  const data = await encodeFrames([red, blue], [100, 100], "PNG", [32, 32]);
+  mockFetch((url, init) => {
+    if (url.pathname.endsWith("/getMe")) return telegram({ username: "TestBot" });
+    if (url.pathname.endsWith("/uploadStickerFile")) {
+      const body = Buffer.from(init.body as Uint8Array);
+      assert.match(body.toString(), /filename="sticker\.webm"\r\nContent-Type: video\/webm/);
+      assert.ok(body.includes(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])));
+      return telegram({ file_id: "video-file" });
+    }
+    assert.ok(url.pathname.endsWith("/createNewStickerSet"));
+    assert.equal(JSON.parse(init.body as string).stickers[0].format, "video");
+    return telegram(true);
+  });
+  const animated = createPack({ ...pack, stickers: [createSticker({ ...artwork, data, format: "png" })] });
+  assert.equal(await writeTelegram(animated, "7/Cats_by_testbot"), "https://t.me/addstickers/Cats_by_testbot");
 });
 
 test("Discord reads guild stickers in selection order and normalizes emoji tags", async (t) => {

@@ -13,10 +13,10 @@ import { setFetchForTesting } from "../src/http.ts";
 import type { FetchImpl } from "../src/http.ts";
 import { createPack, createSticker } from "../src/model.ts";
 import { catalog, identifyPublicPack, metadataFromWas, metadataFromWebp, packFromCatalog, parseWhatsappLink } from "../src/providers/whatsapp.ts";
-import { downloadBusinessMedia } from "../src/providers/whatsapp-business.ts";
+import { downloadBusinessMedia, readWhatsappBusiness } from "../src/providers/whatsapp-business.ts";
 import { serveWhatsappBot } from "../src/providers/whatsapp-bot.ts";
 import { readWhatsappDesktop } from "../src/providers/whatsapp-desktop.ts";
-import { createWebhookServer } from "../src/providers/whatsapp-webhook.ts";
+import { createWebhookServer, saveEvents } from "../src/providers/whatsapp-webhook.ts";
 import { readSlack, writeSlack } from "../src/providers/slack.ts";
 import { readTeams, writeTeams } from "../src/providers/teams.ts";
 import { writeGiphy } from "../src/providers/giphy.ts";
@@ -142,6 +142,37 @@ test("downloads Business media with the phone query and verifies its SHA-256", a
     assert.deepEqual(await downloadBusinessMedia({ id: "123" }, options), { data: webp, format: "webp" });
     hash = "0".repeat(64);
     await assert.rejects(downloadBusinessMedia({ id: "123" }, options), /media hash/);
+  });
+});
+
+test("captured WhatsApp Business stickers keep their receiving phone ID for Graph media lookup", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "sticker-webhook-media-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const previous = process.env.WHATSAPP_ACCESS_TOKEN;
+  process.env.WHATSAPP_ACCESS_TOKEN = "fixture";
+  t.after(() => restoreEnv("WHATSAPP_ACCESS_TOKEN", previous));
+  const payload = JSON.stringify({ object: "whatsapp_business_account", entry: [{ changes: [{ field: "messages", value: {
+    metadata: { phone_number_id: "456", display_phone_number: "private" },
+    messages: [{ type: "sticker", id: "message-123", from: "789", sticker: { id: "123" } }],
+  } }] }] });
+  saveEvents(payload, directory);
+  const [filename] = await readdir(directory);
+  const captured = join(directory, filename);
+  const raw = await readFile(captured, "utf8");
+  assert.deepEqual(JSON.parse(raw).entry[0].changes[0].value.metadata, { phone_number_id: "456" });
+  assert.ok(!raw.includes('"from"'));
+  await withFetch(async (url) => {
+    if (new URL(url).hostname === "graph.facebook.com") {
+      assert.equal(new URL(url).searchParams.get("phone_number_id"), "456");
+      return Response.json({ url: "https://lookaside.fbsbx.com/media", mime_type: "image/webp" });
+    }
+    assert.equal(url, "https://lookaside.fbsbx.com/media");
+    return bytes(webp);
+  }, async () => {
+    for (const path of [captured, join(directory, "original.json")]) {
+      if (path !== captured) await writeFile(path, payload);
+      assert.deepEqual((await readWhatsappBusiness(path)).stickers[0].data, webp);
+    }
   });
 });
 
@@ -328,7 +359,7 @@ test("reads Slack artwork and resolves aliases in selection order", async (t) =>
     assert.equal(url, "https://emoji.slack-edge.com/source.png");
     return bytes(png);
   }, async () => {
-    assert.deepEqual((await readSlack("alias,source,alias")).stickers.map((s) => s.name), ["alias", "source"]);
+    assert.deepEqual((await readSlack(" alias , source, alias ")).stickers.map((s) => s.name), ["alias", "source"]);
     await assert.rejects(readSlack("loop"), /circular/);
   });
 });

@@ -5,7 +5,7 @@ import type { Pack } from "./model.ts";
 import {
   writeAssets, writeImessage, writeLine, writeLineAnimated, writeMobile, writeSignal, writeWhatsapp,
 } from "./receivers.ts";
-import { deliver } from "./transfer.ts";
+import { deliver, digest } from "./transfer.ts";
 import type { Delivery } from "./transfer.ts";
 import { readTelegram, updateTelegram, writeTelegram } from "./providers/telegram.ts";
 import { readDiscord, writeDiscord } from "./providers/discord.ts";
@@ -160,7 +160,9 @@ export async function executeTransfer(
   if (receiver === "mobile") {
     const identity = (source === "whatsapp" || source === "whatsapp-business") && pack.source.startsWith("https://wa.me/stickerpack/")
       ? `whatsapp\0${pack.source}` : `${source}\0${reference}`;
-    variant = createHash("sha256").update(identity).digest("hex");
+    const isLocalSource = source === "files" || source === "line" || source === "line-animated" ||
+      (source === "whatsapp" && !/^https?:\/\//i.test(reference));
+    variant = isLocalSource ? digest(pack, receiver) : createHash("sha256").update(identity).digest("hex");
     write = (value, directory) => writeMobile(value, directory, { identity: variant });
   }
   return [await deliver(pack, receiver, outputDir, write, { variant }), null];

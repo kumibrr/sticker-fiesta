@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, extname, join, posix } from "node:path";
 import { crc32 } from "node:zlib";
 import { unzipSync, zipSync } from "fflate";
-import { rasterFormat } from "./media.ts";
+import { imageInfo, rasterFormat } from "./media.ts";
 import { createPack, createSticker, MAX_ASSET_BYTES, MAX_PACK_BYTES, MAX_STICKERS, TransferError } from "./model.ts";
 import type { Pack, Sticker, StickerFormat } from "./model.ts";
 
@@ -259,12 +259,20 @@ async function readMobile(path: string): Promise<Pack> {
     if (!data.length || data.length > max) throw new TransferError("A mobile sticker or cover is empty or too large.");
     return data;
   }
-  const cover = await staticCover(decode(pack.cover, 50_000));
+  const cover = decode(pack.cover, 50_000);
+  const coverInfo = await imageInfo(cover);
+  if (coverInfo.format !== "png" || coverInfo.width !== 96 || coverInfo.height !== 96) {
+    throw new TransferError("The mobile pack cover must be a 96×96 static PNG.");
+  }
   const stickers: Sticker[] = [];
   for (const value of manifestEntries(pack.stickers)) {
     const entry = object(value);
     const data = decode(entry.data, pack.animated ? 500_000 : 100_000);
-    if (await rasterFormat(data) !== "webp") throw new TransferError("Mobile pack stickers must be WebP files.");
+    const info = await imageInfo(data);
+    if (info.format !== "webp" || info.width !== 512 || info.height !== 512) {
+      throw new TransferError("Mobile pack stickers must be 512×512 WebP files.");
+    }
+    if (info.animated !== pack.animated) throw new TransferError("A mobile sticker does not match the pack's animation flag.");
     stickers.push(createSticker({ name: `Sticker ${stickers.length + 1}`, format: "webp", data, emojis: emojiList(entry.emojis, 3) }));
   }
   return createPack({ title: text(pack.title), publisher: text(pack.publisher, ""), stickers, source: `mobile:${id}`, cover });

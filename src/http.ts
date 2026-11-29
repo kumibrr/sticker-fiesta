@@ -134,55 +134,57 @@ export async function httpRequest(url: string, options: RequestOptions = {}): Pr
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-    let response: Response;
     try {
-      response = await activeFetch(current.toString(), {
+      const response = await activeFetch(current.toString(), {
         method,
         headers: reqHeaders,
         body,
         redirect: "manual",
         signal: controller.signal,
       });
+
+      const location = response.headers.get("location");
+      if (response.status >= 300 && response.status < 400 && location) {
+        await response.body?.cancel();
+        if (!followRedirects || hop === MAX_REDIRECTS) {
+          throw new TransferError(`${current.hostname} returned an unsupported redirect.`);
+        }
+        const next = splitHttps(new URL(location, current).toString());
+        if (redirectHosts && !redirectHosts.has(next.host)) {
+          throw new TransferError(`${current.hostname} redirected to an unsupported host.`);
+        }
+        if (next.origin !== current.origin) {
+          for (const key of Object.keys(reqHeaders)) {
+            if (key.toLowerCase() === "authorization") delete reqHeaders[key];
+          }
+        }
+        current = next;
+        continue;
+      }
+
+      if (!response.ok) {
+        let errBody: Buffer = Buffer.alloc(0);
+        try {
+          errBody = await readBounded(response, 64 * 1024);
+        } catch {
+          // Ignore oversized or unreadable error bodies.
+        }
+        throw new HTTPStatusError(
+          response.status,
+          current.toString(),
+          parseRetryAfter(response.headers.get("retry-after")),
+          errBody,
+        );
+      }
+
+      return await readBounded(response, limit);
     } catch (error) {
       if (error instanceof TransferError) throw error;
+      if (controller.signal.aborted) throw new TransferError(`The request timed out for ${current.hostname}.`);
       throw new TransferError(`Could not reach ${current.hostname}. Check your connection and retry.`);
     } finally {
       clearTimeout(timer);
     }
-
-    if (response.status >= 300 && response.status < 400 && response.headers.get("location")) {
-      if (!followRedirects || hop === MAX_REDIRECTS) {
-        throw new TransferError(`${current.hostname} returned an unsupported redirect.`);
-      }
-      const next = splitHttps(new URL(response.headers.get("location")!, current).toString());
-      if (redirectHosts && !redirectHosts.has(next.host)) {
-        throw new TransferError(`${current.hostname} redirected to an unsupported host.`);
-      }
-      if (next.origin !== current.origin) {
-        for (const key of Object.keys(reqHeaders)) {
-          if (key.toLowerCase() === "authorization") delete reqHeaders[key];
-        }
-      }
-      current = next;
-      continue;
-    }
-
-    if (!response.ok) {
-      let errBody: Buffer = Buffer.alloc(0);
-      try {
-        errBody = await readBounded(response, 64 * 1024);
-      } catch {
-        // Ignore oversized error bodies.
-      }
-      throw new HTTPStatusError(
-        response.status,
-        current.toString(),
-        parseRetryAfter(response.headers.get("retry-after")),
-        errBody,
-      );
-    }
-
-    return readBounded(response, limit);
   }
   throw new TransferError("Too many redirects.");
 }

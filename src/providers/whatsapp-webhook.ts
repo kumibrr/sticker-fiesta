@@ -7,10 +7,11 @@ import { TransferError } from "../model.ts";
 import { isRecord, parseWhatsappLink } from "./whatsapp.ts";
 
 type Message = Record<string, unknown>;
+export type InboundMessage = Message & { phoneNumberId?: string };
 const MAX_EVENT = 1024 * 1024;
 const invalidPayload = () => new TransferError("Invalid WhatsApp webhook payload.");
 
-export function inboundMessages(body: Buffer | string, phoneNumberId?: string): Message[] {
+export function inboundMessages(body: Buffer | string, phoneNumberId?: string): InboundMessage[] {
   let payload: unknown;
   try {
     payload = JSON.parse(typeof body === "string" ? body : body.toString("utf8"));
@@ -19,7 +20,7 @@ export function inboundMessages(body: Buffer | string, phoneNumberId?: string): 
   }
   if (!isRecord(payload)) throw invalidPayload();
   if (payload.object !== "whatsapp_business_account") return [];
-  const messages: Message[] = [];
+  const messages: InboundMessage[] = [];
   function list(value: unknown): unknown[] {
     if (value === undefined) return [];
     if (!Array.isArray(value)) throw invalidPayload();
@@ -32,11 +33,11 @@ export function inboundMessages(body: Buffer | string, phoneNumberId?: string): 
       if (change.field !== "messages") continue;
       const value = change.value ?? {};
       if (!isRecord(value)) throw invalidPayload();
-      if (phoneNumberId !== undefined &&
-          (!isRecord(value.metadata) || value.metadata.phone_number_id !== phoneNumberId || value.group_id)) continue;
+      const receivingPhone = isRecord(value.metadata) ? value.metadata.phone_number_id : undefined;
+      if (phoneNumberId !== undefined && (receivingPhone !== phoneNumberId || value.group_id)) continue;
       for (const message of list(value.messages)) {
         if (!isRecord(message)) throw invalidPayload();
-        messages.push(message);
+        messages.push({ ...message, phoneNumberId: typeof receivingPhone === "string" ? receivingPhone : undefined });
       }
     }
   }
@@ -65,9 +66,10 @@ export function saveEvents(body: Buffer | string, directory: string): void {
     } else {
       continue;
     }
+    const metadata = message.phoneNumberId ? { phone_number_id: message.phoneNumberId } : undefined;
     const event = {
       object: "whatsapp_business_account",
-      entry: [{ changes: [{ field: "messages", value: { messages: [content] } }] }],
+      entry: [{ changes: [{ field: "messages", value: { metadata, messages: [content] } }] }],
     };
     const target = join(directory, createHash("sha256").update(id).digest("hex") + ".json");
     const work = mkdtempSync(join(directory, ".whatsapp-"));

@@ -9,6 +9,7 @@ import { createPack, createSticker, MAX_PACK_BYTES, MAX_STICKERS, TransferError 
 import type { Pack, Sticker } from "../model.ts";
 import { catalog, identifyPublicPack, isRecord, MEDIA_TYPES, packFromCatalog, parseWhatsappLink } from "./whatsapp.ts";
 import { inboundMessages, safeEqual } from "./whatsapp-webhook.ts";
+import type { InboundMessage } from "./whatsapp-webhook.ts";
 
 export function expandHome(path: string): string {
   return path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
@@ -71,7 +72,7 @@ export async function downloadBusinessMedia(
   return { data, format };
 }
 
-async function messages(reference: string): Promise<Record<string, unknown>[]> {
+async function messages(reference: string): Promise<InboundMessage[]> {
   if (reference.startsWith("media:")) return [{ type: "sticker", sticker: { id: reference.slice(6) } }];
   try {
     const data = await readAtMost(expandHome(reference), 1024 * 1024 + 1);
@@ -89,14 +90,14 @@ async function messages(reference: string): Promise<Record<string, unknown>[]> {
 
 export async function readWhatsappBusiness(reference: string): Promise<Pack> {
   const links = new Set<string>();
-  const selections: Record<string, unknown>[] = [];
+  const selections: { sticker: Record<string, unknown>; phoneNumberId?: string }[] = [];
   const senders = new Set<unknown>();
   for (const message of await messages(reference)) {
     if (message.type === "text" && isRecord(message.text) && typeof message.text.body === "string") {
       try { links.add(parseWhatsappLink(message.text.body.trim())); } catch { continue; }
     } else if (message.type === "sticker") {
       senders.add(message.from);
-      if (isRecord(message.sticker)) selections.push(message.sticker);
+      if (isRecord(message.sticker)) selections.push({ sticker: message.sticker, phoneNumberId: message.phoneNumberId });
     }
   }
   if (links.size) {
@@ -111,8 +112,8 @@ export async function readWhatsappBusiness(reference: string): Promise<Pack> {
   if (senders.size > 1) throw new TransferError("Select sticker messages from just one sender.");
   let total = 0;
   const stickers: Sticker[] = [];
-  for (const sticker of selections) {
-    const { data, format } = await downloadBusinessMedia(sticker);
+  for (const { sticker, phoneNumberId } of selections) {
+    const { data, format } = await downloadBusinessMedia(sticker, { phoneNumberId });
     total += data.length;
     if (total > MAX_PACK_BYTES) throw new TransferError("The WhatsApp Business sticker batch exceeds 128 MiB.");
     if (selections.length === 1) {
