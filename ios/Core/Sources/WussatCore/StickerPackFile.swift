@@ -21,7 +21,7 @@ struct StickerPackFile: Decodable {
 
     var collectionID: String { "file_" + id }
 
-    private static let maxFileSize = 128 * 1024 * 1024
+    static let maxFileSize = 128 * 1024 * 1024
 
     static func isCollectionID(_ id: String) -> Bool {
         id.hasPrefix("file_") && isIdentifier(id.dropFirst(5))

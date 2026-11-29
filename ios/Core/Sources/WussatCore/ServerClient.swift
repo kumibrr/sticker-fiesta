@@ -70,6 +70,10 @@ public enum ServerURL {
               let host = components.host, !host.isEmpty else {
             throw WussatError.failure("Enter a valid http:// or https:// server address.")
         }
+        guard scheme == "https" || ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host.lowercased()) else {
+            throw WussatError.failure("Use an https:// address for a remote Sticker Fiesta server.")
+        }
+        components.scheme = scheme
         components.query = nil
         components.fragment = nil
         if components.path == "/" { components.path = "" }
@@ -192,7 +196,7 @@ public struct StickerFiestaServerClient: StickerFeed {
     }
 
     public func fetchMobilePack(source: String, reference: String, title: String = "") async throws -> Data {
-        var request = makeRequest(path: "/api/convert", method: "POST", authenticated: false)
+        var request = makeRequest(path: "/api/convert", method: "POST", authenticated: true)
         var body: [String: String] = [
             "source": source,
             "reference": reference,
@@ -209,7 +213,8 @@ public struct StickerFiestaServerClient: StickerFeed {
         return try await downloadFirstExportFile(from: responseData)
     }
 
-    public func uploadArchiveForMobile(filename: String, data: Data, title: String = "") async throws -> Data {
+    public func uploadArchiveForMobile(filename: String, data: Data, title: String = "",
+                                       source: String? = nil) async throws -> Data {
         let safeName = filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "upload.zip" : filename
         var query = [
             URLQueryItem(name: "filename", value: safeName),
@@ -217,7 +222,8 @@ public struct StickerFiestaServerClient: StickerFeed {
         ]
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedTitle.isEmpty { query.append(URLQueryItem(name: "title", value: trimmedTitle)) }
-        var request = makeRequest(path: "/api/upload", query: query, method: "POST", authenticated: false)
+        if let source { query.append(URLQueryItem(name: "source", value: source)) }
+        var request = makeRequest(path: "/api/upload", query: query, method: "POST", authenticated: true)
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         request.setValue(String(data.count), forHTTPHeaderField: "Content-Length")
         request.httpBody = data
@@ -234,7 +240,7 @@ public struct StickerFiestaServerClient: StickerFeed {
         if !trimmedTarget.isEmpty { query.append(URLQueryItem(name: "target", value: trimmedTarget)) }
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedTitle.isEmpty { query.append(URLQueryItem(name: "title", value: trimmedTitle)) }
-        var request = makeRequest(path: "/api/upload", query: query, method: "POST", authenticated: false)
+        var request = makeRequest(path: "/api/upload", query: query, method: "POST", authenticated: true)
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         request.setValue(String(packData.count), forHTTPHeaderField: "Content-Length")
         request.httpBody = packData
@@ -278,7 +284,7 @@ public struct StickerFiestaServerClient: StickerFeed {
             throw WussatError.failure("The server did not produce a mobile pack file.")
         }
         let request = makeRequest(path: first.url, method: "GET", authenticated: false)
-        return try await send(request, limit: 64 * 1024 * 1024)
+        return try await send(request, limit: StickerPackFile.maxFileSize)
     }
 
     private func makeRequest(path: String, query: [URLQueryItem] = [], method: String,

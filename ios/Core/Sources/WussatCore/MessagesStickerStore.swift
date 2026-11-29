@@ -6,6 +6,7 @@ public struct MessagesStickerStore: Sendable {
         public let title: String
         public let descriptions: [String]
         fileprivate let revision: UUID
+        fileprivate let previousRevision: UUID?
     }
 
     static let fileSizeLimit = 500_000
@@ -64,11 +65,13 @@ public struct MessagesStickerStore: Sendable {
         }
         try Task.checkCancellation()
 
-        let pack = Pack(id: id, title: title, descriptions: descriptions, revision: revision)
+        let pack = Pack(id: id, title: title, descriptions: descriptions, revision: revision,
+                        previousRevision: previous?.revision)
         try JSONEncoder().encode(pack).write(to: directory(id).appendingPathComponent("index.json"), options: .atomic)
         published = true
-        if let previous {
-            try? FileManager.default.removeItem(at: directory(id, revision: previous.revision))
+        // The open Messages browser can still hold URLs from the previous index.
+        if let obsolete = previous?.previousRevision {
+            try? FileManager.default.removeItem(at: directory(id, revision: obsolete))
         }
     }
 

@@ -10,9 +10,9 @@ import WussatCore
 struct StickerMedia: StickerProcessor {
     private static let stickerSize = 512
     private static let traySize = 96
-    private static let staticLimit = 100 * 1024
-    private static let animatedLimit = 500 * 1024
-    private static let trayLimit = 50 * 1024
+    private static let staticLimit = 100_000
+    private static let animatedLimit = 500_000
+    private static let trayLimit = 50_000
     private static let maxDurationMS = 10_000
     private static let vectorRenderRate = 24
     private static let ffmpegOptions = [

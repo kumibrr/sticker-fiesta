@@ -24,6 +24,18 @@
 				<string>dev.wussat.stickers.pack</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>WhatsApp Sticker Archive</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>dev.wussat.stickers.wastickers</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
@@ -104,6 +116,27 @@
 				</array>
 				<key>public.mime-type</key>
 				<string>application/vnd.stickerfiesta.pack+json</string>
+			</dict>
+		</dict>
+	</array>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.wussat.stickers.wastickers</string>
+			<key>UTTypeDescription</key>
+			<string>WhatsApp Sticker Archive</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.zip-archive</string>
+				<string>public.content</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>wastickers</string>
+				</array>
 			</dict>
 		</dict>
 	</array>

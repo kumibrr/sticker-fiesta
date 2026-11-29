@@ -49,6 +49,7 @@ final class LibraryModel: ObservableObject {
     private let messagesStore = MessagesStickerStore.configured()
     private let messagesExporter = MessagesExporter()
     private var waitingForCurrentAction: [CheckedContinuation<Void, Never>] = []
+    private var startingTelegramSignIn = false
     private var loginPollTask: Task<Void, Never>?
 
     var working: Bool { syncLabel != nil }
@@ -88,7 +89,8 @@ final class LibraryModel: ObservableObject {
         var collectionID: String?
         let imported = await perform("Importing the sticker pack…") {
             let library = try AppRuntime.library.get()
-            if url.pathExtension.lowercased() == "stickerfiesta" {
+            let fileExtension = url.pathExtension.lowercased()
+            if fileExtension == "stickerfiesta" {
                 let collection = try await library.importFile(url, provider: provider)
                 collectionID = collection.id
                 return "Imported \"\(collection.title)\"."
@@ -102,9 +104,10 @@ final class LibraryModel: ObservableObject {
             let client = try self.makeServerClient()
             let mobileData = try await client.uploadArchiveForMobile(
                 filename: url.lastPathComponent.isEmpty ? "upload.zip" : url.lastPathComponent,
-                data: rawData
+                data: rawData,
+                source: provider == "whatsapp" && fileExtension == "zip" ? "whatsapp" : nil
             )
-            let effectiveProvider = url.pathExtension.lowercased() == "wastickers" ? "whatsapp" : provider
+            let effectiveProvider = fileExtension == "wastickers" ? "whatsapp" : provider
             let collection = try await library.importData(mobileData, provider: effectiveProvider)
             collectionID = collection.id
             return "Imported \"\(collection.title)\" from \(collection.providerLabel)."
@@ -123,7 +126,9 @@ final class LibraryModel: ObservableObject {
                 return "Imported \"\(collection.title)\" from WhatsApp."
             } catch {
                 if let client = try? self.makeServerClient() {
-                    let packData = try await client.fetchMobilePack(source: "whatsapp", reference: raw)
+                    let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let reference = WhatsAppPackClient.isValidPackID(value) ? "https://wa.me/stickerpack/\(value)" : value
+                    let packData = try await client.fetchMobilePack(source: "whatsapp", reference: reference)
                     let collection = try await library.importData(packData, provider: "whatsapp")
                     collectionID = collection.id
                     return "Imported \"\(collection.title)\" from WhatsApp."
@@ -165,18 +170,25 @@ final class LibraryModel: ObservableObject {
     }
 
     func saveServerAddress(_ raw: String) -> Bool {
+        guard !working else { return false }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            UserDefaults.standard.removeObject(forKey: "stickerFiestaServerURL")
-            serverAddress = AppRuntime.bundledServerURL?.absoluteString ?? ""
-            notice = "Server address cleared."
-            return true
-        }
         do {
-            let parsed = try ServerURL.parse(trimmed)
-            UserDefaults.standard.set(parsed.absoluteString, forKey: "stickerFiestaServerURL")
-            serverAddress = parsed.absoluteString
-            notice = "Server address saved."
+            let parsed: URL? = trimmed.isEmpty ? nil : try ServerURL.parse(trimmed)
+            let address = AppRuntime.bundledServerURL ?? parsed
+            let existing = try ServerSessionStore.read()
+            let session = address.flatMap { existing?.url == $0 ? existing : nil }
+            if existing != nil, session == nil {
+                try ServerSessionStore.remove()
+            }
+
+            cancelTelegramSignIn()
+            AppRuntime.saveServerURL(parsed)
+            serverAddress = address?.absoluteString ?? ""
+            connected = session != nil
+            connectedAccount = session?.displayName
+            AppRuntime.scheduleBackground(enabled: connected && !trackedSets.isEmpty)
+            errorMessage = nil
+            notice = parsed == nil ? "Server address cleared." : "Server address saved."
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -185,17 +197,15 @@ final class LibraryModel: ObservableObject {
     }
 
     private func makeServerClient() throws -> StickerFiestaServerClient {
-        let candidate = AppRuntime.bundledServerURL?.absoluteString
-            ?? (serverAddress.isEmpty ? (UserDefaults.standard.string(forKey: "stickerFiestaServerURL") ?? "") : serverAddress)
-        guard !candidate.isEmpty else {
+        let session = try? ServerSessionStore.read()
+        guard let url = AppRuntime.serverURL(for: session) else {
             throw WussatError.failure("Set your Sticker Fiesta server address in Providers to use this provider.")
         }
-        let parsed = try ServerURL.parse(candidate)
-        let session = try? ServerSessionStore.read()
-        return StickerFiestaServerClient(baseURL: parsed, sessionToken: session?.sessionToken)
+        return StickerFiestaServerClient(baseURL: url, sessionToken: session?.url == url ? session?.sessionToken : nil)
     }
 
     func startTelegramSignIn(serverInput: String, onConnected: @escaping () -> Void) async -> URL? {
+        guard !working else { return nil }
         cancelTelegramSignIn()
         errorMessage = nil
         notice = nil
@@ -208,23 +218,27 @@ final class LibraryModel: ObservableObject {
             return nil
         }
 
+        startingTelegramSignIn = true
         syncLabel = "Starting Telegram sign-in…"
+        defer {
+            startingTelegramSignIn = false
+            finishCurrentAction()
+        }
         let client = StickerFiestaServerClient(baseURL: parsedURL)
         do {
             let challenge = try await client.startTelegramLogin()
-            syncLabel = nil
+            guard startingTelegramSignIn, !Task.isCancelled else { return nil }
             pendingLogin = challenge
-            serverAddress = parsedURL.absoluteString
             beginPollingLogin(client: client, challenge: challenge, onConnected: onConnected)
             return challenge.botURL
         } catch {
-            syncLabel = nil
-            errorMessage = error.localizedDescription
+            if startingTelegramSignIn, !Task.isCancelled { errorMessage = error.localizedDescription }
             return nil
         }
     }
 
     func cancelTelegramSignIn() {
+        startingTelegramSignIn = false
         loginPollTask?.cancel()
         loginPollTask = nil
         pendingLogin = nil
@@ -235,44 +249,54 @@ final class LibraryModel: ObservableObject {
         loginPollTask?.cancel()
         loginPollTask = Task { [weak self] in
             guard let self else { return }
-            while !Task.isCancelled {
+            polling: while !Task.isCancelled && Date() < challenge.expiresAt {
                 do {
                     let result = try await client.pollTelegramLogin(nonce: challenge.nonce)
+                    try Task.checkCancellation()
+                    guard Date() < challenge.expiresAt else { break }
                     switch result {
                     case .pending:
-                        try await Task.sleep(for: .seconds(1.5))
+                        try await Task.sleep(for: .seconds(min(1.5, challenge.expiresAt.timeIntervalSinceNow)))
                     case .approved(let token, let user):
-                        try ServerSessionStore.store(ServerSession(
-                            serverURL: client.baseURL.absoluteString,
-                            sessionToken: token,
-                            displayName: user.displayName
-                        ))
                         self.pendingLogin = nil
                         self.loginPollTask = nil
+                        do {
+                            try ServerSessionStore.store(ServerSession(
+                                serverURL: client.baseURL.absoluteString,
+                                sessionToken: token,
+                                displayName: user.displayName
+                            ))
+                        } catch {
+                            self.errorMessage = error.localizedDescription
+                            return
+                        }
+                        if !self.hasBundledServerURL { AppRuntime.saveServerURL(client.baseURL) }
                         self.notice = "Signed in as \(user.displayName)."
                         await self.reload()
                         onConnected()
                         return
                     case .expired:
-                        self.pendingLogin = nil
-                        self.loginPollTask = nil
-                        self.errorMessage = "Sign-in expired. Tap Connect with Telegram to try again."
-                        return
+                        break polling
                     }
                 } catch is CancellationError {
                     return
                 } catch {
-                    try? await Task.sleep(for: .seconds(2))
+                    let remaining = challenge.expiresAt.timeIntervalSinceNow
+                    guard remaining > 0 else { break }
+                    try? await Task.sleep(for: .seconds(min(2, remaining)))
                 }
             }
+            guard !Task.isCancelled else { return }
+            self.pendingLogin = nil
+            self.loginPollTask = nil
+            self.errorMessage = "Sign-in expired. Tap Connect with Telegram to try again."
         }
     }
 
     func disconnect() async {
         cancelTelegramSignIn()
         _ = await perform("Signing out…") {
-            if let existing = try? ServerSessionStore.read(),
-               let url = URL(string: existing.serverURL) {
+            if let existing = try? AppRuntime.activeSession(), let url = existing.url {
                 try? await StickerFiestaServerClient(baseURL: url, sessionToken: existing.sessionToken).logout()
             }
             try ServerSessionStore.remove()
@@ -400,19 +424,21 @@ final class LibraryModel: ObservableObject {
             collections = try await library.collections()
             await ImportLiveActivity.refresh(from: library)
             let session = try ServerSessionStore.read()
-            connected = session != nil
-            connectedAccount = session?.displayName
-            if let session {
-                serverAddress = session.serverURL
-            } else if let bundled = AppRuntime.bundledServerURL {
-                serverAddress = bundled.absoluteString
-            } else if let saved = UserDefaults.standard.string(forKey: "stickerFiestaServerURL"), !saved.isEmpty {
-                serverAddress = saved
-            }
+            let url = AppRuntime.serverURL(for: session)
+            serverAddress = url?.absoluteString ?? ""
+            connected = url != nil && session?.url == url
+            connectedAccount = connected ? session?.displayName : nil
             AppRuntime.scheduleBackground(enabled: connected && !trackedSets.isEmpty)
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func finishCurrentAction() {
+        syncLabel = nil
+        let waiting = waitingForCurrentAction
+        waitingForCurrentAction.removeAll()
+        for continuation in waiting { continuation.resume() }
     }
 
     private func perform(_ label: String, operation: () async throws -> String?) async -> Bool {
@@ -420,12 +446,7 @@ final class LibraryModel: ObservableObject {
         syncLabel = label
         notice = nil
         errorMessage = nil
-        defer {
-            syncLabel = nil
-            let waiting = waitingForCurrentAction
-            waitingForCurrentAction.removeAll()
-            for continuation in waiting { continuation.resume() }
-        }
+        defer { finishCurrentAction() }
         do {
             notice = try await operation()
             await reload()
@@ -445,6 +466,8 @@ private struct ServerSession: Codable {
     let serverURL: String
     let sessionToken: String
     let displayName: String
+
+    var url: URL? { try? ServerURL.parse(serverURL) }
 }
 
 private enum ServerSessionStore {
@@ -495,6 +518,7 @@ private enum ServerSessionStore {
 private enum AppRuntime {
     static let backgroundID = "dev.wussat.stickers.refresh"
     static let interval: TimeInterval = 6 * 60 * 60
+    private static let serverURLKey = "stickerFiestaServerURL"
     static let bundledServerURL: URL? = {
         guard let raw = Bundle.main.object(forInfoDictionaryKey: "StickerFiestaServerURL") as? String else {
             return nil
@@ -512,9 +536,26 @@ private enum AppRuntime {
         return library
     }
 
-    static func feed() throws -> any StickerFeed {
+    static func serverURL(for session: ServerSession?) -> URL? {
+        if let bundledServerURL { return bundledServerURL }
+        if let saved = UserDefaults.standard.string(forKey: serverURLKey) {
+            return try? ServerURL.parse(saved)
+        }
+        return session?.url
+    }
+
+    static func saveServerURL(_ url: URL?) {
+        UserDefaults.standard.set(url?.absoluteString, forKey: serverURLKey)
+    }
+
+    static func activeSession() throws -> ServerSession? {
         guard let session = try ServerSessionStore.read(),
-              let url = URL(string: session.serverURL) else {
+              let url = session.url, url == serverURL(for: session) else { return nil }
+        return session
+    }
+
+    static func feed() throws -> any StickerFeed {
+        guard let session = try activeSession(), let url = session.url else {
             throw WussatError.failure("Sign in with Telegram in Settings first.")
         }
         return StickerFiestaServerClient(baseURL: url, sessionToken: session.sessionToken)
@@ -547,7 +588,7 @@ private enum AppRuntime {
         BGTaskScheduler.shared.getPendingTaskRequests { requests in
             Task { @MainActor in
                 guard !requests.contains(where: { $0.identifier == backgroundID }),
-                      (try? ServerSessionStore.read()) != nil else { return }
+                      (try? activeSession()) != nil else { return }
                 let request = BGProcessingTaskRequest(identifier: backgroundID)
                 request.earliestBeginDate = Date().addingTimeInterval(interval)
                 request.requiresNetworkConnectivity = true
@@ -565,9 +606,9 @@ private enum AppRuntime {
             do {
                 let library = try Self.library.get()
                 let sources = try await library.collections().filter { !$0.isFileImport }
-                let session = try ServerSessionStore.read()
+                let session = try activeSession()
                 scheduleBackground(enabled: session != nil && !sources.isEmpty)
-                guard let session, let url = URL(string: session.serverURL), !sources.isEmpty else {
+                guard let session, let url = session.url, !sources.isEmpty else {
                     processing.setTaskCompleted(success: true)
                     return
                 }

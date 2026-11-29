@@ -4,6 +4,12 @@ import UniformTypeIdentifiers
 import WussatCore
 
 private let stickerFiestaPackType = UTType(exportedAs: "dev.wussat.stickers.pack", conformingTo: .json)
+private let accentInk = Color(uiColor: UIColor { traits in
+    if traits.userInterfaceStyle == .dark {
+        return UIColor(red: 0.478, green: 0.808, blue: 0.675, alpha: 1)
+    }
+    return UIColor(red: 0.067, green: 0.388, blue: 0.298, alpha: 1)
+})
 
 private struct ExportDestination: Identifiable {
     let id: String
@@ -128,7 +134,8 @@ struct LibraryView: View {
     }
 
     private var heroBanner: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let emerald = Color(red: 0.067, green: 0.388, blue: 0.298)
+        return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Sticker Gallery")
@@ -136,12 +143,12 @@ struct LibraryView: View {
                         .foregroundStyle(.white)
                     Text(heroSubtitle)
                         .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.86))
+                        .foregroundStyle(.white)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "sparkles.rectangle.stack.fill")
                     .font(.title2)
-                    .foregroundStyle(.white.opacity(0.9))
+                    .foregroundStyle(.white)
                     .accessibilityHidden(true)
             }
             Button {
@@ -149,19 +156,22 @@ struct LibraryView: View {
             } label: {
                 Label("Connect to providers", systemImage: "link.badge.plus")
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(emerald)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 12)
                     .frame(maxWidth: .infinity)
+                    .background(Color.white, in: Capsule())
             }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .tint(.white)
-            .foregroundStyle(Color.accentColor)
-            .controlSize(.large)
+            .buttonStyle(.plain)
             .disabled(model.working)
         }
         .padding(18)
         .background(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(Color.accentColor.gradient)
+                .fill(LinearGradient(
+                    colors: [emerald, Color(red: 0.055, green: 0.330, blue: 0.255)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                ))
         )
     }
 
@@ -300,7 +310,7 @@ private struct GalleryPackCard: View {
                             } else if index == 0 && previews.isEmpty {
                                 Image(systemName: collection.parts.first?.animated == true ? "play.square" : "square.stack")
                                     .font(.title3)
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(accentInk)
                             }
                         }
                         .aspectRatio(1, contentMode: .fit)
@@ -328,11 +338,13 @@ private struct GalleryPackCard: View {
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 if !collection.parts.isEmpty {
-                    Button("Send to…", action: openSend)
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.small)
-                        .disabled(model.working)
+                    Button(action: openSend) {
+                        Text("Send to…").foregroundStyle(.white)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .disabled(model.working)
                 }
             }
         }
@@ -398,6 +410,10 @@ private struct ProvidersSheetView: View {
     @State private var teamsRef = ""
     @State private var serverInput = ""
 
+    private var needsServerAddress: Bool {
+        !model.hasBundledServerURL && serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -433,6 +449,8 @@ private struct ProvidersSheetView: View {
                         Button(".wastickers / ZIP") {
                             onPickFile("whatsapp")
                         }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
                         .disabled(model.working)
                     }
                 } footer: {
@@ -474,6 +492,8 @@ private struct ProvidersSheetView: View {
                             Button("Sign out", role: .destructive) {
                                 Task { await model.disconnect() }
                             }
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
                             .disabled(model.working)
                         }
                     } else if let challenge = model.pendingLogin {
@@ -481,8 +501,17 @@ private struct ProvidersSheetView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         Button("Open Telegram again") { openURL(challenge.botURL) }
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.capsule)
                         Button("Cancel sign-in", role: .cancel) { model.cancelTelegramSignIn() }
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
                     } else {
+                        if needsServerAddress {
+                            Text("Set your Sticker Fiesta server address below to sign in with Telegram.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
                         Button("Connect with Telegram") {
                             Task {
                                 if let botURL = await model.startTelegramSignIn(serverInput: serverInput, onConnected: {}) {
@@ -492,7 +521,7 @@ private struct ProvidersSheetView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .buttonBorderShape(.capsule)
-                        .disabled(model.working || (!model.hasBundledServerURL && serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                        .disabled(model.working || needsServerAddress)
                     }
                 } footer: {
                     Text("Track & auto-sync Telegram sticker sets, or publish any pack in your gallery to Telegram via Send to…")
@@ -519,6 +548,8 @@ private struct ProvidersSheetView: View {
                             }
                         }
                     }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
                     .disabled(model.working || signalLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 } footer: {
                     Text("Import packs from Signal share links or export Signal Desktop creator ZIP bundles.")
@@ -559,6 +590,8 @@ private struct ProvidersSheetView: View {
                             }
                         }
                     }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
                     .disabled(model.working || discordRef.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
@@ -582,6 +615,8 @@ private struct ProvidersSheetView: View {
                             }
                         }
                     }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
                     .disabled(model.working || matrixRef.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
@@ -650,7 +685,9 @@ private struct ProvidersSheetView: View {
                             .keyboardType(.URL)
                             .textContentType(.URL)
                         Button("Save server address") {
-                            _ = model.saveServerAddress(serverInput)
+                            if model.saveServerAddress(serverInput) {
+                                serverInput = model.serverAddress
+                            }
                         }
                         .disabled(model.working)
                     } header: {
@@ -694,36 +731,41 @@ private struct SendToProviderSheet: View {
     @State private var extraTargetInput = ""
     @State private var readyDownload: SendPackResult?
 
+    private var parts: [StickerPack] {
+        model.collections.first { $0.id == collection.id }?.parts ?? []
+    }
+
+    private var telegramTargetMissing: Bool {
+        telegramTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 // Direct on-device destinations
                 Section {
-                    if collection.parts.count == 1, let single = collection.parts.first {
-                        Button {
-                            Task {
-                                await model.open(single, in: collection.id)
-                                dismiss()
-                            }
-                        } label: {
-                            HStack {
-                                Label("Add to WhatsApp", systemImage: "message.fill")
-                                Spacer()
-                                CapabilityBadge(text: "Direct", highlighted: true)
-                            }
-                        }
-                        .disabled(model.working)
-                    } else {
-                        ForEach(collection.parts) { part in
+                    ForEach(parts) { part in
+                        VStack(alignment: .leading, spacing: 8) {
                             Button {
-                                Task {
-                                    await model.open(part, in: collection.id)
-                                    dismiss()
-                                }
+                                Task { await model.open(part, in: collection.id) }
                             } label: {
-                                Label("Add \(part.title) to WhatsApp", systemImage: "message.fill")
+                                HStack {
+                                    if parts.count == 1 {
+                                        Label("Add to WhatsApp", systemImage: "message.fill")
+                                    } else {
+                                        Label("Add \(part.title) to WhatsApp", systemImage: "message.fill")
+                                    }
+                                    Spacer()
+                                    if parts.count == 1 {
+                                        CapabilityBadge(text: "Direct", highlighted: true)
+                                    }
+                                }
+                                .foregroundStyle(accentInk)
                             }
+                            .buttonStyle(.borderless)
                             .disabled(model.working)
+
+                            WhatsAppPartStatus(model: model, collectionID: collection.id, part: part)
                         }
                     }
 
@@ -736,6 +778,7 @@ private struct SendToProviderSheet: View {
                         } label: {
                             HStack {
                                 Label("Add to iMessage", systemImage: "message.badge.filled.fill")
+                                    .foregroundStyle(accentInk)
                                 Spacer()
                                 CapabilityBadge(text: "Direct", highlighted: true)
                             }
@@ -744,28 +787,39 @@ private struct SendToProviderSheet: View {
                     }
                 } header: {
                     Text("Direct on iPhone")
+                } footer: {
+                    Text("After adding a part in WhatsApp, return here and tap Mark added.")
                 }
 
                 // Publish to online providers
                 Section {
-                    HStack {
-                        TextField("OWNER_ID/pack_by_bot", text: $telegramTarget)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        Button("Telegram") {
-                            send(receiver: "telegram", target: telegramTarget, label: "Telegram")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.small)
-                        .disabled(model.working || telegramTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    TextField("OWNER_ID/pack_by_bot", text: $telegramTarget)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Telegram (Create set)") {
+                        send(receiver: "telegram", target: telegramTarget, label: "Telegram")
                     }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .disabled(model.working || telegramTargetMissing)
+
+                    Button("Telegram (Update set)") {
+                        send(receiver: "telegram-update", target: telegramTarget, label: "Telegram")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .disabled(model.working || telegramTargetMissing)
 
                     Button {
                         send(receiver: "signal", target: "", label: "Signal")
                     } label: {
                         Label("Export for Signal Desktop (ZIP)", systemImage: "bubble.left.and.bubble.right.fill")
                     }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
                     .disabled(model.working)
 
                     HStack {
@@ -775,7 +829,7 @@ private struct SendToProviderSheet: View {
                         Button("Discord") {
                             send(receiver: "discord", target: discordTarget, label: "Discord")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.borderedProminent)
                         .buttonBorderShape(.capsule)
                         .controlSize(.small)
                         .disabled(model.working || discordTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -788,7 +842,7 @@ private struct SendToProviderSheet: View {
                         Button("Matrix") {
                             send(receiver: "matrix", target: matrixTarget, label: "Matrix")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.borderedProminent)
                         .buttonBorderShape(.capsule)
                         .controlSize(.small)
                         .disabled(model.working || matrixTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -908,17 +962,45 @@ private struct SendToProviderSheet: View {
 private struct CapabilityBadge: View {
     let text: String
     var highlighted = false
+    var systemImage: String? = nil
 
     var body: some View {
-        Text(text)
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-                highlighted ? Color.accentColor : Color.accentColor.opacity(0.14),
-                in: Capsule()
-            )
-            .foregroundStyle(highlighted ? .white : Color.accentColor)
+        Group {
+            if let systemImage {
+                Label(text, systemImage: systemImage)
+            } else {
+                Text(text)
+            }
+        }
+        .font(.caption2.weight(.semibold))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(
+            highlighted ? Color.accentColor : Color.accentColor.opacity(0.14),
+            in: Capsule()
+        )
+        .foregroundStyle(highlighted ? .white : accentInk)
+    }
+}
+
+@MainActor
+private struct WhatsAppPartStatus: View {
+    @ObservedObject var model: LibraryModel
+    let collectionID: String
+    let part: StickerPack
+
+    var body: some View {
+        if part.confirmed {
+            CapabilityBadge(text: "Added", systemImage: "checkmark.circle.fill")
+        } else if part.opened {
+            Button("Mark added") {
+                Task { await model.confirmImport(part, in: collectionID) }
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
+            .disabled(model.working)
+        }
     }
 }
 
@@ -983,7 +1065,7 @@ private struct CollectionView: View {
                     } header: {
                         Text(collection.parts.count > 1 ? "WhatsApp Parts" : "WhatsApp Direct")
                     } footer: {
-                        Text("WhatsApp limits each sticker pack to 30 stickers. Sticker Fiesta splits larger sets automatically.")
+                        Text("WhatsApp limits each pack to 30 stickers. After adding each part in WhatsApp, return here and tap Mark added.")
                     }
 
                     Section {
@@ -1042,7 +1124,7 @@ private struct PackRow: View {
                         .scaledToFit()
                 } else {
                     Image(systemName: part.animated ? "play.square" : "square.stack")
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(accentInk)
                 }
             }
             .frame(width: 44, height: 44)
@@ -1053,6 +1135,7 @@ private struct PackRow: View {
                 Text("\(part.stickerCount) stickers · \(part.animated ? "Animated" : "Static")")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                WhatsAppPartStatus(model: model, collectionID: collectionID, part: part)
             }
             Spacer()
             Button(part.opened ? "Re-add" : "Add") {
@@ -1087,7 +1170,7 @@ private struct SyncStatus: View {
         } else if let notice {
             Label(notice, systemImage: "checkmark.circle.fill")
                 .font(.subheadline)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(accentInk)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))

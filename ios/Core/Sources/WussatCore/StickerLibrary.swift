@@ -148,6 +148,7 @@ public actor StickerLibrary {
             throw WussatError.failure("Animated WhatsApp Lottie (.was) packs require a Sticker Fiesta server connection to convert.")
         }
         let animated = pack.stickers.contains { StickerWebP($0.data)?.isAnimated == true }
+        let limit = animated ? 500_000 : 100_000
         var converted: [StickerPackFile.Sticker] = []
         for item in pack.stickers {
             try Task.checkCancellation()
@@ -157,6 +158,9 @@ public actor StickerLibrary {
                 webp = item.data
             } else {
                 webp = try await processor.convert(item.data, format: .still, animated: animated)
+            }
+            guard (1...limit).contains(webp.count) else {
+                throw WussatError.failure("A sticker exceeds WhatsApp’s size limit.")
             }
             converted.append(StickerPackFile.Sticker(data: webp, emojis: [item.emoji]))
         }
@@ -180,12 +184,10 @@ public actor StickerLibrary {
         }
         let assets = try assetDirectory(id)
         let cover = try Data(contentsOf: assets.appendingPathComponent(firstPart.tray))
-        var stickers: [ExportablePackFile.Sticker] = []
-        for part in collection.parts {
-            for sticker in part.stickers {
-                let bytes = try Data(contentsOf: assets.appendingPathComponent(sticker.asset))
-                stickers.append(ExportablePackFile.Sticker(data: bytes, emojis: sticker.emojis))
-            }
+        let originals = collection.parts.lazy.flatMap(\.stickers).prefix(collection.stickerCount)
+        let stickers: [ExportablePackFile.Sticker] = try originals.map { sticker in
+            let bytes = try Data(contentsOf: assets.appendingPathComponent(sticker.asset))
+            return ExportablePackFile.Sticker(data: bytes, emojis: sticker.emojis)
         }
         guard !stickers.isEmpty else {
             throw WussatError.failure("This pack has no stickers to send yet.")
@@ -310,9 +312,10 @@ public actor StickerLibrary {
                 let cover = stickers[0].asset
                 let trayName = "tray-" + cover + ".png"
                 let trayURL = assets.appendingPathComponent(trayName)
-                if !FileManager.default.fileExists(atPath: trayURL.path) {
+                let traySize = try? trayURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                if !(1...50_000).contains(traySize ?? 0) {
                     let still = try await processor.tray(from: Data(contentsOf: assets.appendingPathComponent(cover)))
-                    guard (1...50 * 1024).contains(still.count) else {
+                    guard (1...50_000).contains(still.count) else {
                         throw WussatError.failure("The cover image exceeds WhatsApp’s tray limit.")
                     }
                     try still.write(to: trayURL, options: .atomic)
@@ -415,10 +418,11 @@ public actor StickerLibrary {
         let key = identifier.map { String(format: "%02x", $0) }.joined()
         let asset = "v1-" + (animated ? "a-" : "s-") + sticker.format.rawValue + "-" + key + ".webp"
         let file = assets.appendingPathComponent(asset)
-        if !FileManager.default.fileExists(atPath: file.path) {
+        let limit = animated ? 500_000 : 100_000
+        let cachedSize = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        if !(1...limit).contains(cachedSize ?? 0) {
             let input = try await feed.fetchSticker(sticker)
             let bytes = try await processor.convert(input, format: sticker.format, animated: animated)
-            let limit = (animated ? 500 : 100) * 1024
             guard (1...limit).contains(bytes.count) else {
                 throw WussatError.failure("A converted sticker exceeds WhatsApp’s size limit.")
             }

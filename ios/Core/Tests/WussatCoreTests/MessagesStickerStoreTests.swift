@@ -39,6 +39,24 @@ final class MessagesStickerStoreTests: XCTestCase {
     }
     #endif
 
+    func testPublishingKeepsCurrentAndPreviousRevisionFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MessagesStickerStore(root: root)
+        let png = Data([137, 80, 78, 71, 13, 10, 26, 10])
+
+        try store.publish(id: "animals", title: "First", stickerCount: 1) { _ in (png, "Cat") }
+        let first = try XCTUnwrap(store.packs().first)
+        try store.publish(id: "animals", title: "Second", stickerCount: 1) { _ in (png, "Dog") }
+        let second = try XCTUnwrap(store.packs().first)
+        XCTAssertEqual(try Data(contentsOf: store.file(for: 0, in: first)), png)
+
+        try store.publish(id: "animals", title: "Third", stickerCount: 1) { _ in (png, "Owl") }
+        XCTAssertEqual(try store.packs().map(\.title), ["Third"])
+        XCTAssertEqual(try Data(contentsOf: store.file(for: 0, in: second)), png)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.file(for: 0, in: first).path))
+    }
+
     func testFailedReplacementKeepsPublishedPackAndItsFiles() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

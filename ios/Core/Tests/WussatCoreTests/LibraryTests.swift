@@ -229,6 +229,22 @@ final class LibraryTests: XCTestCase {
         XCTAssertTrue(remaining.isEmpty)
     }
 
+    func testSmallPackExportExcludesWhatsAppPadding() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        for count in 1...2 {
+            let url = try filePack(in: root, stickerCount: count)
+            let collection = try await library.importFile(url)
+            XCTAssertEqual(collection.parts.map(\.stickerCount), [3])
+
+            let data = try await library.exportPackData(in: collection.id)
+            let export = try StickerPackFile.parse(data)
+            XCTAssertEqual(export.stickers.count, count)
+            XCTAssertEqual(export.stickers.map(\.emojis), Array([["😀", "👍"], ["🙂"]].prefix(count)))
+        }
+    }
+
     func testInvalidFileReplacementLeavesLastSuccessfulRevision() async throws {
         let root = temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
