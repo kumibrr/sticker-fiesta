@@ -34,7 +34,8 @@ function serializeExport(store: FiestaStore, record: ExportRecord | null) {
 }
 
 function serializeTracked(store: FiestaStore, item: TrackedPack) {
-  const { chat_id, last_digest, last_notified_digest, last_export_token, title, created_at, ...metadata } = item;
+  const { chat_id, last_digest, last_notified_digest, last_notified_parts, last_export_token,
+    title, created_at, ...metadata } = item;
   return {
     ...metadata,
     title: title || item.reference,

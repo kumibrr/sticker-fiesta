@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,6 +68,7 @@ class FakeBotClient implements BotClient {
   offsets: number[] = [];
   messages: { chatId: number | string; text: string; replyTo?: number }[] = [];
   documents: { chatId: number | string; filename: string; data: Buffer; caption?: string; replyTo?: number }[] = [];
+  failNextDocument?: string;
 
   getUpdates(offset = 0) {
     this.offsets.push(offset);
@@ -79,6 +80,10 @@ class FakeBotClient implements BotClient {
   }
 
   sendDocument(chatId: number | string, filename: string, data: Buffer, caption?: string, replyTo?: number) {
+    if (filename === this.failNextDocument) {
+      this.failNextDocument = undefined;
+      throw new Error("Telegram is temporarily unavailable");
+    }
     this.documents.push({ chatId, filename, data, caption, replyTo });
   }
 }
@@ -181,33 +186,92 @@ test("Telegram supports tracking, manual sync, automatic delivery, listing and u
   assert.deepEqual(store.listTracked({ chatId: "555" }), []);
 });
 
-test("Telegram retries a failed tracked document delivery on the next bot sync", async (t) => {
+test("Telegram retries only the failed part of a tracked export after restart", async (t) => {
   const pack = await makePack("Retry Pack", 31);
   const store = await makeStore(t, { readPack: () => pack });
   const item = store.addTracked("telegram", "RetryPack", "whatsapp", { chatId: "555" });
   const client = new FakeBotClient();
-  const sendDocument = client.sendDocument.bind(client);
-  let fail = true;
-  client.sendDocument = (...args) => {
-    if (fail && args[1].endsWith("-part-02.wastickers")) throw new Error("Telegram is temporarily unavailable");
-    sendDocument(...args);
-  };
-  const bot = new StickerFiestaBot(store, client);
-  await bot.checkAllAndNotify();
+  client.failNextDocument = "Retry-Pack-part-02.wastickers";
+  await new StickerFiestaBot(store, client).handleUpdate(update({ text: "/sync" }));
   assert.deepEqual(client.documents.map((file) => file.filename), ["Retry-Pack-part-01.wastickers"]);
-  const exportToken = store.getTracked(item.id)?.last_export_token;
-  fail = false;
+  assert.match(client.messages.at(-1)?.text ?? "", /0 updated, 1 failed/);
+  const pending = store.getTracked(item.id)!;
+  assert.ok(pending.last_export_token);
+  assert.equal(pending.last_notified_digest, "");
+
   const restarted = new FiestaStore(store.root, { readPack: () => pack });
   try {
-    await new StickerFiestaBot(restarted, client).handleUpdate(update({ text: "/sync" }));
-    assert.ok(client.documents.some((file) => file.filename === "Retry-Pack-part-02.wastickers"));
-    assert.equal(restarted.getTracked(item.id)?.last_export_token, exportToken);
+    const bot = new StickerFiestaBot(restarted, client);
+    await bot.handleUpdate(update({ text: "/sync" }));
+    assert.deepEqual(client.documents.map((file) => file.filename), [
+      "Retry-Pack-part-01.wastickers", "Retry-Pack-part-02.wastickers",
+    ]);
+    assert.match(client.documents[1].caption ?? "", /Part 2\/2/);
+    const delivered = restarted.getTracked(item.id)!;
+    assert.equal(delivered.last_export_token, pending.last_export_token);
+    assert.equal(delivered.last_notified_digest, pending.last_digest);
+
+    await bot.handleUpdate(update({ text: "/sync" }));
+    assert.equal(client.documents.length, 2);
+    assert.match(client.messages.at(-1)?.text ?? "", /0 updated/);
   } finally {
     restarted.close();
   }
-  const count = client.documents.length;
+});
+
+test("Telegram sends every part of a new revision after a partial delivery", async (t) => {
+  let pack = await makePack("Revision Pack", 31);
+  const store = await makeStore(t, { readPack: () => pack });
+  const item = store.addTracked("telegram", "RevisionPack", "whatsapp", { chatId: "555" });
+  const client = new FakeBotClient();
+  client.failNextDocument = "Revision-Pack-part-02.wastickers";
+  const bot = new StickerFiestaBot(store, client);
+  await bot.handleUpdate(update({ text: "/sync" }));
+  assert.deepEqual(client.documents.map((file) => file.filename), ["Revision-Pack-part-01.wastickers"]);
+  const previousToken = store.getTracked(item.id)?.last_export_token;
+  assert.ok(previousToken);
+
+  pack = await makePack("Revision Pack", 32);
   await bot.checkAllAndNotify();
-  assert.equal(client.documents.length, count);
+  const delivered = store.getTracked(item.id)!;
+  assert.ok(delivered.last_export_token);
+  assert.notEqual(delivered.last_export_token, previousToken);
+  assert.equal(delivered.last_notified_digest, delivered.last_digest);
+  assert.deepEqual(client.documents.slice(1).map((file) => file.filename), [
+    "Revision-Pack-part-01.wastickers", "Revision-Pack-part-02.wastickers",
+  ]);
+  assert.match(client.documents[1].caption ?? "", /Part 1\/2 · 32 stickers/);
+  assert.match(client.documents[2].caption ?? "", /Part 2\/2 · 32 stickers/);
+});
+
+test("Telegram warns once about an oversized tracked part and retries only failed uploads", async (t) => {
+  const pack = await makePack("Oversized Pack", 61);
+  const directory = await temporaryDirectory(t);
+  const oversized = join(directory, "pack-01.wastickers");
+  await writeFile(oversized, "");
+  await truncate(oversized, 51 * 1024 * 1024);
+  await writeFile(join(directory, "pack-02.wastickers"), "part two");
+  await writeFile(join(directory, "pack-03.wastickers"), "part three");
+  const store = await makeStore(t, {
+    readPack: () => pack,
+    executeTransfer: () => [{ directory, changed: true }, null],
+  });
+  const item = store.addTracked("telegram", "OversizedPack", "whatsapp", { chatId: "555" });
+  const client = new FakeBotClient();
+  client.failNextDocument = "Oversized-Pack-part-03.wastickers";
+  const bot = new StickerFiestaBot(store, client);
+
+  await bot.handleUpdate(update({ text: "/sync" }));
+  assert.deepEqual(client.documents.map((file) => file.filename), ["Oversized-Pack-part-02.wastickers"]);
+  assert.match(client.messages.at(-1)?.text ?? "", /0 updated, 1 failed/);
+  await bot.handleUpdate(update({ text: "/sync" }));
+  await bot.checkAllAndNotify();
+
+  assert.deepEqual(client.documents.map((file) => file.filename), [
+    "Oversized-Pack-part-02.wastickers", "Oversized-Pack-part-03.wastickers",
+  ]);
+  assert.equal(client.messages.filter(({ text }) => text.includes("50 MB bot upload limit")).length, 1);
+  assert.equal(store.getTracked(item.id)?.last_notified_digest, "");
 });
 
 test("older tracker databases migrate without discarding pending Telegram deliveries", async (t) => {
@@ -219,8 +283,9 @@ test("older tracker databases migrate without discarding pending Telegram delive
   const initial = await original.syncTracked(item.id, { generatePreviews: false });
   original.close();
   const db = new DatabaseSync(original.dbPath);
-  if (db.prepare("PRAGMA table_info(tracked_packs)").all().some(({ name }) => name === "last_notified_digest")) {
-    db.exec("ALTER TABLE tracked_packs DROP COLUMN last_notified_digest");
+  const columns = new Set(db.prepare("PRAGMA table_info(tracked_packs)").all().map(({ name }) => name));
+  for (const name of ["last_notified_digest", "last_notified_parts"]) {
+    if (columns.has(name)) db.exec(`ALTER TABLE tracked_packs DROP COLUMN ${name}`);
   }
   db.close();
 
@@ -233,6 +298,45 @@ test("older tracker databases migrate without discarding pending Telegram delive
     assert.equal(migrated.getTracked(item.id)?.last_export_token, initial.export?.token);
     await bot.checkAllAndNotify();
     assert.equal(client.documents.length, 1);
+  } finally {
+    migrated.close();
+  }
+});
+
+test("adding part progress preserves pending and completed tracked notifications", async (t) => {
+  const root = await temporaryDirectory(t);
+  const pack = await makePack("Legacy Multipart", 31);
+  const deps = { readPack: () => pack };
+  const original = new FiestaStore(root, deps);
+  const pending = original.addTracked("telegram", "LegacyMultipart", "whatsapp", { chatId: "555" });
+  const complete = original.addTracked("telegram", "LegacyMultipart", "whatsapp", { chatId: "556" });
+  const pendingSync = await original.syncTracked(pending.id, { generatePreviews: false });
+  const completeSync = await original.syncTracked(complete.id, { generatePreviews: false });
+  assert.ok(pendingSync.export);
+  assert.ok(completeSync.export);
+  original.markTrackedNotified(complete.id, completeSync.export.token);
+  original.close();
+
+  const db = new DatabaseSync(original.dbPath);
+  if (db.prepare("PRAGMA table_info(tracked_packs)").all().some(({ name }) => name === "last_notified_parts")) {
+    db.exec("ALTER TABLE tracked_packs DROP COLUMN last_notified_parts");
+  }
+  db.close();
+
+  const migrated = new FiestaStore(root, deps);
+  try {
+    const client = new FakeBotClient();
+    client.failNextDocument = "Legacy-Multipart-part-02.wastickers";
+    const bot = new StickerFiestaBot(migrated, client);
+    await bot.handleUpdate(update({ text: "/sync" }));
+    await bot.checkAllAndNotify();
+    assert.deepEqual(client.documents.map(({ chatId, filename }) => [chatId, filename]), [
+      [555, "Legacy-Multipart-part-01.wastickers"], [555, "Legacy-Multipart-part-02.wastickers"],
+    ]);
+    const delivered = migrated.getTracked(pending.id)!;
+    assert.equal(delivered.last_export_token, pendingSync.export.token);
+    assert.equal(delivered.last_notified_digest, delivered.last_digest);
+    assert.equal(migrated.getTracked(complete.id)?.last_notified_digest, completeSync.export.digest);
   } finally {
     migrated.close();
   }

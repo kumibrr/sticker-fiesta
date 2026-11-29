@@ -6,7 +6,7 @@ import { TransferError } from "./model.ts";
 import { getTelegramToken, telegramCall } from "./providers/telegram.ts";
 import { detectSource, PROVIDERS, RECEIVER_CATALOG } from "./registry.ts";
 import { FiestaStore } from "./tracker.ts";
-import type { ExportRecord, SyncResult } from "./tracker.ts";
+import type { ExportRecord, SyncResult, TrackedPack, TrackedPartStatus } from "./tracker.ts";
 
 const POLL_TIMEOUT_SECONDS = 25;
 const MAX_BOT_UPLOAD_BYTES = 49 * 1024 * 1024;
@@ -138,7 +138,8 @@ export class StickerFiestaBot {
     this.defaultReceiver = defaultReceiver;
   }
 
-  private async deliverExport(chatId: ChatId, record: ExportRecord, prefix = "", replyTo?: number): Promise<boolean> {
+  private async deliverExport(chatId: ChatId, record: ExportRecord, prefix = "", replyTo?: number,
+    tracked?: TrackedPack): Promise<boolean> {
     if (record.publish_result) {
       await this.client.sendMessage(chatId,
         `${prefix}${record.title} (${record.sticker_count} stickers) published to ${record.receiver}:\n${record.publish_result}`, replyTo);
@@ -149,11 +150,16 @@ export class StickerFiestaBot {
       return false;
     }
     const total = record.files.length;
+    const parts = JSON.parse(tracked?.last_notified_parts ?? "{}") as Partial<Record<number, TrackedPartStatus>>;
     let complete = true;
     for (const [index, file] of record.files.entries()) {
+      if (parts[index] === "sent") continue;
       if (file.size > MAX_BOT_UPLOAD_BYTES) {
-        await this.client.sendMessage(chatId, `${file.download_name} exceeds Telegram's 50 MB bot upload limit.`, replyTo);
         complete = false;
+        if (parts[index] !== "warned") {
+          await this.client.sendMessage(chatId, `${file.download_name} exceeds Telegram's 50 MB bot upload limit.`, replyTo);
+          if (tracked && !this.store.recordTrackedPartStatus(tracked.id, record.token, index, "warned")) return false;
+        }
         continue;
       }
       const data = await readFile(file.path);
@@ -164,6 +170,7 @@ export class StickerFiestaBot {
           ? `${prefix}${record.title} (${record.sticker_count} stickers total)\nOpen in Sticker Fiesta (iPhone/Android) → Add to WhatsApp.`
           : `${prefix}${record.title} — ${part}${record.receiver} export (${record.sticker_count} stickers).`;
       await this.client.sendDocument(chatId, file.download_name, data, caption, index === 0 ? replyTo : undefined);
+      if (tracked && !this.store.recordTrackedPartStatus(tracked.id, record.token, index, "sent")) return false;
     }
     return complete;
   }
@@ -176,7 +183,7 @@ export class StickerFiestaBot {
         current.last_notified_digest === current.last_digest) return false;
     this.notifying.add(id);
     try {
-      if (!await this.deliverExport(chatId, record, prefix, replyTo)) return false;
+      if (!await this.deliverExport(chatId, record, prefix, replyTo, current)) return false;
       this.store.markTrackedNotified(id, record.token);
       return true;
     } finally {

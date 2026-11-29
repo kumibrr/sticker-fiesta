@@ -41,6 +41,8 @@ export interface ExportRecord extends ExportRow {
   files: ExportFile[];
 }
 
+export type TrackedPartStatus = "sent" | "warned";
+
 export interface TrackedPack {
   id: number;
   source: string;
@@ -51,6 +53,7 @@ export interface TrackedPack {
   chat_id: string | null;
   last_digest: string;
   last_notified_digest: string;
+  last_notified_parts: string;
   last_export_token: string | null;
   last_publish_result: string | null;
   sticker_count: number;
@@ -202,6 +205,7 @@ export class FiestaStore {
         chat_id TEXT,
         last_digest TEXT NOT NULL DEFAULT '',
         last_notified_digest TEXT NOT NULL DEFAULT '',
+        last_notified_parts TEXT NOT NULL DEFAULT '{}',
         last_export_token TEXT,
         last_publish_result TEXT,
         sticker_count INTEGER NOT NULL DEFAULT 0,
@@ -234,8 +238,12 @@ export class FiestaStore {
     `);
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      if (!this.db.prepare("PRAGMA table_info(tracked_packs)").all().some(({ name }) => name === "last_notified_digest")) {
+      const trackedColumns = new Set(this.db.prepare("PRAGMA table_info(tracked_packs)").all().map(({ name }) => name));
+      if (!trackedColumns.has("last_notified_digest")) {
         this.db.exec("ALTER TABLE tracked_packs ADD COLUMN last_notified_digest TEXT NOT NULL DEFAULT ''");
+      }
+      if (!trackedColumns.has("last_notified_parts")) {
+        this.db.exec("ALTER TABLE tracked_packs ADD COLUMN last_notified_parts TEXT NOT NULL DEFAULT '{}'");
       }
       if (!this.db.prepare("PRAGMA table_info(auth_sessions)").all().some(({ name }) => name === "expires_at")) {
         this.db.exec("ALTER TABLE auth_sessions ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0");
@@ -487,6 +495,14 @@ export class FiestaStore {
     return (this.db.prepare("SELECT * FROM tracked_packs WHERE id = ?").get(id) as unknown as TrackedPack) ?? null;
   }
 
+  recordTrackedPartStatus(id: number, exportToken: string, index: number, status: TrackedPartStatus): boolean {
+    const result = this.db.prepare(`
+      UPDATE tracked_packs SET last_notified_parts = json_patch(last_notified_parts, ?)
+      WHERE id = ? AND last_export_token = ? AND chat_id != ''
+    `).run(JSON.stringify({ [index]: status }), id, exportToken);
+    return Number(result.changes) > 0;
+  }
+
   markTrackedNotified(id: number, exportToken: string): void {
     this.db.prepare(`
       UPDATE tracked_packs SET last_notified_digest = last_digest
@@ -537,7 +553,8 @@ export class FiestaStore {
       const record = await this.saveExport(pack, source, reference, receiver, target, delivery, published, { generatePreviews });
       this.db.prepare(`
         UPDATE tracked_packs SET title = ?, last_digest = ?, last_export_token = ?, last_publish_result = ?,
-          sticker_count = ?, last_checked_at = ?, last_changed_at = ?, last_error = '' WHERE id = ?
+          last_notified_parts = '{}', sticker_count = ?, last_checked_at = ?, last_changed_at = ?, last_error = ''
+        WHERE id = ?
       `).run(pack.title, newDigest, record.token, published, pack.stickers.length, now, now, id);
       const tracked = this.getTracked(id);
       return { tracked: tracked ?? item, changed: Boolean(tracked), export: tracked ? record : null, error: "" };
