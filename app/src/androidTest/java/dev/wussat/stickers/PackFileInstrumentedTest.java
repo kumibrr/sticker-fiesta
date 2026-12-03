@@ -499,10 +499,10 @@ public class PackFileInstrumentedTest {
                 .setPackage(context.getPackageName()).setType("text/plain"), PackageManager.MATCH_DEFAULT_ONLY));
     }
 
-    @Test public void networkPolicyAllowsLocalCleartextOnly() {
+    @Test public void networkPolicyAllowsLocalCleartextOnlyInDebugBuilds() {
         var policy = NetworkSecurityPolicy.getInstance();
         for (String host : new String[]{"localhost", "127.0.0.1", "10.0.2.2"}) {
-            assertTrue(host, policy.isCleartextTrafficPermitted(host));
+            assertEquals(host, BuildConfig.DEBUG, policy.isCleartextTrafficPermitted(host));
         }
         assertFalse(policy.isCleartextTrafficPermitted("stickers.example.com"));
         assertFalse(policy.isCleartextTrafficPermitted("subdomain.localhost"));

@@ -472,11 +472,12 @@ function renderWebPage(requireAuth: boolean, accountPage: boolean, syncIntervalM
               </div>
               <div>
                 <label for="upload-source">Upload format</label>
-                <select id="upload-source">
+                <select id="upload-source" aria-describedby="upload-format-note">
                   <option value="files">Sticker file or archive</option>
-                  <option value="whatsapp">WhatsApp chat export ZIP</option>
+                  <option value="whatsapp">WhatsApp pack or chat export</option>
                   <option value="line">LINE creator ZIP</option>
                 </select>
+                <div class="field-note" id="upload-format-note">For WhatsApp, choose a .wastickers file, a creator ZIP with its pack manifest, or a chat export ZIP with media.</div>
               </div>
             </div>
           </div>

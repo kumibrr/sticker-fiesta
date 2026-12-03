@@ -108,8 +108,11 @@ Open the resulting `pack.stickerfiesta` from `exports/transfers/` with Sticker F
 
 1. Install a signed build of Sticker Fiesta or use **Sticker-Fiesta-Preview.apk** to test this checkout alongside it. Sticker Fiesta supports 64-bit Android 8.0 and later. Install WhatsApp or WhatsApp Business on the same device.
 2. Sign in under **Settings → Telegram account**, then tap **Start** in the Sticker Fiesta Telegram bot. Use **Settings → Sticker Fiesta server** to change the server on builds that let you choose an address. To bundle a default server, pass `-PstickerFiestaServerUrl=https://your-server.example.com` to Gradle.
+
 3. Use **Get from Telegram** to paste a set link such as `https://t.me/addstickers/HotCherry`. You can also share a Telegram pack link or a Discord server, channel, or server message link to Sticker Fiesta. Use **Import file** to open a local pack.
 4. Open **Send to… → Add to WhatsApp** on the pack. If both WhatsApp apps are installed, choose the one you want. For a split pack, select a numbered part and confirm **Add** in WhatsApp. When you return, Sticker Fiesta shows the confirmed sticker count and offers a button for the first part WhatsApp reports as missing. If you leave Sticker Fiesta partway through, use **Resume WhatsApp import** on the pack to check progress again.
+
+Android release builds require HTTPS for the server address. Android debug builds also allow HTTP on `localhost`, `127.0.0.1`, and the Android emulator host alias `10.0.2.2` for local development.
 
 To try a split import, open [Fiesta Tickets](assets/release-demo/Fiesta-Tickets.stickerfiesta) on Android and add Part 2 first. The picker should show **3 of 31 stickers added to WhatsApp** before you add Part 1.
 

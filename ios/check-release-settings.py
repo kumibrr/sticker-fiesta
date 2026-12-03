@@ -238,8 +238,11 @@ def check_archive(archive):
         elif info[MESSAGES] is not None and info[MESSAGES].get(APP_GROUP_PLIST_KEY) != group:
             errors.append(f"{MESSAGES}: {APP_GROUP_PLIST_KEY} must match the archived app.")
 
-    if read_plist(app / "PrivacyInfo.xcprivacy") is None:
+    manifest = read_plist(app / "PrivacyInfo.xcprivacy")
+    if manifest is None:
         errors.append(f"{APP}: the archive is missing a readable PrivacyInfo.xcprivacy.")
+    elif manifest != read_plist(IOS_DIR / "Wussat/PrivacyInfo.xcprivacy"):
+        errors.append(f"{APP}: the archive must contain the current PrivacyInfo.xcprivacy.")
     source_policy = IOS_DIR.parent / "assets/privacy/PrivacyPolicy.html"
     try:
         policy_matches = (app / source_policy.name).read_bytes() == source_policy.read_bytes()

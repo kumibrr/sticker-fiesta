@@ -34,8 +34,11 @@ final class SyncEngine {
     }
 
     static String bundledServerUrl() {
-        String raw = BuildConfig.SERVER_URL == null ? "" : BuildConfig.SERVER_URL.trim();
-        if (raw.isEmpty()) return "";
+        return usableServerUrl(BuildConfig.SERVER_URL);
+    }
+
+    private static String usableServerUrl(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "";
         try {
             return ServerClient.normalizeServerUrl(raw);
         } catch (IllegalArgumentException ignored) {
@@ -46,7 +49,7 @@ final class SyncEngine {
     static synchronized String lastServerUrl(Context context) {
         String bundled = bundledServerUrl();
         if (!bundled.isEmpty()) return bundled;
-        return preferences(context).getString("server_url", "");
+        return usableServerUrl(preferences(context).getString("server_url", ""));
     }
 
     static synchronized void saveServerUrl(Context context, String serverUrl) throws IOException {
@@ -70,7 +73,7 @@ final class SyncEngine {
 
     static synchronized Session session(Context context) {
         SharedPreferences prefs = preferences(context);
-        String url = prefs.getString("server_url", "");
+        String url = usableServerUrl(prefs.getString("server_url", ""));
         String token = prefs.getString("session_token", "");
         String display = prefs.getString("session_display_name", "");
         if (url.isEmpty() || token.isEmpty()) {

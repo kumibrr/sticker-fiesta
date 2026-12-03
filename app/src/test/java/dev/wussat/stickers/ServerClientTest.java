@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.*;
+import static org.junit.Assume.assumeTrue;
 
 public class ServerClientTest {
     @Rule public final TemporaryFolder temporary = new TemporaryFolder();
@@ -26,7 +27,7 @@ public class ServerClientTest {
     @Test public void normalizesAndValidatesServerUrls() {
         assertEquals("https://stickers.example.com", ServerClient.normalizeServerUrl("https://stickers.example.com/"));
         assertEquals("https://stickers.example.com:8765", ServerClient.normalizeServerUrl("stickers.example.com:8765/"));
-        assertEquals("http://127.0.0.1:8765/api", ServerClient.normalizeServerUrl("http://127.0.0.1:8765/api/"));
+        assertEquals("https://127.0.0.1:8765/api", ServerClient.normalizeServerUrl("https://127.0.0.1:8765/api/"));
         assertThrows(IllegalArgumentException.class, () -> ServerClient.normalizeServerUrl("   "));
         assertThrows(IllegalArgumentException.class, () -> ServerClient.normalizeServerUrl("ftp://stickers.example.com"));
     }
@@ -45,7 +46,7 @@ public class ServerClientTest {
     }
 
     @Test public void distinguishesAnEmptyProviderCatalogFromAnInvalidResponse() throws Exception {
-        try (MockWebServer server = new MockWebServer()) {
+        try (MockWebServer server = localHttpFixture()) {
             server.enqueue(new MockResponse().setBody("{}"));
             server.enqueue(new MockResponse().setBody("{\"receivers\":[]}"));
             var client = new ServerClient(server.url("/").toString(), "");
@@ -55,7 +56,7 @@ public class ServerClientTest {
     }
 
     @Test public void providerCatalogPreservesSourceInstructionsAndAvailability() throws Exception {
-        try (MockWebServer server = new MockWebServer()) {
+        try (MockWebServer server = localHttpFixture()) {
             server.enqueue(new MockResponse().setBody("""
                     {"sources":[{"id":"fixture-source","label":"Fixture source","hint":"Pack ID",
                                  "description":"Use the pack ID shown in your project.","configured":false}],"receivers":[]}
@@ -72,7 +73,7 @@ public class ServerClientTest {
     }
 
     @Test public void fileExportsComeFromDownloadReceiversWithoutDuplicatingTheOfflineBackup() throws Exception {
-        try (MockWebServer server = new MockWebServer()) {
+        try (MockWebServer server = localHttpFixture()) {
             server.enqueue(new MockResponse().setBody("""
                     {"receivers":[
                       {"id":"needs-key","label":"Needs key","category":"download","configured":false},
@@ -102,15 +103,21 @@ public class ServerClientTest {
         }
     }
 
-    @Test public void allowsCleartextOnlyForLocalHosts() {
+    @Test public void allowsLocalCleartextOnlyInDebugBuilds() {
         for (String host : List.of("localhost", "127.0.0.1", "10.0.2.2")) {
             String url = "http://" + host + ":8765";
-            assertEquals(url, ServerClient.normalizeServerUrl(url));
+            if (BuildConfig.DEBUG) {
+                assertEquals(url, ServerClient.normalizeServerUrl(url));
+            } else {
+                var error = assertThrows(IllegalArgumentException.class, () -> ServerClient.normalizeServerUrl(url));
+                assertEquals("Use https:// for your Sticker Fiesta server.", error.getMessage());
+            }
         }
         for (String host : List.of("stickers.example.com", "192.168.1.1", "localhost.example.com", "[::1]")) {
             var error = assertThrows(IllegalArgumentException.class,
                     () -> ServerClient.normalizeServerUrl("http://" + host));
-            assertEquals("Use https:// for remote servers (http:// is allowed for localhost only).",
+            assertEquals(BuildConfig.DEBUG ? "Use https:// for remote servers (http:// is allowed for localhost only)."
+                            : "Use https:// for your Sticker Fiesta server.",
                     error.getMessage());
         }
     }
@@ -201,7 +208,7 @@ public class ServerClientTest {
     }
 
     @Test public void authenticatesConversionsAndUploadsAndForwardsWhatsAppSource() throws Exception {
-        try (MockWebServer server = new MockWebServer()) {
+        try (MockWebServer server = localHttpFixture()) {
             String conversion = "{\"files\":[{\"url\":\"/api/file\"}]}";
             String publication = "{\"publish_result\":\"https://t.me/addstickers/cats_by_bot\"}";
             for (String response : List.of(conversion, "pack", conversion, "pack", publication, conversion, "pack")) {
@@ -235,7 +242,7 @@ public class ServerClientTest {
     }
 
     @Test public void forwardsPackBytesBeforeTheServerFinishesTheResponse() throws Exception {
-        try (MockWebServer server = new MockWebServer()) {
+        try (MockWebServer server = localHttpFixture()) {
             server.enqueue(new MockResponse().setBody("{\"files\":[{\"url\":\"/pack\"}]}"));
             server.enqueue(new MockResponse().setBody("ab").throttleBody(1, 1, TimeUnit.SECONDS));
             var writes = new ArrayList<Integer>();
@@ -253,7 +260,7 @@ public class ServerClientTest {
     }
 
     @Test public void rejectsOversizedAndIncompleteDownloads() throws Exception {
-        try (MockWebServer server = new MockWebServer()) {
+        try (MockWebServer server = localHttpFixture()) {
             String conversion = "{\"files\":[{\"url\":\"/pack\"}]}";
             server.enqueue(new MockResponse().setBody(conversion));
             server.enqueue(new MockResponse().setBody("x").setHeader("Content-Length", PackFile.MAX_FILE_BYTES + 1));
@@ -270,7 +277,7 @@ public class ServerClientTest {
     }
 
     @Test public void asksToCheckTheDestinationWhenPublicationCannotBeConfirmed() throws Exception {
-        try (MockWebServer server = new MockWebServer()) {
+        try (MockWebServer server = localHttpFixture()) {
             server.enqueue(new MockResponse().setResponseCode(504).setBody("<h1>Gateway timeout</h1>"));
             server.enqueue(new MockResponse().setResponseCode(502).setBody("{\"error\":\"Bad gateway.\"}"));
             server.enqueue(new MockResponse().setBody("{}"));
@@ -291,7 +298,7 @@ public class ServerClientTest {
     }
 
     @Test public void surfacesMissingExportsAndKeepsDownloadLinksWithProviderReports() throws Exception {
-        try (MockWebServer server = new MockWebServer()) {
+        try (MockWebServer server = localHttpFixture()) {
             server.enqueue(new MockResponse().setBody("{}"));
             server.enqueue(new MockResponse().setBody("""
                     {"publish_result":"Uploaded 28 of 31 stickers.","bundle_url":"/exports/copy.zip"}
@@ -308,7 +315,7 @@ public class ServerClientTest {
     }
 
     @Test public void treatsNullableUserFieldsAndServerErrorsAsMissing() throws Exception {
-        try (MockWebServer server = new MockWebServer()) {
+        try (MockWebServer server = localHttpFixture()) {
             server.enqueue(new MockResponse().setBody("""
                     {"status":"approved","session_token":"token","user":{"id":7,"username":null,"name":null}}
                     """));
@@ -324,7 +331,7 @@ public class ServerClientTest {
     }
 
     @Test public void deletesAnAccountWithItsBearerTokenAndSurfacesRetryableErrors() throws Exception {
-        try (MockWebServer server = new MockWebServer()) {
+        try (MockWebServer server = localHttpFixture()) {
             server.enqueue(new MockResponse().setResponseCode(409).setBody("{\"error\":\"Transfer in progress.\"}"));
             server.enqueue(new MockResponse().setBody("{\"deleted\":true}"));
             var client = new ServerClient(server.url("/").toString(), "token");
@@ -339,6 +346,11 @@ public class ServerClientTest {
                 assertEquals("Bearer token", request.getHeader("Authorization"));
             }
         }
+    }
+
+    private static MockWebServer localHttpFixture() {
+        assumeTrue("The HTTP fixture uses the debug-only loopback exception.", BuildConfig.DEBUG);
+        return new MockWebServer();
     }
 
     private static RecordedRequest assertRequest(MockWebServer server, String path, String authorization) throws Exception {

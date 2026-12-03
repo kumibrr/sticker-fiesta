@@ -150,9 +150,13 @@ final class ServerClient {
             throw new IllegalArgumentException("Enter a valid http:// or https:// server address.");
         }
         host = host.toLowerCase(Locale.ROOT);
-        if ("http".equals(scheme) && !"localhost".equals(host) && !"127.0.0.1".equals(host)
-                && !"10.0.2.2".equals(host)) {
-            throw new IllegalArgumentException("Use https:// for remote servers (http:// is allowed for localhost only).");
+        if ("http".equals(scheme)) {
+            if (!BuildConfig.DEBUG) {
+                throw new IllegalArgumentException("Use https:// for your Sticker Fiesta server.");
+            }
+            if (!"localhost".equals(host) && !"127.0.0.1".equals(host) && !"10.0.2.2".equals(host)) {
+                throw new IllegalArgumentException("Use https:// for remote servers (http:// is allowed for localhost only).");
+            }
         }
         String path = parsed.getRawPath() == null ? "" : parsed.getRawPath();
         while (path.endsWith("/")) {

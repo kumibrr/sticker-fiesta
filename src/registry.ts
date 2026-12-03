@@ -87,7 +87,7 @@ function artworkInfo(id: string, label: string, description: string) {
 }
 
 export const RECEIVER_CATALOG = [
-  downloadInfo("whatsapp", "WhatsApp (.wastickers)", "Pack files with up to 30 stickers per part.",
+  downloadInfo("whatsapp", "WhatsApp (.wastickers)", "Large packs download as numbered parts with up to 30 stickers each.",
     "Open the .wastickers files in Sticker Maker or Sticker Maker Studio, then add each pack in WhatsApp.", "whatsapp"),
   downloadInfo("mobile", "Sticker Fiesta App (.stickerfiesta)", "One collection for Sticker Fiesta on iPhone or Android.",
     "Use Import file in Sticker Fiesta to open the .stickerfiesta file on your phone. Then choose Send to… on the saved pack.", "whatsapp"),

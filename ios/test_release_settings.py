@@ -231,6 +231,12 @@ class ReleaseArchiveTests(unittest.TestCase):
         self.assertIn(WIDGET, errors)
         self.assertIn("PrivacyInfo.xcprivacy", errors)
 
+    def test_requires_the_current_bundled_privacy_manifest(self):
+        manifest = plistlib.loads(self.manifest.read_bytes())
+        manifest["NSPrivacyCollectedDataTypes"] = []
+        self.manifest.write_bytes(plistlib.dumps(manifest))
+        self.assertIn("must contain the current PrivacyInfo.xcprivacy", "\n".join(self.check()))
+
     def test_requires_the_current_bundled_privacy_policy(self):
         self.policy.write_text("Old privacy policy")
         self.assertIn("PrivacyPolicy.html", "\n".join(self.check()))
