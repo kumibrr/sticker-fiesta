@@ -25,7 +25,7 @@ node src/cli.ts telegram-bot --allowed-users 123456789
 
 For public HTTPS hosting, use `serve` or set `STICKER_FIESTA_REQUIRE_AUTH=1` when running `web` with a separate bot. Configure the reverse proxy to preserve the public `Host` header for browser requests. [Caddy reverse proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#defaults) · [NGINX proxy headers](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header)
 
-The web server serves the privacy policy at `/privacy` without sign-in. Use its public HTTPS URL in the store listings. [Privacy policy](docs/PRIVACY.md)
+The web server serves `/privacy` and `/support` without sign-in. Use their public HTTPS URLs for the store listings. Set `STICKER_FIESTA_SUPPORT_EMAIL` to show the support address on `/support`. [Privacy policy](docs/PRIVACY.md)
 
 For deployment checks, use `/api/health` to check that HTTP is responding. Use `/api/ready` to check whether a deployment that requires sign-in has seen a successful Telegram poll in the past two minutes. Readiness returns HTTP 503 when that poll is missing or stale.
 
@@ -48,7 +48,7 @@ Set `STICKER_FIESTA_HOST` to the hostname and `TELEGRAM_BOT_TOKEN` to the BotFat
 docker compose --env-file deploy/.env -f deploy/compose.yaml up -d --build
 ```
 
-Open `/privacy` and `/account` at the HTTPS hostname while signed out. Check that `/api/ready` returns HTTP 200 after the bot starts polling. The web server and database stay inside the Docker network, and Caddy serves the public ports.
+Open `/support`, `/privacy`, and `/account` at the HTTPS hostname while signed out. Check that `/support` shows your contact address and that `/api/ready` returns HTTP 200 after the bot starts polling. The web server and database stay inside the Docker network, and Caddy serves the public ports.
 
 The `server-data` volume holds the SQLite database and saved packs. Preserve the named volumes when updating. Keep Caddy’s data volume so it can retain its certificates.
 

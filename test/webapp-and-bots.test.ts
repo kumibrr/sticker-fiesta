@@ -704,6 +704,36 @@ test("the web app serves its privacy policy without sign-in or a bot", async (t)
   }
 });
 
+test("the web app serves public support and only shows a configured support email", async (t) => {
+  const saved = process.env.STICKER_FIESTA_SUPPORT_EMAIL;
+  t.after(() => {
+    if (saved === undefined) delete process.env.STICKER_FIESTA_SUPPORT_EMAIL;
+    else process.env.STICKER_FIESTA_SUPPORT_EMAIL = saved;
+  });
+  const { request } = await startWeb(t, {}, { requireAuth: true });
+  delete process.env.STICKER_FIESTA_SUPPORT_EMAIL;
+  const publicPage = await request("/support");
+  assert.equal(publicPage.status, 200);
+  assert.equal(publicPage.headers.get("content-type"), "text/html; charset=utf-8");
+  const html = await publicPage.text();
+  assert.match(html, /<h1>Sticker Fiesta support<\/h1>/);
+  assert.match(html, /href="\/account"/);
+  assert.match(html, /href="\/privacy"/);
+  assert.doesNotMatch(html, /mailto:/);
+  assert.match(await (await request("/")).text(), /href="\/support"/);
+  assert.match(await (await request("/account")).text(), /href="\/support"/);
+
+  process.env.STICKER_FIESTA_SUPPORT_EMAIL = 'help@example.test\"><script>alert(1)</script>';
+  assert.doesNotMatch(await (await request("/support")).text(), /mailto:|alert\(1\)/);
+
+  process.env.STICKER_FIESTA_SUPPORT_EMAIL = "help+fiesta@example.test";
+  const [get, head] = await Promise.all([request("/support"), request("/support", { method: "HEAD" })]);
+  assert.match(await get.text(), /href="mailto:help\+fiesta@example\.test"[^>]*>help\+fiesta@example\.test<\/a>/);
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("content-length"), get.headers.get("content-length"));
+  assert.equal(await head.text(), "");
+});
+
 test("web transfer recovers provider setup, scopes targets, and prevents competing submissions", async (t) => {
   const { request } = await startWeb(t);
   const html = await (await request("/")).text();

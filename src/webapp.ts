@@ -401,10 +401,52 @@ const pageHead = (title: string) => `<!doctype html>
     .auth-bar #transfer-sign-in-note { flex-basis: 100%; margin: 0; }
     .account-description { flex-basis: 100%; margin: 0; }
     .header-link { color: var(--green); font-size: 14px; font-weight: 600; }
-    .page-footer { margin-top: 16px; }
+    .page-footer { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 16px; }
+    .support-page a { overflow-wrap: anywhere; }
   </style>
 </head>
 `;
+
+function renderSupportPage() {
+  const email = process.env.STICKER_FIESTA_SUPPORT_EMAIL?.trim() ?? "";
+  // Only render a single address whose characters are safe in both HTML and mailto.
+  const contact = /^[a-z\d._+-]+@[a-z\d-]+(?:\.[a-z\d-]+)+$/i.test(email)
+    ? `Email <a class="header-link" href="mailto:${email}">${email}</a>. Include your device, app version, and what you were trying to do.`
+    : "If you use a Sticker Fiesta server, contact the person who runs it for help.";
+  return `${pageHead("Support · Sticker Fiesta")}
+<body class="support-page">
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <div class="logo" aria-hidden="true">SF</div>
+        <h1>Sticker Fiesta support</h1>
+      </div>
+      <a href="/" class="header-link">Open web app</a>
+    </header>
+    <main>
+      <section class="card" aria-labelledby="support-contact">
+        <h2 id="support-contact">Contact</h2>
+        <p>${contact}</p>
+      </section>
+      <section class="card" aria-labelledby="support-import">
+        <h2 id="support-import">Import a pack</h2>
+        <p>In Sticker Fiesta, choose <strong>Add from a link</strong> for a supported pack link or <strong>Import file</strong> for a pack archive. You can open a <code>.stickerfiesta</code> backup, a <code>.wastickers</code> file, or a supported WhatsApp creator ZIP without connecting to a server.</p>
+      </section>
+      <section class="card" aria-labelledby="support-whatsapp">
+        <h2 id="support-whatsapp">Add a large pack to WhatsApp</h2>
+        <p>Open the pack and choose <strong>Send to… → Add to WhatsApp</strong>. Sticker Fiesta keeps the collection together and prepares numbered parts for packs over 30 stickers. Add each part in WhatsApp. On iPhone, return to Sticker Fiesta and tap <strong>Mark added</strong> after adding each part.</p>
+      </section>
+      <section class="card" aria-labelledby="support-account">
+        <h2 id="support-account">Delete your account</h2>
+        <p>In Sticker Fiesta, open <strong>Settings → Telegram account → Delete account</strong>. For an account on this server, you can also <a class="header-link" href="/account">sign in and delete it on the web</a>.</p>
+      </section>
+    </main>
+    <footer class="page-footer"><a href="/privacy" class="header-link">Privacy policy</a></footer>
+  </div>
+</body>
+</html>
+`;
+}
 
 function renderWebPage(requireAuth: boolean, accountPage: boolean, syncIntervalMinutes = 0): string {
   const minutes = Math.max(1, syncIntervalMinutes);
@@ -551,7 +593,10 @@ function renderWebPage(requireAuth: boolean, accountPage: boolean, syncIntervalM
       </fieldset>
     </section>`}
     </main>
-    <footer class="page-footer"><a href="/privacy" class="header-link">Privacy policy</a></footer>
+    <footer class="page-footer">
+      <a href="/support" class="header-link">Support</a>
+      <a href="/privacy" class="header-link">Privacy policy</a>
+    </footer>
   </div>
 
   <script>
@@ -1692,6 +1737,11 @@ async function handleRequest(store: FiestaStore, request: IncomingMessage, respo
   if (path === "/privacy" && (method === "GET" || method === "HEAD")) {
     const policy = await readFile(new URL("../assets/privacy/PrivacyPolicy.html", import.meta.url));
     return send(response, 200, policy, "text/html; charset=utf-8", {
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+    });
+  }
+  if (path === "/support" && (method === "GET" || method === "HEAD")) {
+    return send(response, 200, renderSupportPage(), "text/html; charset=utf-8", {
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
     });
   }

@@ -79,6 +79,7 @@ For App Store Connect, open `ios/Sticker Fiesta.xcodeproj` in Xcode 26 or later 
 
 When submitting for public App Store review:
 
+- **Support URL** uses the public HTTPS `/support` page of the Sticker Fiesta deployment. Set `STICKER_FIESTA_SUPPORT_EMAIL` to the address you monitor and verify that the signed-out page shows it and any other contact details required for your storefronts. [App Store Connect support URL requirements](https://developer.apple.com/help/app-store-connect/reference/app-information/platform-version-information/)
 - **Privacy Policy URL** uses the public HTTPS `/privacy` page of the Sticker Fiesta deployment. Open it while signed out before adding the URL to App Store Connect. [Sticker Fiesta privacy policy](PRIVACY.md)
 - **App Privacy questionnaire.** Base your answers on the data practices of the submitted build and any bundled service. Review how that service handles Telegram account details and uploaded packs. [Apple’s App Privacy disclosure guidance](https://developer.apple.com/app-store/app-privacy-details/)
 - **Demo and review notes (Guideline 2.1).** Attach or link the original [Fiesta Tickets demo pack](../assets/release-demo/Fiesta-Tickets.stickerfiesta) and tell reviewers to open it from Files. For Telegram sync, keep a review server and its bot running, provide the HTTPS server address and a sample set link in **App Review Information → Notes**, and include the **Settings → Connect with Telegram → Start → return to Sticker Fiesta** steps. Ensure the review path is accessible if your bot restricts sign-in.
