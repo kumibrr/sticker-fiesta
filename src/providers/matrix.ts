@@ -7,6 +7,7 @@ import { createPack, createSticker, MAX_PACK_BYTES, MAX_STICKERS, TransferError,
 import type { Pack, Sticker } from "../model.ts";
 
 const EVENT_TYPE = "m.room.image_pack";
+const IMAGE_ORDER = "dev.wussat.stickers.image_order";
 const EVENT_SIZE = 65_536;
 const MEDIA_TYPE = new Map([
   ["png", "image/png"], ["apng", "image/apng"], ["jpeg", "image/jpeg"],
@@ -96,13 +97,22 @@ export async function readMatrix(reference: string): Promise<Pack> {
   const { roomId, stateKey, roomPath, eventPath } = room(reference);
   const { server, headers } = config();
   const state = await jsonRequest(server + eventPath, { headers });
-  const images = record(state) ? state.images : null;
-  if (!record(images) || Object.keys(images).length < 1 || Object.keys(images).length > MAX_STICKERS) {
+  if (!record(state) || !record(state.images)) {
     throw new TransferError(`A Matrix room image pack must contain between 1 and ${MAX_STICKERS} images for transfer.`);
   }
-  const metadata = record(state) && "pack" in state ? state.pack : {};
+  const { images } = state;
+  const shortcodes = Object.keys(images);
+  if (!shortcodes.length || shortcodes.length > MAX_STICKERS) {
+    throw new TransferError(`A Matrix room image pack must contain between 1 and ${MAX_STICKERS} images for transfer.`);
+  }
+  const metadata = "pack" in state ? state.pack : {};
   if (!record(metadata)) throw new TransferError("Matrix returned invalid room image pack metadata.");
-  const entries = Object.entries(images).map(([name, item]) => {
+  // Canonical Matrix JSON sorts map keys, so preserve order separately for packs we publish.
+  const order = state[IMAGE_ORDER];
+  const names = Array.isArray(order) && order.length === shortcodes.length && new Set(order).size === shortcodes.length &&
+    order.every((name): name is string => typeof name === "string" && Object.hasOwn(images, name)) ? order : shortcodes;
+  const entries = names.map((name) => {
+    const item = images[name];
     if (!record(item)) throw new TransferError("Matrix returned an invalid room image pack entry.");
     validateText(name, "sticker name");
     const description = validateText("body" in item ? item.body : "", "sticker description", { maximum: 1024, allowEmpty: true });
@@ -167,7 +177,8 @@ export async function writeMatrix(pack: Pack, target: string): Promise<string> {
   const metadata: { display_name: string; usage: string[]; attribution?: string; avatar_url?: string } =
     { display_name: pack.title, usage: ["sticker"] };
   if (pack.publisher) metadata.attribution = pack.publisher;
-  const content = { images, pack: metadata };
+  const order: string[] = [];
+  const content = { images, pack: metadata, [IMAGE_ORDER]: order };
   const assets: { data: Buffer; filename: string; mimeType: string; setUrl: (uri: string) => void }[] = [];
   for (const sticker of pack.stickers) {
     let data = sticker.data;
@@ -179,6 +190,7 @@ export async function writeMatrix(pack: Pack, target: string): Promise<string> {
     const name = shortcode(sticker.name, images);
     const entry = { url: "mxc://s/a", info, body: sticker.description || sticker.name };
     images[name] = entry;
+    order.push(name);
     assets.push({ data, filename: `${name}.${format}`, mimeType: info.mimetype, setUrl: (uri) => { entry.url = uri; } });
   }
   if (pack.cover !== null) {

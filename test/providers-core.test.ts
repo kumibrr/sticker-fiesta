@@ -387,6 +387,25 @@ test("Matrix reads image packs with room name and avatar fallbacks", async (t) =
   assert.equal(downloads, 1);
 });
 
+test("Matrix restores the published order after the homeserver sorts image keys", async (t) => {
+  withEnv(t, matrixEnv);
+  const images = {
+    cat: { url: "mxc://matrix.example/cat" },
+    dog: { url: "mxc://matrix.example/dog" },
+  };
+  let order: unknown = ["dog", "cat"];
+  mockFetch((url) => url.pathname.includes("/m.room.image_pack/")
+    ? Response.json({ images, pack: { display_name: "Pets" }, "dev.wussat.stickers.image_order": order })
+    : url.pathname.endsWith("/m.room.avatar") ? Response.json({}) : image());
+
+  const names = async () => (await readMatrix("!room:matrix.example#pets")).stickers.map(({ name }) => name);
+  assert.deepEqual(await names(), ["dog", "cat"]);
+  for (const invalid of [undefined, ["dog", "dog"], ["dog", "unknown"], ["dog"], ["dog", 1]]) {
+    order = invalid;
+    assert.deepEqual(await names(), ["cat", "dog"]);
+  }
+});
+
 test("Matrix deduplicates uploads across images and the pack avatar", async (t) => {
   withEnv(t, matrixEnv);
   let uploads = 0;
@@ -402,6 +421,7 @@ test("Matrix deduplicates uploads across images and the pack avatar", async (t) 
     const content = JSON.parse(init.body as string);
     assert.deepEqual(content.pack, { display_name: "Cats", usage: ["sticker"], avatar_url: "mxc://matrix.example/cat" });
     assert.deepEqual(Object.keys(content.images), ["Happy-cat", "Happy-cat-2"]);
+    assert.deepEqual(content["dev.wussat.stickers.image_order"], ["Happy-cat", "Happy-cat-2"]);
     assert.deepEqual(content.images["Happy-cat"],
       { url: "mxc://matrix.example/cat", info: { mimetype: "image/png", size: png.length, w: 8, h: 8, is_animated: false },
         body: "Happy cat" });
