@@ -227,12 +227,12 @@ struct LibraryView: View {
 
     private var gallerySection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Your sticker packs")
-                    .font(.title3.weight(.bold))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                if !model.collections.isEmpty {
+            if !model.collections.isEmpty {
+                HStack {
+                    Text("Your sticker packs")
+                        .font(.title3.weight(.bold))
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
                     Text(model.collections.count == 1 ? "1 pack" : "\(model.collections.count) packs")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -250,11 +250,7 @@ struct LibraryView: View {
             }
 
             if model.collections.isEmpty {
-                ContentUnavailableView {
-                    Label("No packs yet", systemImage: "square.stack")
-                } description: {
-                    Text("Add a pack link or open a sticker file.")
-                }
+                ContentUnavailableView("No packs yet", systemImage: "square.stack")
             } else {
                 LazyVStack(spacing: 14) {
                     ForEach(model.collections, id: \.id) { collection in
@@ -367,6 +363,7 @@ private struct GalleryPackCard: View {
     let collection: StickerCollection
     let openDetail: () -> Void
     let openSend: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var previews: [UIImage] = []
     @State private var confirmingRemoval = false
 
@@ -407,7 +404,10 @@ private struct GalleryPackCard: View {
                         .font(.title3)
                         .symbolRenderingMode(.hierarchical)
                         .foregroundStyle(.secondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
+                .accessibilityLabel("Options for \(collection.title)")
                 .disabled(model.working)
             }
 
@@ -454,19 +454,25 @@ private struct GalleryPackCard: View {
                 .tint(accentInk)
             }
 
-            HStack(spacing: 10) {
+            let footer = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 10))
+            footer {
                 Label("From \(collection.providerLabel)", systemImage: providerSymbol)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 if !collection.parts.isEmpty {
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        Spacer(minLength: 8)
+                    }
                     Button(action: openSend) {
-                        Text("Send to…").foregroundStyle(.white)
+                        Text("Send to…")
+                            .foregroundStyle(.white)
+                            .frame(minHeight: 32)
                     }
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
-                    .controlSize(.small)
                     .disabled(model.working)
                 }
             }

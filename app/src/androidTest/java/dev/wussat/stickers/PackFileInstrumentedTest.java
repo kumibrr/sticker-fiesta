@@ -31,6 +31,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inspector.WindowInspector;
 import android.widget.GridView;
 import android.widget.ImageView;
+import android.widget.TextView;
 
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -488,6 +489,43 @@ public class PackFileInstrumentedTest {
             SyncEngine.saveSession(context, previousSession);
             resolver.delete(file, null, null);
             store.remove("file_" + packId);
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void keepsPackSourceAndSendReadableAtTheCurrentTextSize() throws Exception {
+        store.remove(SOURCE);
+        try {
+            importFile(pack(31, Color.BLUE));
+            try (var scenario = ActivityScenario.launch(MainActivity.class)) {
+                await(() -> {
+                    boolean[] laidOut = {false};
+                    scenario.onActivity(activity -> {
+                        View root = activity.getWindow().getDecorView();
+                        View send = findView(root, view ->
+                                "Send Test Pack to a provider".contentEquals(
+                                        String.valueOf(view.getContentDescription())));
+                        if (send == null || send.getHeight() == 0) return;
+                        var footer = (View) send.getParent();
+                        View source = findView(footer, view -> view instanceof TextView text
+                                && text.getText().toString().startsWith("From Pack file"));
+                        assertNotNull("The card should show where the pack came from", source);
+                        var configuration = activity.getResources().getConfiguration();
+                        boolean stacked = configuration.screenWidthDp < 360 || configuration.fontScale > 1.2f;
+                        if (stacked) {
+                            assertTrue("Send should appear below the source at larger text sizes",
+                                    send.getTop() >= source.getBottom());
+                        } else {
+                            assertTrue("Send should stay beside the source when it fits",
+                                    send.getLeft() >= source.getRight());
+                        }
+                        laidOut[0] = true;
+                    });
+                    return laidOut[0];
+                });
+            }
+        } finally {
+            store.remove(SOURCE);
         }
     }
 

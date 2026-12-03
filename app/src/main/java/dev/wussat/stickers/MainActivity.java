@@ -171,6 +171,7 @@ public final class MainActivity extends AppCompatActivity {
     private MaterialButton settingsButton;
     private MaterialButton syncAllButton;
     private TextView sectionCount;
+    private LinearLayout librarySectionHeader;
     private LinearLayout library;
     private LinearProgressIndicator progress;
     private MaterialCardView statusBanner;
@@ -305,8 +306,7 @@ public final class MainActivity extends AppCompatActivity {
         scroll.addView(page);
         setContentView(scroll);
 
-        boolean stackActions = getResources().getConfiguration().screenWidthDp < 360
-                || getResources().getConfiguration().fontScale > 1.2f;
+        boolean stackActions = shouldStackLibraryControls();
         LinearLayout topBar = row();
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.ic_wussat);
@@ -371,19 +371,29 @@ public final class MainActivity extends AppCompatActivity {
         statusBanner.addView(statusContent);
         addFull(page, statusBanner, 10);
 
-        LinearLayout sectionHeader = row();
+        librarySectionHeader = stackActions ? column() : row();
         LinearLayout sectionTitle = column();
         sectionTitle.addView(styledText("Your sticker packs", 18, onSurface, true));
         sectionCount = styledText("", 13, onSurfaceVariant, false);
         addFull(sectionTitle, sectionCount, 2);
-        addWeighted(sectionHeader, sectionTitle, 0);
         syncAllButton = tonalButton("Sync all", this::syncAll);
         syncAllButton.setMinHeight(dp(48));
-        sectionHeader.addView(syncAllButton);
-        addFull(page, sectionHeader, 20);
+        if (stackActions) {
+            addFull(librarySectionHeader, sectionTitle, 0);
+            addFull(librarySectionHeader, syncAllButton, 8);
+        } else {
+            addWeighted(librarySectionHeader, sectionTitle, 0);
+            librarySectionHeader.addView(syncAllButton);
+        }
+        addFull(page, librarySectionHeader, 20);
 
         library = column();
         addFull(page, library, 10);
+    }
+
+    private boolean shouldStackLibraryControls() {
+        var configuration = getResources().getConfiguration();
+        return configuration.screenWidthDp < 360 || configuration.fontScale > 1.2f;
     }
 
     private void renderLibrary() {
@@ -404,8 +414,9 @@ public final class MainActivity extends AppCompatActivity {
         syncAllButton.setVisibility(hasTrackedTelegram ? View.VISIBLE : View.GONE);
         syncAllButton.setEnabled(!busy && telegramConnected && hasTrackedTelegram);
 
-        sectionCount.setVisibility(sources.isEmpty() ? View.GONE : View.VISIBLE);
-        sectionCount.setText(sources.size() + (sources.size() == 1 ? " pack" : " packs"));
+        librarySectionHeader.setVisibility(sources.isEmpty() ? View.GONE : View.VISIBLE);
+        sectionCount.setText(getResources().getQuantityString(
+                R.plurals.library_pack_count, sources.size(), sources.size()));
 
         galleryRevision = new Object();
         library.removeAllViews();
@@ -421,14 +432,10 @@ public final class MainActivity extends AppCompatActivity {
 
     private void renderEmptyState() {
         int onSurface = color(com.google.android.material.R.attr.colorOnSurface, Color.rgb(20, 30, 26));
-        int onSurfaceVariant = color(com.google.android.material.R.attr.colorOnSurfaceVariant, Color.rgb(67, 81, 75));
 
         TextView title = styledText("No packs yet", 18, onSurface, true);
         title.setGravity(Gravity.CENTER);
         addFull(library, title, 30);
-        TextView subtitle = styledText("Add a pack link or open a sticker file.", 14, onSurfaceVariant, false);
-        subtitle.setGravity(Gravity.CENTER);
-        addFull(library, subtitle, 6);
     }
 
     private void renderGalleryCard(PackStore.Source source, int topMarginDp) {
@@ -471,10 +478,10 @@ public final class MainActivity extends AppCompatActivity {
 
         MaterialButton overflow = tonalButton("⋯", () -> sourceActions(source));
         overflow.setContentDescription("Options for " + source.title());
-        overflow.setMinWidth(dp(40));
-        overflow.setMinimumWidth(dp(40));
-        overflow.setMinHeight(dp(40));
-        overflow.setMinimumHeight(dp(40));
+        overflow.setMinWidth(dp(48));
+        overflow.setMinimumWidth(dp(48));
+        overflow.setMinHeight(dp(48));
+        overflow.setMinimumHeight(dp(48));
         overflow.setPadding(dp(10), dp(4), dp(10), dp(4));
         overflow.setEnabled(!busy);
         headerRow.addView(overflow);
@@ -527,24 +534,35 @@ public final class MainActivity extends AppCompatActivity {
                     source.checkedAt(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS);
         }
 
-        LinearLayout footer = row();
+        boolean stackActions = shouldStackLibraryControls();
+        LinearLayout footer = stackActions ? column() : row();
         TextView srcView = styledText(sourceLabel, 12, onSurfaceVariant, false);
-        srcView.setMaxLines(1);
-        srcView.setEllipsize(TextUtils.TruncateAt.END);
-        addWeighted(footer, srcView, 0);
+        if (stackActions) {
+            addFull(footer, srcView, 0);
+        } else {
+            srcView.setMaxLines(1);
+            srcView.setEllipsize(TextUtils.TruncateAt.END);
+            addWeighted(footer, srcView, 0);
+        }
 
         if (!source.packs().isEmpty()) {
             MaterialButton sendBtn = filledButton("Send to…", () -> showSendDestinations(source));
             sendBtn.setContentDescription("Send " + source.title() + " to a provider");
+            sendBtn.setMinHeight(dp(48));
             sendBtn.setEnabled(!busy);
-            LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            btnParams.setMarginStart(dp(10));
-            footer.addView(sendBtn, btnParams);
+            if (stackActions) {
+                addFull(footer, sendBtn, 8);
+            } else {
+                LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                btnParams.setMarginStart(dp(10));
+                footer.addView(sendBtn, btnParams);
+            }
         }
         addFull(body, footer, 12);
         if (source.packs().size() > 1 && whatsAppResume.clientFor(source.name()) != null) {
             MaterialButton resume = tonalButton("Resume WhatsApp import", () -> resumeWhatsAppImport(source.name()));
+            resume.setMinHeight(dp(48));
             resume.setEnabled(!busy);
             addFull(body, resume, 8);
         }
