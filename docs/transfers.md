@@ -80,7 +80,20 @@ A ZIP opened as a generic file is recognized as a WhatsApp chat export when it c
 
 ## WhatsApp Business bot
 
-Use an authorized Meta business number and app. Set `WHATSAPP_APP_SECRET`, `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, `WHATSAPP_ACCESS_TOKEN`, and `WHATSAPP_PHONE_NUMBER_ID`. Forward the HTTPS origin's `/webhook` and `/download/` paths to the local service on `127.0.0.1:8766` through your reverse proxy. Subscribe the Meta app to WhatsApp messages. Configure the same verification token in Meta. Keep webhook query strings and download URLs out of proxy access logs. [Meta webhooks setup](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/)
+Use an authorized Meta business number and app. Set `WHATSAPP_APP_SECRET`, `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, `WHATSAPP_ACCESS_TOKEN`, and `WHATSAPP_PHONE_NUMBER_ID`.
+
+If you use the [Docker Compose deployment](../README.md#deploy-with-docker-compose-and-https), create the bot’s environment file and add the overlay to your Compose commands.
+
+```sh
+cp deploy/whatsapp.env.example deploy/.whatsapp.env
+chmod 600 deploy/.whatsapp.env
+# Set the Meta values in deploy/.whatsapp.env before starting the bot.
+docker compose --env-file deploy/.env -f deploy/compose.yaml -f deploy/compose.whatsapp.yaml up -d --build
+```
+
+Caddy serves `/webhook` and `/download/` on the same HTTPS hostname as Sticker Fiesta. The bot keeps its credentials and queue in a separate service and data volume. Keep using both Compose files while the bot is enabled. In Meta, set the callback URL to the deployment’s HTTPS `/webhook` and use the same verification token. Subscribe the Meta app to WhatsApp messages. Keep webhook query strings and download links out of proxy access logs. [Meta webhooks setup](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/)
+
+For a standalone installation, forward `/webhook` and `/download/` through your reverse proxy to the bot’s default listener at `127.0.0.1:8766`.
 
 ```sh
 node src/cli.ts whatsapp-bot \

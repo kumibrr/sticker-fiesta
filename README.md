@@ -52,6 +52,8 @@ Open `/support`, `/privacy`, and `/account` at the HTTPS hostname while signed o
 
 The `server-data` volume holds the SQLite database and saved packs. Preserve the named volumes when updating. Keep Caddy’s data volume so it can retain its certificates.
 
+The optional [WhatsApp Business bot](docs/transfers.md#whatsapp-business-bot) uses the same public HTTPS hostname with a separate credentials file and queue volume.
+
 #### Back up and restore server data
 
 Run the backup from the deployed server directory using Bash. The command stops Sticker Fiesta while it copies the database and pack files, then starts the server again. Keep the resulting archive in restricted storage because it contains account data. [Docker volume backup and restore](https://docs.docker.com/engine/storage/volumes/#back-up-restore-or-migrate-data-volumes)

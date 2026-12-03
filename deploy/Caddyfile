@@ -1,3 +1,6 @@
 https://{$STICKER_FIESTA_HOST} {
-	reverse_proxy server:8765
+	import /etc/caddy/whatsapp/*.caddy
+	handle {
+		reverse_proxy server:8765
+	}
 }

@@ -26,7 +26,7 @@ Usage: node src/cli.ts <command> [options]
   web [--data DIRECTORY] [--host HOST] [--port PORT] [--sync-interval MINUTES]
   telegram-bot [--data DIRECTORY] [--allowed-users IDS] [--check-interval MINUTES]
   serve [--data DIRECTORY] [--host HOST] [--port PORT] [--allowed-users IDS] [--sync-interval MINUTES]
-  whatsapp-bot --inbox DIRECTORY [--port PORT] [--public-base-url URL]
+  whatsapp-bot --inbox DIRECTORY [--host HOST] [--port PORT] [--public-base-url URL]
   capture-whatsapp --inbox DIRECTORY [--port PORT]`;
 
 const option = { type: "string" } as const;
@@ -40,7 +40,7 @@ const commands = {
   web: { data: option, host: option, port: option, "sync-interval": option },
   "telegram-bot": { data: option, "allowed-users": option, "check-interval": option },
   serve: { data: option, host: option, port: option, "allowed-users": option, "sync-interval": option },
-  "whatsapp-bot": { inbox: option, port: option, "public-base-url": option },
+  "whatsapp-bot": { inbox: option, host: option, port: option, "public-base-url": option },
   "capture-whatsapp": { inbox: option, port: option },
 };
 
@@ -177,7 +177,9 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   if (isWebhook) {
     if (!values.inbox) throw new TransferError("Provide --inbox DIRECTORY.");
     const inbox = expandHome(values.inbox);
-    return command === "whatsapp-bot" ? serveWhatsappBot(inbox, port, values["public-base-url"]) : serveWebhook(inbox, port);
+    return command === "whatsapp-bot"
+      ? serveWhatsappBot(inbox, port, values["public-base-url"], values.host)
+      : serveWebhook(inbox, port);
   }
   return serveWebApp(data, {
     port,

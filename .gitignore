@@ -4,6 +4,7 @@
 /dist/
 /node_modules/
 /deploy/.env
+/deploy/.whatsapp.env
 **/build/
 __pycache__/
 .venv/

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createCipheriv, createHash, createHmac, hkdfSync } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -213,6 +213,36 @@ test("verifies webhook subscriptions and writes only signed, deduplicated events
   const saved = await readFile(join(directory, files[0]), "utf8");
   assert(saved.includes(link));
   assert(!saved.includes('"from"'));
+});
+
+test("the WhatsApp bot binds to its configured interface and shuts down on SIGTERM", { timeout: 10_000 }, async (t) => {
+  const inbox = await mkdtemp(join(tmpdir(), "sticker-bot-listener-"));
+  t.after(() => rm(inbox, { recursive: true, force: true }));
+  const bot = new URL("../src/providers/whatsapp-bot.ts", import.meta.url).href;
+  const source = `
+    import { serveWhatsappBot } from ${JSON.stringify(bot)};
+    process.exitCode = await serveWhatsappBot(process.argv[1], 0, "https://download.example", "0.0.0.0");`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", source, inbox], {
+    env: { ...process.env, WHATSAPP_WEBHOOK_VERIFY_TOKEN: "verify", WHATSAPP_APP_SECRET: "secret",
+      WHATSAPP_ACCESS_TOKEN: "fixture", WHATSAPP_PHONE_NUMBER_ID: "456" },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const exited = once(child, "exit");
+  try {
+    const [ready] = await Promise.race([
+      once(child.stdout, "data"),
+      exited.then(() => { throw new Error("WhatsApp bot exited before listening"); }),
+    ]);
+    const address = /Listening on http:\/\/0\.0\.0\.0:(\d+)\/webhook/.exec(String(ready));
+    assert.ok(address, String(ready));
+    const challenge = await fetch(`http://127.0.0.1:${address[1]}/webhook?hub.mode=subscribe&hub.challenge=123&hub.verify_token=verify`);
+    assert.equal(await challenge.text(), "123");
+    child.kill("SIGTERM");
+    assert.deepEqual(await exited, [0, null]);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await exited;
+  }
 });
 
 test("the WhatsApp bot restores collections and delivers shared pack archives", { timeout: 22_000 }, async (t) => {

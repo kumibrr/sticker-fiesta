@@ -611,7 +611,7 @@ function publicOrigin(value: string): string {
   throw new TransferError("Set --public-base-url or WHATSAPP_PUBLIC_BASE_URL to a public HTTPS origin.");
 }
 
-export async function serveWhatsappBot(inbox: string, port: number, publicBaseUrl?: string): Promise<number> {
+export async function serveWhatsappBot(inbox: string, port: number, publicBaseUrl?: string, host?: string): Promise<number> {
   const verifyToken = process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN;
   const secret = process.env.WHATSAPP_APP_SECRET;
   const token = process.env.WHATSAPP_ACCESS_TOKEN?.trim() ?? "";
@@ -655,7 +655,7 @@ export async function serveWhatsappBot(inbox: string, port: number, publicBaseUr
     })();
   }, 250);
   try {
-    return await listenWebhook(server, port);
+    return await listenWebhook(server, port, host);
   } finally {
     stopping = true;
     clearInterval(timer);

@@ -1,0 +1,4 @@
+@whatsapp path /webhook /download/*
+handle @whatsapp {
+	reverse_proxy whatsapp:8766
+}
