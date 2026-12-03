@@ -10,12 +10,14 @@ import type { Pack, Sticker } from "./model.ts";
 
 type Size = [number, number];
 type ZipFiles = Record<string, Uint8Array>;
+type WhatsAppArtwork = { media: Buffer[]; cover: Buffer; animated: boolean };
 
 const number = (value: number, digits: number) => String(value).padStart(digits, "0");
 const text = (value: string) => Buffer.from(value);
 const shorten = (value: string, length: number) => Array.from(value).slice(0, length).join("");
+const PNG_END = Buffer.from("0000000049454e44ae426082", "hex");
 
-async function whatsappAssets(pack: Pack) {
+async function whatsappAssets(pack: Pack, { keepOriginalCover = false } = {}): Promise<WhatsAppArtwork> {
   const cache = new Map<string, { data: Buffer; animated: boolean }>();
   const converted: Array<{ data: Buffer; animated: boolean }> = [];
   for (const sticker of pack.stickers) {
@@ -42,12 +44,20 @@ async function whatsappAssets(pack: Pack) {
       media.push(data);
     }
   }
-  const cover = pack.cover ? await encodeStaticPng(pack.cover, [96, 96], 50_000) : await packCover(media[0]);
+  let cover = pack.cover ? await encodeStaticPng(pack.cover, [96, 96], 50_000) : await packCover(media[0]);
+  if (keepOriginalCover && pack.cover && pack.cover.length <= 50_000 && pack.cover.subarray(-12).equals(PNG_END)) {
+    const info = await imageInfo(pack.cover);
+    // Both apps use cover bytes to decide whether an imported WhatsApp part changed.
+    if (info.format === "png" && info.width === 96 && info.height === 96) cover = pack.cover;
+  }
   return { media, cover, animated };
 }
 
 export async function writeWhatsapp(pack: Pack, directory: string): Promise<void> {
-  const { media, cover } = await whatsappAssets(pack);
+  await writeWhatsappParts(pack, directory, await whatsappAssets(pack));
+}
+
+async function writeWhatsappParts(pack: Pack, directory: string, { media, cover }: WhatsAppArtwork): Promise<void> {
   const parts = splitPack(media);
   for (const [index, part] of parts.entries()) {
     const suffix = parts.length > 1 ? ` (${index + 1}/${parts.length})` : "";
@@ -61,8 +71,21 @@ export async function writeWhatsapp(pack: Pack, directory: string): Promise<void
   }
 }
 
-export async function writeMobile(pack: Pack, directory: string, { identity }: { identity: string }): Promise<void> {
-  const { media, cover, animated } = await whatsappAssets(pack);
+export async function writeMobile(
+  pack: Pack, directory: string, { identity, keepOriginalCover = false }: { identity: string; keepOriginalCover?: boolean },
+): Promise<void> {
+  await writeMobileFile(pack, directory, identity, await whatsappAssets(pack, { keepOriginalCover }));
+}
+
+export async function writeWhatsappDownloads(pack: Pack, directory: string, identity: string): Promise<void> {
+  const artwork = await whatsappAssets(pack);
+  await writeMobileFile(pack, directory, identity, artwork);
+  await writeWhatsappParts(pack, directory, artwork);
+}
+
+async function writeMobileFile(
+  pack: Pack, directory: string, identity: string, { media, cover, animated }: WhatsAppArtwork,
+): Promise<void> {
   if (media.reduce((total, data) => total + data.length, 0) > 95 * 1024 * 1024) {
     throw new TransferError("The mobile pack exceeds the 128 MiB import limit.");
   }
@@ -105,7 +128,7 @@ async function pngAsset(sticker: Sticker, size: Size, maximum: number, options: 
 
 async function coverPng(pack: Pack, size: Size, maximum: number) {
   if (pack.cover) return encodeStaticPng(pack.cover, size, maximum);
-  const { frames } = await renderFrames(pack.stickers[0]);
+  const { frames } = await renderFrames(pack.stickers[0], { firstFrameOnly: true });
   return checkSize(await encodeFrames([frames[0]], [100], "PNG", size), maximum, "The pack cover");
 }
 
@@ -223,6 +246,10 @@ const ASSET_PROFILES: Record<string, AssetProfile> = {
 function assetProfile(receiver: string): AssetProfile {
   if (!Object.hasOwn(ASSET_PROFILES, receiver)) throw new TransferError(`Unsupported artwork receiver: ${receiver}.`);
   return ASSET_PROFILES[receiver];
+}
+
+export function artworkInstructions(receiver: string): string {
+  return assetProfile(receiver).instructions;
 }
 
 export async function preparedArtwork(pack: Pack, receiver: string): Promise<Array<{

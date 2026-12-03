@@ -3,6 +3,20 @@ import Foundation
 import ImageIO
 #endif
 
+public final class StickerImportSnapshot: Sendable {
+    public let filename: String
+    public let byteCount: Int
+    let fileURL: URL
+
+    fileprivate init(filename: String, byteCount: Int, fileURL: URL) {
+        self.filename = filename
+        self.byteCount = byteCount
+        self.fileURL = fileURL
+    }
+
+    deinit { try? FileManager.default.removeItem(at: fileURL) }
+}
+
 struct StickerPackFile: Decodable {
     struct Sticker: Decodable {
         let data: Data
@@ -27,21 +41,19 @@ struct StickerPackFile: Decodable {
         id.hasPrefix("file_") && isIdentifier(id.dropFirst(5))
     }
 
-    static func read(_ url: URL) throws -> Self {
-        guard url.isFileURL, url.pathExtension.lowercased() == "stickerfiesta" else {
-            throw WussatError.failure("Select a .stickerfiesta file.")
-        }
+    static func stageLocalContents(_ url: URL) throws -> StickerImportSnapshot {
+        guard url.isFileURL else { throw WussatError.failure("Select a local sticker file.") }
         #if canImport(Darwin)
         var coordinationError: NSError?
-        var result: Result<Self, Error>?
+        var result: Result<StickerImportSnapshot, Error>?
         NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { readableURL in
-            result = Result { try parse(readContents(readableURL)) }
+            result = Result { try copyContents(readableURL, filename: url.lastPathComponent) }
         }
         if let coordinationError { throw coordinationError }
         guard let result else { throw WussatError.failure("The sticker pack file could not be opened.") }
         return try result.get()
         #else
-        return try parse(readContents(url))
+        return try copyContents(url, filename: url.lastPathComponent)
         #endif
     }
 
@@ -86,7 +98,7 @@ struct StickerPackFile: Decodable {
             && scalars.allSatisfy { $0.value >= 32 && $0.value != 127 }
     }
 
-    private static func validCover(_ data: Data) -> Bool {
+    static func validCover(_ data: Data) -> Bool {
         let header: [UInt8] = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
                                0, 0, 0, 96, 0, 0, 0, 96]
         let end: [UInt8] = [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]
@@ -106,12 +118,30 @@ struct StickerPackFile: Decodable {
         }
     }
 
-    private static func readContents(_ url: URL) throws -> Data {
+    private static func copyContents(_ url: URL, filename: String) throws -> StickerImportSnapshot {
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
         guard values.isRegularFile == true, let size = values.fileSize else {
             throw WussatError.failure("The sticker pack must be a regular file.")
         }
         try checkSize(size)
-        return try Data(contentsOf: url, options: .mappedIfSafe)
+        let files = FileManager.default
+        let copy = files.temporaryDirectory.appendingPathComponent("StickerFiesta-\(UUID().uuidString).selection")
+        var complete = false
+        defer { if !complete { try? files.removeItem(at: copy) } }
+        try Data().write(to: copy)
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        let output = try FileHandle(forWritingTo: copy)
+        defer { try? output.close() }
+        var count = 0
+        while let block = try input.read(upToCount: 64 * 1024), !block.isEmpty {
+            try Task.checkCancellation()
+            try checkSize(count + block.count)
+            try output.write(contentsOf: block)
+            count += block.count
+        }
+        try checkSize(count)
+        complete = true
+        return StickerImportSnapshot(filename: filename, byteCount: count, fileURL: copy)
     }
 }

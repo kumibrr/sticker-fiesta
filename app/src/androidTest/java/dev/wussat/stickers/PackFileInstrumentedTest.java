@@ -1,12 +1,16 @@
 package dev.wussat.stickers;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.Context;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -16,12 +20,16 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.BitmapDrawable;
 import android.net.Uri;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.security.NetworkSecurityPolicy;
 import android.util.Base64;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.inspector.WindowInspector;
+import android.widget.GridView;
 import android.widget.ImageView;
 
 import androidx.test.core.app.ActivityScenario;
@@ -34,6 +42,9 @@ import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -41,12 +52,16 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -56,6 +71,87 @@ public class PackFileInstrumentedTest {
     private static final String SOURCE = "file_" + ID;
     private final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
     private final PackStore store = new PackStore(context);
+
+    @Test public void catalogFallbackRefreshesExistingAndroidPackWithTheCanonicalServerExport() throws Exception {
+        String packId = "FallbackFixture";
+        String url = "https://wa.me/stickerpack/" + packId;
+        String canonical = "file_fd80d3f505791365d58d65dc3801a686a60602367cf6a427b9a24740ef21b837";
+        String legacy = "file_" + PackRules.digest("whatsapp\0" + url);
+        var previousSession = SyncEngine.session(context);
+        String previousUrl = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("server_url", "");
+        store.remove(legacy);
+        store.remove(canonical);
+        try (MockWebServer server = new MockWebServer()) {
+            var old = pack(3, Color.BLUE).put("id", legacy.substring(5));
+            var original = PackFile.importPack(context, packInput(old), "whatsapp");
+            var incoming = pack(3, Color.GREEN).put("id", canonical.substring(5));
+            SyncEngine.saveServerUrl(context, server.url("/").toString());
+            SyncEngine.saveSession(context, new SyncEngine.Session(server.url("/").toString().replaceFirst("/$", ""),
+                    "fallback-token", "Fixture"));
+            server.enqueue(new MockResponse().setBody("{\"files\":[{\"url\":\"/pack\"}]}"));
+            server.enqueue(new MockResponse().setBody(incoming.toString()));
+
+            var refreshed = WhatsAppPackClient.importCatalogLink(context, "Shared pack: " + url, id -> {
+                assertEquals(packId, id);
+                throw new IOException("Direct catalog unavailable.");
+            });
+            assertEquals(legacy, refreshed.name());
+            assertEquals(original.packs().get(0).id(), refreshed.packs().get(0).id());
+            assertNotEquals(original.packs().get(0).version(), refreshed.packs().get(0).version());
+            assertNull(store.find(canonical));
+            var convert = server.takeRequest(5, TimeUnit.SECONDS);
+            assertNotNull(convert);
+            assertEquals("/api/convert", convert.getPath());
+            assertEquals("Bearer fallback-token", convert.getHeader("Authorization"));
+            var selection = new JSONObject(convert.getBody().readUtf8());
+            assertEquals("whatsapp", selection.getString("source"));
+            assertEquals(url, selection.getString("reference"));
+            var download = server.takeRequest(5, TimeUnit.SECONDS);
+            assertNotNull(download);
+            assertEquals("/pack", download.getPath());
+            byte[] mismatched = pack(3, Color.RED).toString().getBytes(StandardCharsets.UTF_8);
+            assertThrows(IOException.class, () -> PackFile.importDownloadedPack(context, "whatsapp", packId,
+                    output -> output.write(mismatched)));
+            assertEquals(refreshed.packs(), store.find(legacy).packs());
+            assertThrows(IOException.class, () -> WhatsAppPackClient.importCatalogLink(
+                    context, "https://example.test/stickerpack/" + packId, id -> {
+                        throw new AssertionError("Invalid links must be rejected before lookup.");
+                    }));
+            assertEquals(2, server.getRequestCount());
+
+            store.remove(legacy);
+            byte[] incomingBytes = incoming.toString().getBytes(StandardCharsets.UTF_8);
+            assertEquals(canonical, PackFile.importDownloadedPack(context, "whatsapp", packId,
+                    output -> output.write(incomingBytes)).name());
+        } finally {
+            store.remove(legacy);
+            store.remove(canonical);
+            SyncEngine.saveServerUrl(context, previousUrl);
+            SyncEngine.saveSession(context, previousSession);
+            SyncJob.schedule(context);
+        }
+    }
+
+    @Test public void discardsTheTemporaryFileWhenADownloadFailsBeforeImport() throws Exception {
+        store.remove(SOURCE);
+        var before = context.getCacheDir().list((directory, name) -> name.startsWith("pack-download-"));
+        assertNotNull(before);
+        byte[] valid = pack(3, Color.RED).toString().getBytes(StandardCharsets.UTF_8);
+        assertThrows(IOException.class, () -> PackFile.importDownloadedPack(context, "signal", null, output -> {
+            output.write(valid);
+            throw new IOException("Download interrupted");
+        }));
+        assertNull(store.find(SOURCE));
+        var after = context.getCacheDir().list((directory, name) -> name.startsWith("pack-download-"));
+        assertNotNull(after);
+        Arrays.sort(before);
+        Arrays.sort(after);
+        assertArrayEquals(before, after);
+    }
+
+    private static ByteArrayInputStream packInput(JSONObject pack) {
+        return new ByteArrayInputStream(pack.toString().getBytes(StandardCharsets.UTF_8));
+    }
 
     @Test public void importsNumberedPartsExposedToWhatsAppAndKeepsThemOutOfTelegramSync() throws Exception {
         store.remove(SOURCE);
@@ -74,6 +170,17 @@ public class PackFileInstrumentedTest {
                 assertTrue(cursor.moveToFirst());
                 assertEquals("Test Publisher", cursor.getString(cursor.getColumnIndexOrThrow("sticker_pack_publisher")));
             }
+
+            var grown = importFile(pack(32, Color.BLUE));
+            assertEquals(first.version(), grown.packs().get(0).version());
+            assertEquals(28, grown.packs().get(0).stickers().size());
+            assertEquals(4, grown.packs().get(1).stickers().size());
+            assertNotEquals(original.packs().get(1).version(), grown.packs().get(1).version());
+
+            var nearlyFull = importFile(pack(59, Color.BLUE));
+            assertEquals(2, nearlyFull.packs().size());
+            assertEquals(30, nearlyFull.packs().get(0).stickers().size());
+            assertEquals(29, nearlyFull.packs().get(1).stickers().size());
 
             var replacement = importFile(pack(2, Color.GREEN));
             var padded = replacement.packs().get(0);
@@ -138,6 +245,119 @@ public class PackFileInstrumentedTest {
         }
     }
 
+    @Test public void restoresCombinedWhatsAppZipLocallyInPartOrder() throws Exception {
+        byte[] blue = Base64.decode(image(512, Bitmap.CompressFormat.WEBP, Color.BLUE), Base64.DEFAULT);
+        byte[] red = Base64.decode(image(512, Bitmap.CompressFormat.WEBP, Color.RED), Base64.DEFAULT);
+        byte[] firstPart = numberedPart("Fiesta (1/2)", "Artist", 28, blue);
+        byte[] lastPart = numberedPart("Fiesta (2/2)", "Artist", 3, red);
+        var bundle = new LinkedHashMap<String, byte[]>();
+        bundle.put("folder/a.wastickers", lastPart);
+        bundle.put("z.wastickers", firstPart);
+        var saved = PackFile.importWastickers(context, new ByteArrayInputStream(zip(bundle)), true);
+        try {
+            assertEquals("Fiesta", saved.title());
+            assertEquals(31, saved.stickerCount());
+            assertEquals(28, saved.packs().get(0).stickers().size());
+            assertEquals(3, saved.packs().get(1).stickers().size());
+            var first = saved.packs().get(0).stickers().get(0);
+            var last = saved.packs().get(1).stickers().get(2);
+            assertArrayEquals(blue, Files.readAllBytes(store.asset(saved.name(), first.file()).toPath()));
+            assertArrayEquals(red, Files.readAllBytes(store.asset(saved.name(), last.file()).toPath()));
+            var renamed = PackFile.importWastickers(context, new ByteArrayInputStream(zip(bundle)), false);
+            assertEquals(saved.name(), renamed.name());
+            assertEquals(saved.packs(), renamed.packs());
+            assertThrows(IOException.class, () -> PackFile.importWastickers(context,
+                    new ByteArrayInputStream(zip(Collections.singletonMap("z.wastickers", firstPart))), true));
+            bundle.put("folder/a.wastickers", firstPart);
+            assertThrows(IOException.class, () -> PackFile.importWastickers(context,
+                    new ByteArrayInputStream(zip(bundle)), true));
+            bundle.put("folder/a.wastickers", numberedPart("Fiesta (2/2)", "Other", 3, red));
+            assertThrows(IOException.class, () -> PackFile.importWastickers(context,
+                    new ByteArrayInputStream(zip(bundle)), true));
+        } finally {
+            store.remove(saved.name());
+        }
+    }
+
+    private static byte[] numberedPart(String title, String publisher, int count, byte[] artwork) throws IOException {
+        var entries = new LinkedHashMap<String, byte[]>();
+        entries.put("title.txt", title.getBytes(StandardCharsets.UTF_8));
+        entries.put("author.txt", publisher.getBytes(StandardCharsets.UTF_8));
+        for (int index = 1; index <= count; index++) {
+            entries.put(String.format(java.util.Locale.ROOT, "%03d.webp", index), artwork);
+        }
+        return zip(entries);
+    }
+
+    @Test public void importsMixedArchiveInFilenameOrderAsOneAnimatedCollection() throws Exception {
+        byte[] blue = Base64.decode(image(512, Bitmap.CompressFormat.WEBP, Color.BLUE), Base64.DEFAULT);
+        byte[] red = Base64.decode(image(512, Bitmap.CompressFormat.WEBP, Color.RED), Base64.DEFAULT);
+        byte[] animatedRed = AnimatedWebp.holdStill(red);
+        var entries = new LinkedHashMap<String, byte[]>();
+        entries.put("title.txt", "Mixed WhatsApp fixture".getBytes(StandardCharsets.UTF_8));
+        for (int i = 30; i >= 0; i--) {
+            String name = String.format(java.util.Locale.ROOT, "%02d.webp", i);
+            entries.put(name, i == 30 ? animatedRed : blue);
+        }
+        var saved = PackFile.importWastickers(context, new ByteArrayInputStream(zip(entries)), true);
+        try {
+            assertEquals(31, saved.stickerCount());
+            assertEquals(2, saved.packs().size());
+            assertEquals(28, saved.packs().get(0).stickers().size());
+            assertEquals(3, saved.packs().get(1).stickers().size());
+            assertTrue(saved.packs().stream().allMatch(PackStore.Pack::animated));
+            var first = saved.packs().get(0).stickers().get(0);
+            var last = saved.packs().get(1).stickers().get(2);
+            assertArrayEquals(AnimatedWebp.holdStill(blue), Files.readAllBytes(store.asset(saved.name(), first.file()).toPath()));
+            assertArrayEquals(animatedRed, Files.readAllBytes(store.asset(saved.name(), last.file()).toPath()));
+        } finally {
+            store.remove(saved.name());
+        }
+    }
+
+    @Test public void rejectsArchivesOverTheExpandedByteLimitBeforeConvertingStickers() throws Exception {
+        var entries = new LinkedHashMap<String, byte[]>();
+        byte[] image = new byte[AnimatedWebp.LEGACY_ANIMATED_LIMIT * 2];
+        int count = PackFile.MAX_FILE_BYTES / image.length + 1;
+        for (int i = 0; i < count; i++) entries.put(i + ".webp", image);
+        var archive = new ByteArrayInputStream(zip(entries));
+        var error = assertThrows(IOException.class, () -> PackFile.importWastickers(context, archive, false));
+        assertEquals("The .wastickers file exceeds 128 MiB.", error.getMessage());
+    }
+
+    @Test public void writesOneBackupThatRestoresAllPartsUnderTheImportedCollectionId() throws Exception {
+        store.remove(SOURCE);
+        try {
+            var original = importFile(pack(31, Color.BLUE));
+            byte[] bytes;
+            Path backupPath;
+            try (var backup = PackFile.stageExport(context, store, original, PackFile.ExportPurpose.BACKUP)) {
+                backupPath = backup.path();
+                bytes = Files.readAllBytes(backupPath);
+            }
+            assertFalse(Files.exists(backupPath));
+            store.remove(SOURCE);
+            var restored = PackFile.importPack(context, new ByteArrayInputStream(bytes));
+            assertEquals(original.name(), restored.name());
+            assertEquals(31, restored.stickerCount());
+            assertEquals(original.packs(), restored.packs());
+            var sticker = restored.packs().get(1).stickers().get(0);
+            assertTrue(store.asset(restored.name(), sticker.file()).delete());
+            var before = context.getCacheDir().list((directory, name) -> name.startsWith("pack-export-"));
+            assertNotNull(before);
+            var incomplete = assertThrows(IOException.class,
+                    () -> PackFile.stageExport(context, store, restored, PackFile.ExportPurpose.BACKUP));
+            assertEquals("A sticker is missing from this pack.", incomplete.getMessage());
+            var after = context.getCacheDir().list((directory, name) -> name.startsWith("pack-export-"));
+            assertNotNull(after);
+            Arrays.sort(before);
+            Arrays.sort(after);
+            assertArrayEquals(before, after);
+        } finally {
+            store.remove(SOURCE);
+        }
+    }
+
     @Test public void exportsAStaticStickerFromALegacyPackWithinTheServerLimit() throws Exception {
         store.remove(SOURCE);
         try {
@@ -152,7 +372,7 @@ public class PackFileInstrumentedTest {
             sticker.put("data", Base64.encodeToString(oversized, Base64.NO_WRAP));
 
             var source = importFile(legacy);
-            var exported = new JSONObject(new String(PackFile.exportPack(store, source), StandardCharsets.UTF_8));
+            var exported = readStagedTransfer(source);
             byte[] exportedWebp = Base64.decode(exported.getJSONArray("stickers").getJSONObject(0).getString("data"), Base64.DEFAULT);
             assertTrue(exportedWebp.length <= 100_000);
             assertEquals(1, importFile(exported).stickerCount());
@@ -186,7 +406,161 @@ public class PackFileInstrumentedTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
+    public void importsTheDiscordCollectionFromASharedChannelLink() throws Exception {
+        var previousSession = SyncEngine.session(context);
+        String previousUrl = SyncEngine.lastServerUrl(context);
+        String packId = PackRules.digest("discord-share-fixture");
+        String link = "https://discord.com/channels/42/99";
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setBody("{\"files\":[{\"url\":\"/converted\"}]}"));
+            server.enqueue(new MockResponse().setBody(pack(3, Color.BLUE)
+                    .put("id", packId).put("title", "Discord Fixture").toString()));
+            SyncEngine.saveServerUrl(context, server.url("/").toString());
+            var intent = new Intent(Intent.ACTION_SEND).setClass(context, MainActivity.class)
+                    .setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Try this Discord channel: <" + link + ">.");
+            try (var scenario = ActivityScenario.<MainActivity>launch(intent)) {
+                var conversion = server.takeRequest(10, TimeUnit.SECONDS);
+                assertNotNull("The shared Discord link should reach the server.", conversion);
+                assertEquals("/api/convert", conversion.getPath());
+                var request = new JSONObject(conversion.getBody().readUtf8());
+                assertEquals("discord", request.getString("source"));
+                assertEquals(link, request.getString("reference"));
+                assertEquals("mobile", request.getString("receiver"));
+                await(() -> store.find("file_" + packId) != null);
+                var saved = store.find("file_" + packId);
+                assertEquals("Discord Fixture", saved.title());
+                assertEquals("discord", saved.effectiveProvider());
+            }
+        } finally {
+            SyncEngine.saveServerUrl(context, previousUrl);
+            SyncEngine.saveSession(context, previousSession);
+            store.remove("file_" + packId);
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void keepsSelectedArtworkThroughServerSetupAndWaitsForUploadApproval() throws Exception {
+        var previousSession = SyncEngine.session(context);
+        String previousUrl = SyncEngine.lastServerUrl(context);
+        String packId = PackRules.digest("server-setup-fixture");
+        var resolver = context.getContentResolver();
+        var values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, "server-setup-artwork.png");
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
+        Uri file = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        assertNotNull(file);
+        try (MockWebServer server = new MockWebServer()) {
+            SyncEngine.saveServerUrl(context, "");
+            byte[] original = Base64.decode(image(128, Bitmap.CompressFormat.PNG, Color.BLUE), Base64.DEFAULT);
+            try (var output = resolver.openOutputStream(file)) {
+                output.write(original);
+            }
+            server.enqueue(new MockResponse().setBody("{\"files\":[{\"url\":\"/converted\"}]}"));
+            server.enqueue(new MockResponse().setBody(pack(3, Color.BLUE).put("id", packId).toString()));
+            var intent = new Intent(Intent.ACTION_VIEW).setClass(context, MainActivity.class)
+                    .setDataAndType(file, "application/octet-stream");
+            try (var scenario = ActivityScenario.<MainActivity>launch(intent)) {
+                var address = new Bundle();
+                address.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        server.url("/").toString());
+                await(() -> {
+                    var input = findScreenNode(AccessibilityNodeInfo::isEditable);
+                    return input != null && input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, address);
+                });
+                clickScreenButton("Save");
+                await(() -> findScreenNode(node -> buttonMatches(node, "Upload and import")) != null);
+                assertEquals(0, server.getRequestCount());
+                assertNotNull(findScreenNode(node -> node.getText() != null
+                        && node.getText().toString().contains(android.text.format.Formatter.formatShortFileSize(context, original.length))));
+                try (var output = resolver.openOutputStream(file, "wt")) {
+                    output.write(new byte[] {1, 2, 3});
+                }
+                clickScreenButton("Upload and import");
+                var upload = server.takeRequest(5, TimeUnit.SECONDS);
+                assertNotNull(upload);
+                assertEquals("/api/upload?filename=server-setup-artwork.png&receiver=mobile", upload.getPath());
+                assertEquals(Integer.toString(original.length), upload.getHeader("Content-Length"));
+                assertArrayEquals(original, upload.getBody().readByteArray());
+                await(() -> store.find("file_" + packId) != null);
+            }
+        } finally {
+            SyncEngine.saveServerUrl(context, previousUrl);
+            SyncEngine.saveSession(context, previousSession);
+            resolver.delete(file, null, null);
+            store.remove("file_" + packId);
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void browsesWholePackAndRefreshesTheOpenGridAfterAnUpdate() throws Exception {
+        store.remove(SOURCE);
+        try {
+            var pack = pack(31, Color.BLUE);
+            pack.getJSONArray("stickers").getJSONObject(30)
+                    .put("data", image(512, Bitmap.CompressFormat.WEBP, Color.RED));
+            var source = importFile(pack);
+            assertEquals(2, source.packs().size());
+            assertEquals(28, source.packs().get(0).stickers().size());
+            assertEquals(3, source.packs().get(1).stickers().size());
+            try (var scenario = ActivityScenario.launch(MainActivity.class)) {
+                var openGrid = new GridView[1];
+                scenario.onActivity(activity -> {
+                    var artwork = findView(activity.getWindow().getDecorView(),
+                            view -> "View stickers in Test Pack".contentEquals(
+                                    String.valueOf(view.getContentDescription())));
+                    assertNotNull("Pack artwork must open the sticker grid", artwork);
+                    assertTrue(artwork.performClick());
+                });
+                scenario.onActivity(activity -> {
+                    var grid = findStickerGrid();
+                    assertNotNull(grid);
+                    openGrid[0] = grid;
+                    assertEquals(31, grid.getAdapter().getCount());
+                    assertTrue(grid.getChildCount() < grid.getCount());
+                    grid.setSelection(30);
+                });
+                awaitThumbnail(scenario, openGrid[0], "Sticker 31 of 31", Color.RED);
+                var visiblePosition = new int[1];
+                scenario.onActivity(activity -> visiblePosition[0] = openGrid[0].getFirstVisiblePosition());
+                assertTrue(visiblePosition[0] > 0);
+
+                var replacement = pack(32, Color.BLUE);
+                replacement.getJSONArray("stickers").getJSONObject(31)
+                        .put("data", image(512, Bitmap.CompressFormat.WEBP, Color.GREEN));
+                importFile(replacement);
+                await(() -> {
+                    boolean[] updated = {false};
+                    scenario.onActivity(activity -> {
+                        var grid = findStickerGrid();
+                        assertSame(openGrid[0], grid);
+                        if (grid.getAdapter().getCount() == 32 && !grid.isLayoutRequested()) {
+                            assertTrue(grid.getFirstVisiblePosition() >= visiblePosition[0]);
+                            grid.setSelection(31);
+                            updated[0] = true;
+                        }
+                    });
+                    return updated[0];
+                });
+                awaitThumbnail(scenario, openGrid[0], "Sticker 32 of 32", Color.GREEN);
+
+                store.remove(SOURCE);
+                SyncEngine.notifyChange(context);
+                await(() -> {
+                    boolean[] closed = {false};
+                    scenario.onActivity(activity -> closed[0] = findStickerGrid() == null);
+                    return closed[0];
+                });
+            }
+        } finally {
+            store.remove(SOURCE);
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
     public void importsEverySharedArchiveAndDisplaysSampledPreviews() throws Exception {
+        var backups = new Intent(Intent.ACTION_SEND_MULTIPLE)
+                .setType("application/vnd.stickerfiesta.pack+json").setPackage(context.getPackageName());
+        assertNotNull(backups.resolveActivity(context.getPackageManager()));
         var uris = new ArrayList<Uri>();
         String[] titles = {"Audit First", "Audit Second", "Audit Third"};
         byte[] webp = Base64.decode(image(512, Bitmap.CompressFormat.WEBP, Color.BLUE), Base64.DEFAULT);
@@ -203,10 +577,15 @@ public class PackFileInstrumentedTest {
                     output.write(namedZip(title, webp));
                 }
             }
+            var shared = new ArrayList<>(uris);
+            shared.add(1, Uri.parse("unavailable:///missing.wastickers"));
             var intent = new Intent(Intent.ACTION_SEND_MULTIPLE).setClass(context, MainActivity.class)
-                    .setType("application/zip").putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+                    .setType("application/zip").putParcelableArrayListExtra(Intent.EXTRA_STREAM, shared);
             try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(intent)) {
                 await(() -> Arrays.stream(titles).allMatch(title -> store.list().stream().anyMatch(pack -> title.equals(pack.title()))));
+                await(() -> findScreenNode(node -> node.getText() != null
+                        && node.getText().toString().contains("Imported 3 of 4 files. 1 failed.\n"
+                        + "File 2: Sticker Fiesta could not open this pack file.")) != null);
                 await(() -> {
                     boolean[] found = {false};
                     scenario.onActivity(activity -> found[0] = hasSampledSticker(activity.getWindow().getDecorView()));
@@ -229,7 +608,7 @@ public class PackFileInstrumentedTest {
                 var saved = store.find(SOURCE);
                 assertEquals(count, saved.stickerCount());
                 assertEquals(3, saved.packs().get(0).stickers().size());
-                var exported = new JSONObject(new String(PackFile.exportPack(store, saved), StandardCharsets.UTF_8));
+                var exported = readStagedTransfer(saved);
                 assertEquals(count, exported.getJSONArray("stickers").length());
             }
             var index = store.mediaDirectory(SOURCE).toPath().getParent().resolve("index.json");
@@ -242,12 +621,53 @@ public class PackFileInstrumentedTest {
         }
     }
 
+    private JSONObject readStagedTransfer(PackStore.Source source) throws Exception {
+        try (var export = PackFile.stageExport(context, store, source, PackFile.ExportPurpose.TRANSFER)) {
+            return new JSONObject(new String(Files.readAllBytes(export.path()), StandardCharsets.UTF_8));
+        }
+    }
+
     private static void await(BooleanSupplier ready) {
         long deadline = SystemClock.elapsedRealtime() + 10_000;
         while (!ready.getAsBoolean()) {
-            assertTrue("Timed out waiting for archive import or preview", SystemClock.elapsedRealtime() < deadline);
+            assertTrue("Timed out waiting for the import flow", SystemClock.elapsedRealtime() < deadline);
             SystemClock.sleep(50);
         }
+    }
+
+    private static void clickScreenButton(String label) {
+        await(() -> {
+            var button = findScreenNode(node -> buttonMatches(node, label));
+            return button != null && button.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        });
+    }
+
+    private static boolean buttonMatches(AccessibilityNodeInfo node, String label) {
+        return node.isClickable() && label.equalsIgnoreCase(String.valueOf(node.getText()));
+    }
+
+    private static AccessibilityNodeInfo findScreenNode(Predicate<AccessibilityNodeInfo> match) {
+        var device = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        var accessibility = device.getServiceInfo();
+        int windowAccess = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+        if ((accessibility.flags & windowAccess) == 0) {
+            accessibility.flags |= windowAccess;
+            device.setServiceInfo(accessibility);
+        }
+        for (var window : device.getWindows()) {
+            var result = findScreenNode(window.getRoot(), match);
+            if (result != null) return result;
+        }
+        return null;
+    }
+
+    private static AccessibilityNodeInfo findScreenNode(AccessibilityNodeInfo node, Predicate<AccessibilityNodeInfo> match) {
+        if (node == null || match.test(node)) return node;
+        for (int index = 0; index < node.getChildCount(); index++) {
+            var result = findScreenNode(node.getChild(index), match);
+            if (result != null) return result;
+        }
+        return null;
     }
 
     private static boolean hasSampledSticker(View view) {
@@ -260,6 +680,43 @@ public class PackFileInstrumentedTest {
             }
         }
         return false;
+    }
+
+    private static View findView(View view, Predicate<View> match) {
+        if (match.test(view)) return view;
+        if (view instanceof ViewGroup group) {
+            for (int index = 0; index < group.getChildCount(); index++) {
+                var matchInChild = findView(group.getChildAt(index), match);
+                if (matchInChild != null) return matchInChild;
+            }
+        }
+        return null;
+    }
+
+    private static GridView findStickerGrid() {
+        for (var window : WindowInspector.getGlobalWindowViews()) {
+            if (findView(window, view -> view instanceof GridView) instanceof GridView grid) return grid;
+        }
+        return null;
+    }
+
+    private static void awaitThumbnail(ActivityScenario<MainActivity> scenario, GridView grid,
+                                       String description, int color) {
+        await(() -> {
+            boolean[] loaded = {false};
+            scenario.onActivity(activity -> {
+                var cell = findView(grid, view -> view instanceof ImageView
+                        && String.valueOf(view.getContentDescription()).startsWith(description));
+                if (cell instanceof ImageView image && image.getDrawable() instanceof BitmapDrawable drawable) {
+                    assertEquals(128, drawable.getBitmap().getWidth());
+                    int pixel = drawable.getBitmap().getPixel(0, 0);
+                    loaded[0] = Math.abs(Color.red(pixel) - Color.red(color)) < 30
+                            && Math.abs(Color.green(pixel) - Color.green(color)) < 30
+                            && Math.abs(Color.blue(pixel) - Color.blue(color)) < 30;
+                }
+            });
+            return loaded[0];
+        });
     }
 
     private static byte[] namedZip(String title, byte[] webp) throws IOException {
@@ -282,8 +739,7 @@ public class PackFileInstrumentedTest {
     }
 
     private PackStore.Source importFile(JSONObject pack) throws IOException {
-        byte[] bytes = pack.toString().getBytes(StandardCharsets.UTF_8);
-        return PackFile.importPack(context, new ByteArrayInputStream(bytes));
+        return PackFile.importPack(context, packInput(pack));
     }
 
     private static JSONObject pack(int count, int color) throws Exception {

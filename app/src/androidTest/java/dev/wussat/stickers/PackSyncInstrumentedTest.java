@@ -2,19 +2,25 @@ package dev.wussat.stickers;
 
 import static org.junit.Assert.*;
 
+import android.app.Activity;
+import android.app.Instrumentation;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
+import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inspector.WindowInspector;
-import android.widget.LinearLayout;
+import android.widget.AdapterView;
+import android.widget.EditText;
 import android.widget.TextView;
 
 import androidx.test.core.app.ActivityScenario;
@@ -27,6 +33,7 @@ import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 
+import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -37,7 +44,10 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 @RunWith(AndroidJUnit4.class)
@@ -72,13 +82,22 @@ public class PackSyncInstrumentedTest {
             assertEquals(initial.packs(), unchanged.packs());
             assertEquals(31, downloads.get());
 
-            var reordered = new ArrayList<>(stickers);
+            var grown = new ArrayList<>(stickers);
+            grown.add(new TelegramClient.RemoteSticker("appended", "appended", "🙂", false));
+            var enlarged = SyncEngine.publish(context, unchanged, remote(sourceName, grown), fetch, () -> false);
+            assertEquals(first.version(), enlarged.packs().get(0).version());
+            assertEquals(28, enlarged.packs().get(0).stickers().size());
+            assertEquals(4, enlarged.packs().get(1).stickers().size());
+            assertNotEquals(second.version(), enlarged.packs().get(1).version());
+            assertEquals(32, downloads.get());
+
+            var reordered = new ArrayList<>(grown);
             Collections.swap(reordered, 0, 1);
-            var next = SyncEngine.publish(context, unchanged, remote(sourceName, reordered), fetch, () -> false);
+            var next = SyncEngine.publish(context, enlarged, remote(sourceName, reordered), fetch, () -> false);
             assertEquals(first.id(), next.packs().get(0).id());
             assertNotEquals(first.version(), next.packs().get(0).version());
-            assertEquals(second.version(), next.packs().get(1).version());
-            assertEquals(31, downloads.get());
+            assertEquals(enlarged.packs().get(1).version(), next.packs().get(1).version());
+            assertEquals(32, downloads.get());
             assertProviderPack(next.packs().get(0));
 
             reordered.set(30, new TelegramClient.RemoteSticker("new", "new", "🙂", false));
@@ -189,28 +208,445 @@ public class PackSyncInstrumentedTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void providerButtonsStackAndTelegramHasSeparateCreateAndUpdateActions() throws Exception {
+    public void sourceChoiceOpensWhatsAppAndTelegramExportsRemainSeparate() throws Exception {
         String name = "wussatproviderfixture";
+        String previousUrl = SyncEngine.lastServerUrl(context);
+        var previousSession = SyncEngine.session(context);
         byte[] png = png();
         store.remove(name);
-        try {
+        try (MockWebServer server = new MockWebServer()) {
+            String catalog = """
+                    {"receivers":[
+                      {"id":"telegram","label":"Telegram Create","category":"publish"},
+                      {"id":"telegram-update","label":"Telegram Update","category":"publish"},
+                      {"id":"signal","label":"Signal (Creator ZIP)","category":"download"},
+                      {"id":"whatsapp","label":"WhatsApp archive","category":"whatsapp"}
+                    ]}
+                    """;
+            server.enqueue(new MockResponse().setBody(catalog));
+            server.enqueue(new MockResponse().setBody(catalog));
+            String serverUrl = server.url("/").toString();
+            SyncEngine.saveServerUrl(context, "");
             SyncEngine.publish(context, PackStore.pending(name), remote(name, remoteStickers(1)),
                     sticker -> new TelegramClient.Download(png, "fixture.png"), () -> false);
             try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-                click(scenario, "Connect to providers");
-                withText(scenario, "Get from WhatsApp", button -> {
-                    assertEquals(LinearLayout.VERTICAL, ((LinearLayout) button.getParent()).getOrientation());
-                    assertNotNull(findText((View) button.getParent(), ".wastickers / ZIP"));
-                });
+                withText(scenario, "Import file", view -> {});
+                click(scenario, "Add from a link");
+                withText(scenario, "Choose a source", view -> {});
+                withText(scenario, "Telegram", view -> {});
+                withText(scenario, "Discord", view -> {});
+                click(scenario, "WhatsApp");
+                withText(scenario, "Get from WhatsApp", view -> {});
+                withText(scenario, "Pick file", view -> {});
             }
             try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
                 click(scenario, "Send to…");
+                withText(scenario, "Add to WhatsApp", view -> {});
+                click(scenario, "Publish to a provider");
+                withText(scenario, "Sticker Fiesta server", view -> {});
+                click(scenario, "Cancel");
+
+                click(scenario, "Send to…");
+                click(scenario, "Export a file");
+                withText(scenario, "Save Sticker Fiesta backup", view -> {});
+                click(scenario, "Set up server for conversion");
+                withText(scenario, "Save", view -> {
+                    EditText field = findEditText(view.getRootView());
+                    assertNotNull(field);
+                    field.setText(serverUrl);
+                });
+                click(scenario, "Save");
+                withText(scenario, "Signal Desktop (ZIP)", view -> {});
+                withText(scenario, "WhatsApp (.wastickers)", view -> {});
+                click(scenario, "Cancel");
+
+                click(scenario, "Send to…");
+                click(scenario, "Publish to a provider");
                 withText(scenario, "Telegram (Create set)", view -> {});
                 withText(scenario, "Telegram (Update set)", view -> {});
+                for (int step = 0; step < 2; step++) {
+                    RecordedRequest request = server.takeRequest(5, TimeUnit.SECONDS);
+                    assertNotNull(request);
+                    assertEquals("/api/providers", request.getPath());
+                    assertEquals("GET", request.getMethod());
+                }
             }
         } finally {
             store.remove(name);
+            SyncEngine.saveServerUrl(context, previousUrl);
+            SyncEngine.saveSession(context, previousSession);
+            SyncJob.schedule(context);
         }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void importPickerUsesServerCatalogAndKeepsDedicatedWhatsAppImport() throws Exception {
+        String previousUrl = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("server_url", "");
+        String catalog = """
+                {"sources":[
+                  {"id":"slack","label":"Slack Workspace Emoji","configured":false},
+                  {"id":"telegram","label":"Telegram","configured":false},
+                  {"id":"fixture-source","label":"Fixture source","hint":"Pack ID","configured":true},
+                  {"id":"whatsapp","label":"WhatsApp Public Pack","configured":false}
+                ],"receivers":[]}
+                """;
+        try (MockWebServer server = new MockWebServer()) {
+            for (int attempt = 0; attempt < 3; attempt++) server.enqueue(new MockResponse().setBody(catalog));
+            server.enqueue(new MockResponse().setResponseCode(404));
+            SyncEngine.saveServerUrl(context, server.url("/").toString());
+            try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+                click(scenario, "Add from a link");
+                withText(scenario, "Fixture source", view -> {});
+                withText(scenario, "Telegram · Setup required", view -> {});
+                click(scenario, "Slack · Setup required");
+                withText(scenario, "Ask your Sticker Fiesta server operator to configure Slack before importing.", view -> {});
+                click(scenario, "OK");
+
+                click(scenario, "Add from a link");
+                click(scenario, "Fixture source");
+                withText(scenario, "Get from Fixture source", view -> {});
+                click(scenario, "Cancel");
+
+                click(scenario, "Add from a link");
+                click(scenario, "WhatsApp");
+                withText(scenario, "Pick file", view -> {});
+                click(scenario, "Cancel");
+
+                click(scenario, "Add from a link");
+                click(scenario, "Signal");
+                withText(scenario, "Get from Signal", view -> {});
+                assertEquals(4, server.getRequestCount());
+                for (int attempt = 0; attempt < 4; attempt++) {
+                    RecordedRequest request = server.takeRequest(5, TimeUnit.SECONDS);
+                    assertNotNull(request);
+                    assertEquals("GET", request.getMethod());
+                    assertEquals("/api/providers", request.getPath());
+                }
+            }
+        } finally {
+            SyncEngine.saveServerUrl(context, previousUrl);
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void keepsAnInFlightWhatsAppCatalogResultThroughActivityRecreation() throws Exception {
+        String previousUrl = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("server_url", "");
+        var previousSession = SyncEngine.session(context);
+        var releaseDownload = new CountDownLatch(1);
+        SyncEngine.saveServerUrl(context, "");
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+            click(scenario, "Add from a link");
+            click(scenario, "WhatsApp");
+            withText(scenario, "Get pack", view -> {
+                EditText field = findEditText(view.getRootView());
+                assertNotNull(field);
+                field.setText("https://example.test/stickerpack/InvalidProvider");
+            });
+            SyncEngine.QUEUE.execute(() -> {
+                try {
+                    releaseDownload.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            click(scenario, "Get pack");
+            withText(scenario, "Fetching WhatsApp sticker pack…", view -> {});
+            scenario.recreate();
+            withText(scenario, "Fetching WhatsApp sticker pack…", view -> {});
+            withText(scenario, "Import file", view -> assertFalse(view.isEnabled()));
+
+            releaseDownload.countDown();
+            withText(scenario, "Enter a WhatsApp https://wa.me/stickerpack/ link.", view -> {});
+            withText(scenario, "Import file", view -> assertTrue(view.isEnabled()));
+        } finally {
+            releaseDownload.countDown();
+            SyncEngine.saveServerUrl(context, previousUrl);
+            SyncEngine.saveSession(context, previousSession);
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void publishingOffersOpenForLinksAndDisplaysPlainResults() throws Exception {
+        String name = "wussatpublishfixture";
+        String previousUrl = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("server_url", "");
+        String link = "https://discord.com/channels/42";
+        byte[] artwork = png();
+        store.remove(name);
+        try (MockWebServer server = new MockWebServer()) {
+            String catalog = """
+                    {"receivers":[
+                      {"id":"discord","label":"Discord (Publish to Server)","category":"publish","configured":true},
+                      {"id":"slack-api","label":"Slack Enterprise","category":"publish","configured":false},
+                      {"id":"matrix","label":"Matrix","category":"publish","configured":true},
+                      {"id":"fixture-publisher","label":"Fixture Publisher","category":"publish","configured":true},
+                      {"id":"fixture-export","label":"Fixture Export","category":"download"},
+                      {"id":"future-format","label":"Future Format","category":"download","configured":false}
+                    ]}
+                    """;
+            server.enqueue(new MockResponse().setBody(catalog));
+            server.enqueue(new MockResponse().setBody(catalog));
+            server.enqueue(new MockResponse().setBody("{\"publish_result\":\"" + link + "\"}"));
+            server.enqueue(new MockResponse().setBody(catalog));
+            server.enqueue(new MockResponse().setBody("""
+                    {"publish_result":"$matrix-event","bundle_url":"/exports/matrix.zip"}
+                    """));
+            server.enqueue(new MockResponse().setBody(catalog));
+            server.enqueue(new MockResponse().setBody(catalog));
+            server.enqueue(new MockResponse().setBody("""
+                    {"sticker_count":1,"files":[{"url":"/exports/fixture.zip","download_name":"fixture.zip"}]}
+                    """));
+            server.enqueue(new MockResponse().setResponseCode(404));
+            server.enqueue(new MockResponse().setResponseCode(503));
+            SyncEngine.saveServerUrl(context, server.url("/").toString());
+            SyncEngine.publish(context, PackStore.pending(name), remote(name, remoteStickers(31)),
+                    sticker -> new TelegramClient.Download(artwork, "fixture.png"), () -> false);
+            int previousExports = stagedExportCount();
+            try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+                click(scenario, "Send to…");
+                click(scenario, "Publish to a provider");
+                withText(scenario, "Fixture Publisher", view -> {});
+                click(scenario, "Slack Enterprise · Setup required");
+                withText(scenario, "Ask your Sticker Fiesta server operator to configure Slack Enterprise before publishing.", view -> {});
+                click(scenario, "OK");
+                RecordedRequest setup = server.takeRequest(5, TimeUnit.SECONDS);
+                assertNotNull(setup);
+                assertEquals("/api/providers", setup.getPath());
+                assertEquals("GET", setup.getMethod());
+                assertEquals(1, server.getRequestCount());
+                publishTo(scenario, "Discord", "42");
+                withText(scenario, "Open in Discord", view -> assertTrue(view.isEnabled()));
+                click(scenario, "Close");
+                RecordedRequest availability = server.takeRequest(5, TimeUnit.SECONDS);
+                assertNotNull(availability);
+                assertEquals("/api/providers", availability.getPath());
+                RecordedRequest request = server.takeRequest(5, TimeUnit.SECONDS);
+                assertNotNull(request);
+                assertEquals("/api/upload?filename=pack.stickerfiesta&receiver=discord&target=42&title=Fixture",
+                        request.getPath());
+                assertEquals(Long.toString(request.getBodySize()), request.getHeader("Content-Length"));
+                assertEquals(31, new JSONObject(request.getBody().readUtf8()).getJSONArray("stickers").length());
+                assertEquals(previousExports, stagedExportCount());
+                publishTo(scenario, "Matrix", "!room:example.test");
+                RecordedRequest matrixCatalog = server.takeRequest(5, TimeUnit.SECONDS);
+                assertNotNull(matrixCatalog);
+                assertEquals("/api/providers", matrixCatalog.getPath());
+                RecordedRequest matrix = server.takeRequest(5, TimeUnit.SECONDS);
+                assertNotNull(matrix);
+                assertTrue(matrix.getPath().contains("receiver=matrix"));
+                withText(scenario, "Response from Matrix", view -> {});
+                withText(scenario, "$matrix-event", view -> assertTrue(((TextView) view).isTextSelectable()));
+                withText(scenario, "Copy report", view -> assertTrue(view.isEnabled()));
+                withText(scenario, "Download export", view -> assertTrue(view.isEnabled()));
+                click(scenario, "Close");
+                click(scenario, "Send to…");
+                click(scenario, "Export a file");
+                click(scenario, "Convert for another app");
+                click(scenario, "Future Format · Setup required");
+                withText(scenario, "Ask your Sticker Fiesta server operator to configure Future Format before converting files.", view -> {});
+                click(scenario, "OK");
+                click(scenario, "Send to…");
+                click(scenario, "Export a file");
+                click(scenario, "Convert for another app");
+                click(scenario, "Fixture Export");
+                withText(scenario, "Export ready", view -> {});
+                withText(scenario, "fixture.zip\n1 sticker", view -> {});
+                withText(scenario, "Download", view -> assertTrue(view.isEnabled()));
+                click(scenario, "Close");
+                publishTo(scenario, "Discord", "42");
+                withText(scenario, "Publishing could not be confirmed. Check the destination before trying again.",
+                        view -> assertEquals(previousExports, stagedExportCount()));
+                assertEquals(10, server.getRequestCount());
+                for (int step = 0; step < 2; step++) {
+                    RecordedRequest conversionCatalog = server.takeRequest(5, TimeUnit.SECONDS);
+                    assertNotNull(conversionCatalog);
+                    assertEquals("/api/providers", conversionCatalog.getPath());
+                    assertEquals("GET", conversionCatalog.getMethod());
+                }
+                RecordedRequest conversion = server.takeRequest(5, TimeUnit.SECONDS);
+                assertNotNull(conversion);
+                assertEquals("/api/upload?filename=pack.stickerfiesta&receiver=fixture-export&title=Fixture",
+                        conversion.getPath());
+            }
+        } finally {
+            SyncEngine.saveServerUrl(context, previousUrl);
+            store.remove(name);
+        }
+    }
+
+    private int stagedExportCount() {
+        String[] exports = context.getCacheDir().list((directory, name) -> name.startsWith("pack-export-"));
+        assertNotNull(exports);
+        return exports.length;
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void showsTheRememberedWhatsAppTransferOnARelaunchedLibrary() throws Exception {
+        String source = "whatsappresumepack";
+        var resume = new WhatsAppResumeStore(context);
+        store.remove(source);
+        resume.clear(source);
+        try {
+            byte[] artwork = png();
+            var published = SyncEngine.publish(context, PackStore.pending(source), remote(source, remoteStickers(31)),
+                    sticker -> new TelegramClient.Download(artwork, "fixture.png"), () -> false);
+            resume.remember(source, "com.whatsapp.w4b", WhatsAppInstallStatus.revision(published.packs()));
+            try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+                withText(scenario, "Resume WhatsApp import", view -> assertTrue(view.isEnabled()));
+                scenario.recreate();
+                withText(scenario, "Resume WhatsApp import", view -> assertTrue(view.isEnabled()));
+            }
+        } finally {
+            resume.clear(source);
+            store.remove(source);
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void offersWhatsAppArchivePartsAndTheCombinedZipWithoutRepeatingTheConversion() throws Exception {
+        String source = "wussatmultipartdownloads";
+        String previousUrl = SyncEngine.lastServerUrl(context);
+        var previousSession = SyncEngine.session(context);
+        var destination = new AtomicReference<Uri>();
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        var downloads = new Instrumentation.ActivityMonitor() {
+            @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
+                if (!Intent.ACTION_VIEW.equals(intent.getAction())) return null;
+                destination.set(intent.getData());
+                return new Instrumentation.ActivityResult(Activity.RESULT_OK, null);
+            }
+        };
+        instrumentation.addMonitor(downloads);
+        store.remove(source);
+        try (MockWebServer server = new MockWebServer()) {
+            String catalog = """
+                    {"receivers":[{"id":"whatsapp","label":"WhatsApp archive","category":"whatsapp"}]}
+                    """;
+            server.enqueue(new MockResponse().setBody(catalog));
+            server.enqueue(new MockResponse().setBody("""
+                    {"bundle_url":"/api/exports/abc/bundle.zip","sticker_count":31,"receiver":"whatsapp","part_count":2,
+                     "handoff":"Open the archives in Sticker Maker.","files":[
+                      {"url":"/api/exports/abc/file/pack-01.wastickers","download_name":"Tickets Part 1.wastickers","part_number":1,"sticker_count":28},
+                      {"url":"/api/exports/abc/file/pack-02.wastickers","download_name":"Tickets Part 2.wastickers","part_number":2,"sticker_count":3}
+                    ]}
+                    """));
+            server.enqueue(new MockResponse().setBody(catalog));
+            server.enqueue(new MockResponse().setBody("""
+                    {"bundle_url":"/api/exports/abc/bundle.zip","sticker_count":31,"receiver":"whatsapp","part_count":2,
+                     "missing_file_count":1,"handoff":"Open the archives in Sticker Maker.","files":[
+                      {"url":"/api/exports/abc/file/pack-02.wastickers","download_name":"Tickets Part 2.wastickers","part_number":2,"sticker_count":3}
+                    ]}
+                    """));
+            SyncEngine.saveServerUrl(context, server.url("/").toString());
+            byte[] artwork = png();
+            SyncEngine.publish(context, PackStore.pending(source), remote(source, remoteStickers(31)),
+                    sticker -> new TelegramClient.Download(artwork, "fixture.png"), () -> false);
+            try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+                click(scenario, "Send to…");
+                click(scenario, "Export a file");
+                click(scenario, "Convert for another app");
+                click(scenario, "WhatsApp (.wastickers)");
+                withText(scenario, "2 parts\n31 stickers\n\nIf you download the combined ZIP, unzip it first. Open the archives in Sticker Maker.", view -> {});
+                click(scenario, "Download all (ZIP)");
+                assertEquals("/api/exports/abc/bundle.zip", destination.get().getPath());
+                click(scenario, "Individual parts");
+                withText(scenario, "Part 1 · Tickets Part 1.wastickers · 28 stickers", view -> {});
+                click(scenario, "Part 2 · Tickets Part 2.wastickers · 3 stickers");
+                assertEquals("/api/exports/abc/file/pack-02.wastickers", destination.get().getPath());
+                assertEquals(2, server.getRequestCount());
+
+                click(scenario, "Send to…");
+                click(scenario, "Export a file");
+                click(scenario, "Convert for another app");
+                click(scenario, "WhatsApp (.wastickers)");
+                withText(scenario, "Available downloads", view -> {});
+                withText(scenario, "Tickets Part 2.wastickers\n\n1 of 2 parts are available.\n\nOpen the archives in Sticker Maker.", view -> {});
+                click(scenario, "Download Part 2");
+                assertEquals("/api/exports/abc/file/pack-02.wastickers", destination.get().getPath());
+                assertEquals(4, server.getRequestCount());
+            }
+        } finally {
+            instrumentation.removeMonitor(downloads);
+            store.remove(source);
+            SyncEngine.saveServerUrl(context, previousUrl);
+            SyncEngine.saveSession(context, previousSession);
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void savesAWholeStickerFiestaFileWithoutAServer() throws Exception {
+        String source = "wussatbackupfixture";
+        String backup = "file_" + PackRules.digest("export", source, "Fixture");
+        var previousSession = SyncEngine.session(context);
+        String previousUrl = SyncEngine.lastServerUrl(context);
+        var resolver = context.getContentResolver();
+        var values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, "sticker-backup-fixture.stickerfiesta");
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
+        Uri file = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        assertNotNull(file);
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        var picker = new Instrumentation.ActivityMonitor() {
+            @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
+                if (!Intent.ACTION_CREATE_DOCUMENT.equals(intent.getAction())) return null;
+                assertEquals("application/vnd.stickerfiesta.pack+json", intent.getType());
+                assertEquals("Fixture.stickerfiesta", intent.getStringExtra(Intent.EXTRA_TITLE));
+                return new Instrumentation.ActivityResult(Activity.RESULT_OK, new Intent().setData(file));
+            }
+        };
+        instrumentation.addMonitor(picker);
+        store.remove(source);
+        store.remove(backup);
+        try {
+            SyncEngine.saveServerUrl(context, "");
+            byte[] artwork = png();
+            SyncEngine.publish(context, PackStore.pending(source), remote(source, remoteStickers(31)),
+                    sticker -> new TelegramClient.Download(artwork, "fixture.png"), () -> false);
+            try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+                click(scenario, "Send to…");
+                click(scenario, "Export a file");
+                click(scenario, "Save Sticker Fiesta backup");
+                withText(scenario, "Saved \"Fixture\".", view -> {});
+            }
+            try (var input = resolver.openInputStream(file)) {
+                assertNotNull(input);
+                var restored = PackFile.importPack(context, input);
+                assertEquals(backup, restored.name());
+                assertEquals(31, restored.stickerCount());
+                assertEquals(28, restored.packs().get(0).stickers().size());
+                assertEquals(3, restored.packs().get(1).stickers().size());
+                assertNotNull(store.find(source));
+            }
+        } finally {
+            instrumentation.removeMonitor(picker);
+            resolver.delete(file, null, null);
+            store.remove(source);
+            store.remove(backup);
+            SyncEngine.saveServerUrl(context, previousUrl);
+            SyncEngine.saveSession(context, previousSession);
+        }
+    }
+
+    private static void publishTo(ActivityScenario<MainActivity> scenario, String provider, String target) {
+        click(scenario, "Send to…");
+        click(scenario, "Publish to a provider");
+        click(scenario, provider);
+        withText(scenario, "Publish", view -> {
+            EditText field = findEditText(view.getRootView());
+            assertNotNull(field);
+            field.setText(target);
+        });
+        click(scenario, "Publish");
+    }
+
+    private static EditText findEditText(View view) {
+        if (view instanceof EditText editText) return editText;
+        if (view instanceof ViewGroup group) {
+            for (int index = 0; index < group.getChildCount(); index++) {
+                EditText found = findEditText(group.getChildAt(index));
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
@@ -231,10 +667,10 @@ public class PackSyncInstrumentedTest {
             SyncEngine.saveSession(context, null);
             SyncEngine.saveServerUrl(context, server.url("/").toString());
             try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-                click(scenario, "Connect to providers");
+                click(scenario, "Add from a link");
+                click(scenario, "Telegram");
                 click(scenario, "Connect with Telegram");
-                click(scenario, "Connect with Telegram");
-                withText(scenario, "Sign-in expired. Tap Connect to providers to try again.", view -> {});
+                withText(scenario, "Sign-in expired. Open Add from a link to reconnect Telegram.", view -> {});
                 assertTrue(polls.get() > 0);
                 assertNull(SyncEngine.session(context));
             }
@@ -245,13 +681,205 @@ public class PackSyncInstrumentedTest {
         }
     }
 
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void asksBeforeUploadingEachSharedFileAndSkipsCancelledFiles() throws Exception {
+        SyncEngine.Session previous = SyncEngine.session(context);
+        String previousUrl = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("server_url", "");
+        var files = new ArrayList<Uri>();
+        var resolver = context.getContentResolver();
+        byte[] artwork = png();
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setResponseCode(400).setBody("{\"error\":\"Fixture response\"}"));
+            SyncEngine.saveServerUrl(context, server.url("/").toString());
+            for (String filename : List.of("cancel-conversion.png", "approve-conversion.png")) {
+                var values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
+                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                assertNotNull(uri);
+                files.add(uri);
+                try (var output = resolver.openOutputStream(uri)) {
+                    output.write(artwork);
+                }
+            }
+            var intent = new Intent(Intent.ACTION_SEND_MULTIPLE).setClass(context, MainActivity.class)
+                    .setType("application/octet-stream").putParcelableArrayListExtra(Intent.EXTRA_STREAM, files);
+            String destination = server.url("/").toString().replaceFirst("/$", "");
+            String size = android.text.format.Formatter.formatShortFileSize(context, artwork.length);
+            int previousSnapshots = selectedFileSnapshots();
+            try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(intent)) {
+                withText(scenario, "Upload file for conversion?", title -> assertEquals(0, server.getRequestCount()));
+                withText(scenario, "cancel-conversion.png (" + size + ")\n\nThe full file will be sent to "
+                        + destination + ".", message -> assertEquals(previousSnapshots + 1, selectedFileSnapshots()));
+                click(scenario, "Cancel");
+                withText(scenario, "Upload file for conversion?", title -> assertEquals(0, server.getRequestCount()));
+                withText(scenario, "approve-conversion.png (" + size + ")\n\nThe full file will be sent to "
+                        + destination + ".", message -> assertEquals(previousSnapshots + 1, selectedFileSnapshots()));
+                click(scenario, "Upload and import");
+                RecordedRequest sent = server.takeRequest(5, TimeUnit.SECONDS);
+                assertNotNull(sent);
+                assertEquals("/api/upload", sent.getRequestUrl().encodedPath());
+                assertTrue(sent.getRequestUrl().queryParameter("filename").startsWith("approve-conversion"));
+                assertArrayEquals(artwork, sent.getBody().readByteArray());
+                assertEquals(1, server.getRequestCount());
+                withText(scenario, "Imported 0 of 2 files. 1 canceled. 1 failed.\napprove-conversion.png: Fixture response",
+                        message -> assertEquals(previousSnapshots, selectedFileSnapshots()));
+            }
+            var pending = new Intent(Intent.ACTION_SEND).setClass(context, MainActivity.class)
+                    .setType("application/octet-stream").putExtra(Intent.EXTRA_STREAM, files.get(0));
+            try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(pending)) {
+                withText(scenario, "Upload file for conversion?", title ->
+                        assertEquals(previousSnapshots + 1, selectedFileSnapshots()));
+            }
+            assertEquals(previousSnapshots, selectedFileSnapshots());
+            assertEquals(1, server.getRequestCount());
+        } finally {
+            for (Uri uri : files) resolver.delete(uri, null, null);
+            SyncEngine.saveServerUrl(context, previousUrl);
+            SyncEngine.saveSession(context, previous);
+            SyncJob.schedule(context);
+        }
+    }
+
+    private int selectedFileSnapshots() {
+        String[] files = context.getCacheDir().list((directory, name) -> name.startsWith("selected-pack-"));
+        assertNotNull(files);
+        return files.length;
+    }
+
     private static String loginChallenge(long expiresAt) {
         return "{\"nonce\":\"fixture\",\"bot_username\":\"fixture_bot\","
                 + "\"bot_url\":\"audit-test-unhandled://bot\",\"expires_at\":" + expiresAt + "}";
     }
 
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void preservesSharedLinkAndFileOrderDuringAnUploadDecision() throws Exception {
+        var previousSession = SyncEngine.session(context);
+        String previousUrl = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("server_url", "");
+        var files = new ArrayList<Uri>();
+        var resolver = context.getContentResolver();
+        byte[] artwork = png();
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setResponseCode(400).setBody("{\"error\":\"Link fixture\"}"));
+            server.enqueue(new MockResponse().setResponseCode(400).setBody("{\"error\":\"File fixture\"}"));
+            SyncEngine.saveServerUrl(context, server.url("/").toString());
+            for (String filename : List.of("first-share.png", "last-share.png")) {
+                var values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
+                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                assertNotNull(uri);
+                files.add(uri);
+                try (var output = resolver.openOutputStream(uri)) {
+                    output.write(artwork);
+                }
+            }
+            String link = "https://signal.art/addstickers/#pack_id=fixture&pack_key=fixture";
+            var first = new Intent(Intent.ACTION_SEND).setClass(context, MainActivity.class)
+                    .setType("application/octet-stream").putExtra(Intent.EXTRA_STREAM, files.get(0));
+            try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(first)) {
+                withText(scenario, "Upload file for conversion?", title -> assertEquals(0, server.getRequestCount()));
+                scenario.onActivity(activity -> activity.startActivity(
+                        new Intent(Intent.ACTION_SEND).setClass(activity, MainActivity.class)
+                                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).setType("text/plain")
+                                .putExtra(Intent.EXTRA_TEXT, link)));
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                scenario.onActivity(activity -> activity.startActivity(
+                        new Intent(Intent.ACTION_SEND).setClass(activity, MainActivity.class)
+                                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).setType("application/octet-stream")
+                                .putExtra(Intent.EXTRA_STREAM, files.get(1))));
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                assertEquals(0, server.getRequestCount());
+                click(scenario, "Cancel");
+                RecordedRequest conversion = server.takeRequest(5, TimeUnit.SECONDS);
+                assertNotNull("The shared link should reach the server.", conversion);
+                assertEquals("/api/convert", conversion.getPath());
+                var data = new JSONObject(conversion.getBody().readUtf8());
+                assertEquals("signal", data.getString("source"));
+                assertEquals(link, data.getString("reference"));
+
+                withText(scenario, "Upload file for conversion?", title -> assertEquals(1, server.getRequestCount()));
+                click(scenario, "Upload and import");
+                RecordedRequest upload = server.takeRequest(5, TimeUnit.SECONDS);
+                assertNotNull(upload);
+                assertEquals("/api/upload", upload.getRequestUrl().encodedPath());
+                assertTrue(upload.getRequestUrl().queryParameter("filename").startsWith("last-share"));
+                assertArrayEquals(artwork, upload.getBody().readByteArray());
+            }
+        } finally {
+            for (Uri uri : files) resolver.delete(uri, null, null);
+            SyncEngine.saveServerUrl(context, previousUrl);
+            SyncEngine.saveSession(context, previousSession);
+            SyncJob.schedule(context);
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void resumesSharedImportAfterTelegramSignInAndItsFollowUpDialog() throws Exception {
+        var previousSession = SyncEngine.session(context);
+        String previousUrl = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("server_url", "");
+        var approve = new CountDownLatch(1);
+        var converted = new CountDownLatch(1);
+        var headers = new AtomicReference<String>();
+        try (MockWebServer server = new MockWebServer()) {
+            server.setDispatcher(new Dispatcher() {
+                @Override public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
+                    if ("/api/auth/telegram/start".equals(request.getPath())) {
+                        return new MockResponse().setBody(loginChallenge(System.currentTimeMillis() / 1000L + 60));
+                    }
+                    if (request.getPath().startsWith("/api/auth/telegram/poll?")) {
+                        if (!approve.await(25, TimeUnit.SECONDS)) return new MockResponse().setResponseCode(503);
+                        return new MockResponse().setBody("{\"status\":\"approved\",\"session_token\":\"test-session\","
+                                + "\"user\":{\"id\":42,\"name\":\"Test User\"}}");
+                    }
+                    if ("/api/convert".equals(request.getPath())) {
+                        headers.set(request.getHeader("Authorization"));
+                        converted.countDown();
+                    }
+                    return new MockResponse().setResponseCode(400).setBody("{\"error\":\"Fixture response\"}");
+                }
+            });
+            SyncEngine.saveSession(context, null);
+            SyncEngine.saveServerUrl(context, server.url("/").toString());
+            var launch = new Intent(Intent.ACTION_SEND).setClass(context, MainActivity.class).setType("text/plain");
+            try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(launch)) {
+                click(scenario, "Add from a link");
+                click(scenario, "Telegram");
+                click(scenario, "Connect with Telegram");
+                withText(scenario, "Finish in Telegram", title -> {});
+                click(scenario, "Open Telegram again");
+                withText(scenario, "Finish in Telegram", title -> {});
+                scenario.onActivity(activity -> activity.startActivity(
+                        new Intent(Intent.ACTION_SEND).setClass(activity, MainActivity.class)
+                                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).setType("text/plain")
+                                .putExtra(Intent.EXTRA_TEXT, "https://signal.art/addstickers/#pack_id=fixture")));
+                withText(scenario, "Pack import queued.", status -> {});
+                assertEquals(1, converted.getCount());
+                approve.countDown();
+                withText(scenario, "Get from Telegram", title -> {});
+                assertEquals(1, converted.getCount());
+                click(scenario, "Cancel");
+                assertTrue("Queued link should resume once the form closes.", converted.await(5, TimeUnit.SECONDS));
+                assertEquals("Bearer test-session", headers.get());
+            } finally {
+                approve.countDown();
+            }
+        } finally {
+            SyncEngine.saveServerUrl(context, previousUrl);
+            SyncEngine.saveSession(context, previousSession);
+            SyncJob.schedule(context);
+        }
+    }
+
     private static void click(ActivityScenario<MainActivity> scenario, String text) {
-        withText(scenario, text, view -> assertTrue(view.performClick()));
+        withText(scenario, text, view -> {
+            if (view.getParent() instanceof AdapterView<?> list) {
+                int position = list.getPositionForView(view);
+                assertTrue(list.performItemClick(view, position, list.getItemIdAtPosition(position)));
+            } else {
+                assertTrue(view.performClick());
+            }
+        });
     }
 
     private static void withText(ActivityScenario<MainActivity> scenario, String text, Consumer<View> action) {

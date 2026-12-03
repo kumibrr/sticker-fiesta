@@ -3,6 +3,7 @@
 /exports/
 /dist/
 /node_modules/
+/deploy/.env
 **/build/
 __pycache__/
 .venv/

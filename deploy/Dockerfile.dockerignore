@@ -1,0 +1,8 @@
+**
+!package.json
+!package-lock.json
+!src/
+!src/**
+!assets/
+!assets/privacy/
+!assets/privacy/PrivacyPolicy.html

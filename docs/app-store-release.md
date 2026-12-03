@@ -15,7 +15,7 @@ The App Group lets the containing app and embedded Messages extension share publ
 
 ## 2. Configure Build Settings in Xcode (on macOS)
 
-Open `ios/Sticker Fiesta.xcodeproj` in Xcode 16 or later:
+For App Store Connect, open `ios/Sticker Fiesta.xcodeproj` in Xcode 26 or later and archive with the iOS 26 SDK or newer. The app deployment target remains iOS 17. [Apple SDK requirements](https://developer.apple.com/support/upcoming-requirements/requirement-20260428a/)
 
 1. Select the **Sticker Fiesta** project → **Build Settings**. Set these project-level values for **Release** and repeat them for **Debug** if you use it to test the signed builds.
    - `WUSSAT_BUNDLE_IDENTIFIER` = `com.yourname.stickerfiesta`
@@ -27,25 +27,47 @@ Open `ios/Sticker Fiesta.xcodeproj` in Xcode 16 or later:
    - `StickerFiestaImportWidget`
    - `StickerFiestaMessages`
 3. Confirm that `CODE_SIGN_ENTITLEMENTS` resolves to `Shared/MessagesAppGroup.entitlements` for both **Sticker Fiesta** and **StickerFiestaMessages** in **Release**. The Import Widget uses its own signing profile.
-4. Verify the project builds and passes tests on a Mac.
+4. On a Mac, check the resolved Release settings before archiving. The Python 3 preflight checks the selected iOS SDK and signing settings for all three targets. It verifies that the app and Messages extension point to the same App Group in their entitlements and Info.plist files. Xcode verifies the certificates and profiles during the archive.
    ```sh
    cd ios
-   swift test --package-path Core
+   python3 check-release-settings.py &&
+   swift test --package-path Core &&
    xcodebuild -project 'Sticker Fiesta.xcodeproj' -scheme 'Sticker Fiesta' -configuration Release \
-     -destination 'generic/platform=iOS' archive -archivePath build/StickerFiesta.xcarchive
+     -destination 'generic/platform=iOS' archive -archivePath build/StickerFiesta.xcarchive &&
+   python3 check-release-settings.py --archive build/StickerFiesta.xcarchive
    ```
+   If you already have the pinned dependencies in a prepared Xcode `SourcePackages` directory, pass `--package-cache /path/to/SourcePackages` to the preflight.
+
+   For a command-line archive from the source ZIP, you can put your registered signing settings in a local `.xcconfig` outside the checkout.
+
+   ```xcconfig
+   DEVELOPMENT_TEAM = YOURTEAMID
+   WUSSAT_BUNDLE_IDENTIFIER = com.yourname.stickerfiesta
+   WUSSAT_MESSAGES_APP_GROUP = group.YOURTEAMID.wussat.stickers
+   WUSSAT_MESSAGES_ENTITLEMENTS = Shared/MessagesAppGroup.entitlements
+   ```
+
+   Pass `--xcconfig /path/to/Release.xcconfig` to the preflight and `-xcconfig /path/to/Release.xcconfig` to `xcodebuild archive` so they use the same settings. The finished-archive check reads the archive's embedded settings and signatures.
+
+   The archive check verifies the recorded iOS SDK for each bundle, nested code signatures, the Messages App Group in the signed entitlements, matching app and extension versions, and the bundled privacy manifest. It also checks the declarations for Live Activity resume links, the WhatsApp handoff, and opening `.stickerfiesta` and `.wastickers` files. Use Xcode Organizer for App Store Connect distribution validation. [Inspect signed entitlements](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles)
 5. Test on a physical iPhone with WhatsApp installed.
-   - Import a `.stickerfiesta` file (generated with `node src/cli.ts transfer --from files --ref ./artwork --to mobile`, or from the Sticker Fiesta Web App / Telegram Bot).
-   - Tap **Add to WhatsApp**, confirm in WhatsApp, then return to Sticker Fiesta and tap **Mark added**.
-   - Test a pack with more than 30 stickers and mark each part added to verify Live Activity and Dynamic Island progress.
-   - Tap **Add to iMessage** and verify the pack appears in Apple Messages → **+** → **Sticker Fiesta**.
+   - Save [Fiesta Tickets](../assets/release-demo/Fiesta-Tickets.stickerfiesta) in Files and import it. It contains 31 numbered stickers, grouped as one collection with WhatsApp parts of 28 and 3.
+   - In Airplane Mode with the server address cleared, open **Send to… → Export a file → Save Sticker Fiesta backup**. Cancel the Files picker once, reopen it, and save locally. Verify the app shows the saved filename, Files lists it with the `.stickerfiesta` extension, and importing the saved backup restores all 31 tickets in order.
+   - In Airplane Mode, import [Fiesta Tickets Part 1](../assets/release-demo/Fiesta-Tickets-Part-1.wastickers) from local Files. Verify the title, cover, and tickets 01–28 in order. Rename a copy to `.zip` and import it. Check that Sticker Fiesta reuses the saved collection.
+   - With the server address cleared, select a ZIP that needs conversion. Save the address and check that the filename stays visible and the destination appears. Cancel once, then reopen the file and choose **Upload and import**.
+   - Tap **Open WhatsApp**, confirm in WhatsApp, then return to Sticker Fiesta and tap **Mark added**.
+   - Open the 3-sticker part of Fiesta Tickets first. It contains tickets 29–31. Verify the count stays at 0 until you tap **Mark added**. Tap the Live Activity to return to the opened part, then confirm it. Check for 3 of 31 on the Lock Screen or Dynamic Island and verify the app scrolls to the remaining part. From the library, use **Resume WhatsApp import** and verify it returns to that part. Confirm it and check that the app scrolls to **31 of 31 stickers added**.
+   - In a separate pass, open a WhatsApp part and close Sticker Fiesta before confirming it. Relaunch Sticker Fiesta and verify **Resume WhatsApp import** opens at that part with the previous confirmed count.
+   - With a server connected, open **Send to… → Export a file → WhatsApp (.wastickers)**. Verify **Download all (ZIP)** opens the ZIP directly. Expand **Individual parts**, download Part 2, and check that it contains tickets 29–31. In Airplane Mode, import the combined ZIP intact and verify that it restores all 31 tickets in order as one collection. Open a copy with the `.wastickers` extension from Files and verify it reuses the same collection.
+   - In Airplane Mode, open **Settings → Privacy policy** and verify that the policy displays. Sign in with a test Telegram account after reconnecting, then use **Settings → Telegram account → Delete account**. Check that the account signs out and packs already saved on the iPhone are still available.
+   - Tap **Add to Messages** and verify the pack appears in Apple Messages → **+** → **Sticker Fiesta**.
 
 ## 3. Verify Telegram bot sign-in
 
 1. Run the Sticker Fiesta web server and Telegram bot together using `node src/cli.ts serve`. Configure the bot credentials on the server and use an HTTPS address reachable from the iPhone. [Server setup](../README.md#web-app-and-telegram-bot-recommended-no-mobile-app-required)
-2. In Sticker Fiesta, open **Connect to providers**. If the build has no bundled address, enter the HTTPS address under **Sticker Fiesta Server** and tap **Save server address**.
+2. In Sticker Fiesta, open **Settings** from the library. If the build has no bundled address, enter the HTTPS address under **Sticker Fiesta Server** and tap **Save server address**.
 3. Tap **Connect with Telegram**. Tap **Start** in the bot chat that opens, then return to Sticker Fiesta. Check that the Telegram section shows the signed-in account.
-4. Paste a sample Telegram sticker set link and tap **Get from Telegram**. Check that the set appears in the gallery and can be synced.
+4. Return to the library, then open **Add from a link → Telegram**, paste a sample sticker set link, and tap **Import pack**. Check that the set appears in the gallery and can be synced.
 
 ## 4. Upload to App Store Connect
 
@@ -57,8 +79,8 @@ Open `ios/Sticker Fiesta.xcodeproj` in Xcode 16 or later:
 
 When submitting for public App Store review:
 
-- **Privacy Policy URL:** Host [docs/PRIVACY.md](PRIVACY.md) (e.g., via GitHub Pages or your domain) and paste the URL in App Store Connect.
+- **Privacy Policy URL** uses the public HTTPS `/privacy` page of the Sticker Fiesta deployment. Open it while signed out before adding the URL to App Store Connect. [Sticker Fiesta privacy policy](PRIVACY.md)
 - **App Privacy questionnaire.** Base your answers on the data practices of the submitted build and any bundled service. Review how that service handles Telegram account details and uploaded packs. [Apple’s App Privacy disclosure guidance](https://developer.apple.com/app-store/app-privacy-details/)
-- **Demo and review notes (Guideline 2.1).** Attach or link an original sample `.stickerfiesta` pack for local import. For Telegram sync, keep a review server and its bot running, provide the HTTPS server address and a sample set link in **App Review Information → Notes**, and include the **Connect with Telegram → Start → return to Sticker Fiesta** steps. Ensure the review path is accessible if your bot restricts sign-in.
+- **Demo and review notes (Guideline 2.1).** Attach or link the original [Fiesta Tickets demo pack](../assets/release-demo/Fiesta-Tickets.stickerfiesta) and tell reviewers to open it from Files. For Telegram sync, keep a review server and its bot running, provide the HTTPS server address and a sample set link in **App Review Information → Notes**, and include the **Settings → Connect with Telegram → Start → return to Sticker Fiesta** steps. Ensure the review path is accessible if your bot restricts sign-in.
 - **Third-party trademarks (Guideline 5.2):** Frame screenshots and description around managing and importing your own or authorized sticker packs ("Compatible with WhatsApp and Telegram", rather than implying affiliation with Meta or Telegram).
 - **FFmpegKit / Open-source notices:** Third-party notices are already bundled in [ios/Wussat/Licenses/Third-Party-Notices.txt](../ios/Wussat/Licenses/Third-Party-Notices.txt) and [ios/FFmpegKitVideo/NOTICE.md](../ios/FFmpegKitVideo/NOTICE.md).

@@ -1,17 +1,21 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { lstat, writeFile } from "node:fs/promises";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { lstat, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { zipSync } from "fflate";
 import sharp from "sharp";
-import { renderFrames } from "./media.ts";
+import { streamZipFiles } from "./archives.ts";
+import { parseTelegramName, renderFrames } from "./media.ts";
 import { TransferError } from "./model.ts";
 import type { Pack, Sticker } from "./model.ts";
-import { executeTransfer, PROVIDERS, readPack } from "./registry.ts";
+import { parseDiscordDestination, parseDiscordReference } from "./providers/discord.ts";
+import { normalizeMatrixReference } from "./providers/matrix.ts";
+import { parseWhatsappLink } from "./providers/whatsapp.ts";
+import { executeTransfer, PROVIDERS, readPack, trackingIssue } from "./registry.ts";
 import { digest, verifyDelivery } from "./transfer.ts";
 import type { Delivery } from "./transfer.ts";
+import { WorkerLock } from "./worker-lock.ts";
 
 export interface ExportFile {
   name: string;
@@ -22,6 +26,7 @@ export interface ExportFile {
 
 interface ExportRow {
   token: string;
+  owner_id: number | null;
   source: string;
   reference: string;
   receiver: string;
@@ -39,6 +44,7 @@ interface ExportRow {
 
 export interface ExportRecord extends ExportRow {
   files: ExportFile[];
+  missing_file_count?: number;
 }
 
 export type TrackedPartStatus = "sent" | "warned";
@@ -66,8 +72,11 @@ export interface TrackedPack {
 export interface SyncResult {
   tracked: TrackedPack;
   changed: boolean;
+  repaired?: true;
   export: ExportRecord | null;
   error: string;
+  busy?: true;
+  duplicateOf?: number;
 }
 
 export interface AuthUser {
@@ -100,7 +109,39 @@ export interface FiestaStoreDeps {
     [Delivery | null, string | null] | ReturnType<typeof executeTransfer>;
 }
 
+type TrackerScope = { chatId?: string | null; accountId?: number };
+
+function trackerOwner(chatId: string | null): number | undefined {
+  const match = /^(?:web:)?([1-9][0-9]*)$/.exec(chatId ?? "");
+  const id = Number(match?.[1]);
+  return Number.isSafeInteger(id) ? id : undefined;
+}
+
+function trackerFilter({ chatId, accountId }: TrackerScope): [string, string[]] {
+  if (accountId !== undefined) return ["chat_id IN (?, ?)", [String(accountId), `web:${accountId}`]];
+  if (chatId === "") return ["(chat_id = '' OR chat_id IS NULL)", []];
+  return chatId == null ? ["1", []] : ["chat_id = ?", [chatId]];
+}
+
+function trackedSourceReference(source: string, reference: string): string {
+  const value = reference.trim();
+  if (source === "telegram") return parseTelegramName(value);
+  if (source === "discord") return parseDiscordReference(value).reference;
+  if (source === "matrix") return normalizeMatrixReference(value);
+  if (source === "whatsapp" && /^https?:\/\//i.test(value)) {
+    return `https://wa.me/stickerpack/${parseWhatsappLink(value)}`;
+  }
+  return value;
+}
+
+function trackedDestination(receiver: string, value: string): string {
+  if (receiver === "discord") return parseDiscordDestination(value);
+  if (receiver === "matrix") return normalizeMatrixReference(value);
+  return value.trim();
+}
+
 const MAX_PREVIEW_STICKERS = 40;
+const TELEGRAM_POLL_WINDOW_SECONDS = 120;
 const AUTH_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 const VALID_TOKEN = /^[A-Za-z0-9_-]{16,64}$/;
 const isArchive = (name: string) => /\.(?:wastickers|zip|stickerfiesta)$/.test(name);
@@ -111,7 +152,18 @@ export function expandHome(path: string): string {
 }
 
 export function safeSlug(value: string, fallback = "sticker-pack"): string {
-  return value.trim().replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[-._]+|[-._]+$/g, "").slice(0, 64) || fallback;
+  const allowed = value.normalize("NFC").trim()
+    .replace(/[^\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}._-]+/gu, "-")
+    .replace(/^[-._]+/, "");
+  let slug = "";
+  let size = 0;
+  for (const character of Array.from(allowed).slice(0, 64)) {
+    size += Buffer.byteLength(character);
+    if (size > 200) break;
+    slug += character;
+  }
+  slug = slug.replace(/[-._]+$/, "") || fallback;
+  return /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(slug) ? "_" + slug : slug;
 }
 
 export function buildDownloadName(title: string, filename: string, receiver: string): string {
@@ -127,7 +179,7 @@ export function buildDownloadName(title: string, filename: string, receiver: str
 
 async function renderPreviewPng(sticker: Sticker): Promise<Buffer | null> {
   try {
-    const { frames } = await renderFrames(sticker);
+    const { frames } = await renderFrames(sticker, { firstFrameOnly: true });
     const frame = frames[0];
     if (!frame) return null;
     return await sharp(frame.rgba, { raw: { width: frame.width, height: frame.height, channels: 4 } }).resize(128, 128, {
@@ -138,7 +190,7 @@ async function renderPreviewPng(sticker: Sticker): Promise<Buffer | null> {
   }
 }
 
-async function exportIsIntact(record: ExportRecord | null): Promise<boolean> {
+async function exportIsIntact(record: ExportRecord | null, file?: ExportFile): Promise<boolean> {
   if (!record?.directory || !record.files.length) return false;
   try {
     // Standard deliveries include SHA-256 checksums in the transfer manifest.
@@ -146,10 +198,10 @@ async function exportIsIntact(record: ExportRecord | null): Promise<boolean> {
       if (error.code !== "ENOENT") throw error;
       return false;
     });
-    if (hasManifest) return verifyDelivery(record.directory, { expectedFiles: record.files });
-    for (const file of record.files) {
-      const info = await lstat(file.path);
-      if (!info.isFile() || !info.size || info.size !== file.size) return false;
+    if (hasManifest) return verifyDelivery(record.directory, { expectedFiles: record.files, fileName: file?.name });
+    for (const { path, size } of file ? [file] : record.files) {
+      const info = await lstat(path);
+      if (!info.isFile() || !info.size || info.size !== size) return false;
     }
     return true;
   } catch {
@@ -165,9 +217,11 @@ export class FiestaStore {
   private readonly db: DatabaseSync;
   private readonly deps: Required<FiestaStoreDeps>;
   private readonly activeSyncs = new Map<number, Promise<SyncResult>>();
+  private readonly worker: WorkerLock;
 
   constructor(root: string, deps: FiestaStoreDeps = {}) {
     this.root = resolve(expandHome(root));
+    this.worker = new WorkerLock(join(this.root, ".worker-locks"));
     this.exportsDir = join(this.root, "exports");
     this.previewsDir = join(this.root, "previews");
     this.dbPath = join(this.root, "fiesta.sqlite3");
@@ -180,6 +234,7 @@ export class FiestaStore {
       PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS exports (
         token TEXT PRIMARY KEY,
+        owner_id INTEGER,
         source TEXT NOT NULL,
         reference TEXT NOT NULL,
         receiver TEXT NOT NULL,
@@ -235,6 +290,18 @@ export class FiestaStore {
         last_used_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS account_work (
+        id TEXT PRIMARY KEY,
+        owner_id INTEGER NOT NULL,
+        host TEXT NOT NULL,
+        pid INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS account_work_owner ON account_work (owner_id);
+      CREATE TABLE IF NOT EXISTS tracked_sync_work (
+        tracked_id INTEGER PRIMARY KEY,
+        host TEXT NOT NULL,
+        pid INTEGER NOT NULL
+      );
     `);
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -249,6 +316,17 @@ export class FiestaStore {
         this.db.exec("ALTER TABLE auth_sessions ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0");
         this.db.prepare("UPDATE auth_sessions SET expires_at = created_at + ?").run(AUTH_SESSION_TTL_SECONDS);
       }
+      if (!this.db.prepare("PRAGMA table_info(exports)").all().some(({ name }) => name === "owner_id")) {
+        this.db.exec("ALTER TABLE exports ADD COLUMN owner_id INTEGER");
+        const linked = this.db.prepare("SELECT chat_id, last_export_token FROM tracked_packs WHERE last_export_token IS NOT NULL")
+          .all() as { chat_id: string | null; last_export_token: string }[];
+        const update = this.db.prepare("UPDATE exports SET owner_id = ? WHERE token = ? AND owner_id IS NULL");
+        for (const { chat_id, last_export_token } of linked) {
+          const owner = trackerOwner(chat_id);
+          if (owner !== undefined) update.run(owner, last_export_token);
+        }
+      }
+      this.db.exec("CREATE INDEX IF NOT EXISTS exports_owner ON exports (owner_id)");
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -259,6 +337,7 @@ export class FiestaStore {
 
   close(): void {
     this.db.close();
+    this.worker.close();
   }
 
   getState(key: string, fallback = ""): string {
@@ -268,6 +347,16 @@ export class FiestaStore {
   setState(key: string, value: string): void {
     this.db.prepare("INSERT INTO bot_state VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(key, value);
+  }
+
+  recordTelegramPoll(): void {
+    this.setState("telegram_last_poll_at", String(timestamp()));
+  }
+
+  hasRecentTelegramPoll(): boolean {
+    const lastPoll = Number(this.getState("telegram_last_poll_at"));
+    const age = timestamp() - lastPoll;
+    return lastPoll > 0 && age >= 0 && age < TELEGRAM_POLL_WINDOW_SECONDS;
   }
 
   createAuthChallenge(ttlSeconds = 600): AuthChallenge {
@@ -326,7 +415,11 @@ export class FiestaStore {
     } | undefined;
     if (!row || row.expires_at < now || row.status === "consumed") return { status: "expired" };
     if (row.status === "approved" && row.session_token && row.telegram_user_id != null) {
-      this.db.prepare("UPDATE auth_challenges SET status = 'consumed', session_token = NULL WHERE nonce = ?").run(nonce);
+      const consumed = this.db.prepare(`
+        UPDATE auth_challenges SET status = 'consumed', session_token = NULL
+        WHERE nonce = ? AND status = 'approved' AND session_token = ?
+      `).run(nonce, row.session_token);
+      if (!Number(consumed.changes)) return { status: "expired" };
       return {
         status: "approved",
         session_token: row.session_token,
@@ -334,6 +427,22 @@ export class FiestaStore {
       };
     }
     return { status: "pending", expires_at: row.expires_at };
+  }
+
+  cancelAuthChallenge(nonce: string): void {
+    if (!VALID_TOKEN.test(nonce)) return;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const removed = this.db.prepare(`
+        DELETE FROM auth_challenges WHERE nonce = ? AND status IN ('pending', 'approved')
+        RETURNING session_token
+      `).get(nonce) as { session_token: string | null } | undefined;
+      if (removed?.session_token) this.revokeAuthSession(removed.session_token);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   getAuthSession(token: string): AuthSession | null {
@@ -366,11 +475,79 @@ export class FiestaStore {
     return Number(this.db.prepare("DELETE FROM auth_sessions WHERE token = ?").run(token).changes) > 0;
   }
 
+  deleteAccount(token: string): "deleted" | "active" | "unauthorized" {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const session = this.getAuthSession(token);
+      if (!session) {
+        this.db.exec("COMMIT");
+        return "unauthorized";
+      }
+      const ownerId = session.user.id;
+      if (this.hasAccountWork(ownerId)) {
+        this.db.exec("COMMIT");
+        return "active";
+      }
+      const exports = this.db.prepare("SELECT token, directory FROM exports WHERE owner_id = ?")
+        .all(ownerId) as { token: string; directory: string | null }[];
+      for (const { token } of exports) {
+        if (VALID_TOKEN.test(token)) rmSync(join(this.previewsDir, token), { recursive: true, force: true });
+      }
+      rmSync(this.exportDirectory(ownerId), { recursive: true, force: true });
+      // Older bot exports may share a directory with other accounts.
+      const legacyDirectories = new Set(exports.map(({ directory }) => directory));
+      const shared = this.db.prepare("SELECT 1 FROM exports WHERE directory = ? AND owner_id IS NOT ? LIMIT 1");
+      for (const directory of legacyDirectories) {
+        if (directory && dirname(directory) === this.exportsDir && basename(directory) !== "accounts" &&
+            !shared.get(directory, ownerId)) {
+          rmSync(directory, { recursive: true, force: true });
+        }
+      }
+      this.db.prepare("DELETE FROM exports WHERE owner_id = ?").run(ownerId);
+      const [where, params] = trackerFilter({ accountId: ownerId });
+      this.db.prepare(`DELETE FROM tracked_packs WHERE ${where}`).run(...params);
+      this.db.prepare("DELETE FROM auth_challenges WHERE telegram_user_id = ?").run(ownerId);
+      this.db.prepare("DELETE FROM auth_sessions WHERE telegram_user_id = ?").run(ownerId);
+      this.db.exec("COMMIT");
+      return "deleted";
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private hasAccountWork(ownerId: number): boolean {
+    const jobs = this.db.prepare("SELECT id, host, pid FROM account_work WHERE owner_id = ?")
+      .all(ownerId) as { id: string; host: string; pid: number }[];
+    for (const { id, host, pid } of jobs) {
+      if (this.worker.isRunning(host, pid)) return true;
+      this.db.prepare("DELETE FROM account_work WHERE id = ?").run(id);
+    }
+    return false;
+  }
+
+  async withAuthSession<T>(session: AuthSession, work: () => T | Promise<T>): Promise<T | null> {
+    return this.withAccountWork(session.user.id, async () => this.getAuthSession(session.token) ? work() : null);
+  }
+
+  private async withAccountWork<T>(ownerId: number | undefined, work: () => Promise<T>): Promise<T> {
+    if (ownerId === undefined) return work();
+    // The web server and the standalone Telegram bot can share this database.
+    const id = randomBytes(18).toString("base64url");
+    this.db.prepare("INSERT INTO account_work (id, owner_id, host, pid) VALUES (?, ?, ?, ?)")
+      .run(id, ownerId, this.worker.acquire(), process.pid);
+    try {
+      return await work();
+    } finally {
+      this.db.prepare("DELETE FROM account_work WHERE id = ?").run(id);
+    }
+  }
+
   async saveExport(
     pack: Pack, source: string, reference: string, receiver: string, target: string,
-    delivery: Delivery | null, publishResult: string | null, { generatePreviews = true } = {},
+    delivery: Delivery | null, publishResult: string | null,
+    { generatePreviews = true, ownerId, repair }: { generatePreviews?: boolean; ownerId?: number; repair?: ExportRecord } = {},
   ): Promise<ExportRecord> {
-    const token = randomBytes(18).toString("base64url");
     const directory = delivery?.directory ?? null;
     const files: ExportFile[] = [];
     if (directory) {
@@ -382,39 +559,58 @@ export class FiestaStore {
         files.push({ name, download_name: buildDownloadName(pack.title, name, receiver), size: statSync(path).size, path });
       }
     }
-    let previewCount = 0;
-    if (generatePreviews) {
-      const previewDir = join(this.previewsDir, token);
-      mkdirSync(previewDir);
-      for (const [index, sticker] of pack.stickers.slice(0, MAX_PREVIEW_STICKERS).entries()) {
-        const png = await renderPreviewPng(sticker);
-        if (!png) continue;
-        await writeFile(join(previewDir, `${String(index).padStart(3, "0")}.png`), png);
-        previewCount += 1;
+    const revision = digest(pack, receiver, target);
+    const owner = ownerId ?? null;
+    if (repair && directory && files.length && !publishResult && !repair.publish_result &&
+        repair.owner_id === owner && repair.digest === revision && repair.source === source &&
+        repair.reference === reference && repair.receiver === receiver && repair.target === target &&
+        repair.files.length === files.length && repair.files.every(({ name, size }, index) => {
+          const rebuilt = files[index];
+          return name === rebuilt.name && size === rebuilt.size;
+        })) {
+      // Keep the existing token and download names when only the stored files need replacement.
+      const updated = this.db.prepare("UPDATE exports SET directory = ? WHERE token = ? AND directory = ?")
+        .run(directory, repair.token, repair.directory);
+      if (updated.changes) {
+        const record = {
+          ...repair,
+          directory,
+          files: files.map((file, index) => ({ ...file, download_name: repair.files[index].download_name })),
+        };
+        if (generatePreviews) await this.restorePreviews(record, pack);
+        return record;
       }
     }
+    const token = randomBytes(18).toString("base64url");
     const record: ExportRecord = {
-      token, source, reference, receiver, target, title: pack.title, publisher: pack.publisher,
+      token, owner_id: owner, source, reference, receiver, target, title: pack.title, publisher: pack.publisher,
       sticker_count: pack.stickers.length,
       part_count: files.filter(({ name }) => name.endsWith(".wastickers")).length
         || files.filter(({ name }) => isArchive(name)).length || files.length,
-      digest: digest(pack, receiver, target), directory, files, publish_result: publishResult,
-      preview_count: previewCount, created_at: timestamp(),
+      digest: revision, directory, files, publish_result: publishResult,
+      preview_count: 0, created_at: timestamp(),
     };
     this.db.prepare(`
       INSERT INTO exports (
         token, source, reference, receiver, target, title, publisher, sticker_count, part_count,
-        digest, directory, files_json, publish_result, preview_count, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        digest, directory, files_json, publish_result, preview_count, created_at, owner_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(token, source, reference, receiver, target, record.title, record.publisher, record.sticker_count,
       record.part_count, record.digest, directory, JSON.stringify(files.map(({ name, download_name, size }) =>
-        ({ name, download_name, size }))), publishResult, previewCount, record.created_at);
+        ({ name, download_name, size }))), publishResult, record.preview_count, record.created_at, record.owner_id);
+    if (generatePreviews) await this.restorePreviews(record, pack);
     return record;
   }
 
   getExport(token: string): ExportRecord | null {
     const record = this.readExportRecord(token);
-    if (record) record.files = record.files.filter(({ path }) => statSync(path, { throwIfNoEntry: false })?.isFile());
+    if (!record) return null;
+    const files = record.files.filter(({ path, size }) => {
+      const current = statSync(path, { throwIfNoEntry: false });
+      return size > 0 && current?.isFile() && current.size === size;
+    });
+    const missing = record.files.length - files.length;
+    if (missing) return { ...record, files, missing_file_count: missing };
     return record;
   }
 
@@ -434,21 +630,29 @@ export class FiestaStore {
     return { ...record, files };
   }
 
-  getExportFile(token: string, filename: string): ExportFile | null {
-    return this.getExport(token)?.files.find((file) => file.name === filename) ?? null;
+  async getExportFile(token: string, filename: string): Promise<ExportFile | null> {
+    const record = this.readExportRecord(token);
+    const file = record?.files.find(({ name }) => name === filename);
+    return file && await exportIsIntact(record, file) ? file : null;
   }
 
-  bundleExportZip(token: string): [string, Uint8Array] | null {
-    const record = this.getExport(token);
-    if (!record?.files.length) return null;
-    const entries = Object.fromEntries(record.files.map((file) => [file.download_name, readFileSync(file.path)]));
-    return [`${safeSlug(record.title)}-${record.receiver}-all.zip`, zipSync(entries)];
+  async bundleExportZip(token: string): Promise<[string, AsyncIterable<Uint8Array>] | null> {
+    const record = this.readExportRecord(token);
+    if (!record || !await exportIsIntact(record)) return null;
+    if (record.receiver === "whatsapp" && record.files.length !== record.part_count) return null;
+    const entries = new Map(record.files.map((file) => [file.download_name, file.path]));
+    return [`${safeSlug(record.title)}-${record.receiver}-all.zip`, streamZipFiles(entries)];
   }
 
   getPreview(token: string, index: number): string | null {
     if (!VALID_TOKEN.test(token) || !Number.isInteger(index) || index < 0 || index >= MAX_PREVIEW_STICKERS) return null;
     const path = join(this.previewsDir, token, `${String(index).padStart(3, "0")}.png`);
-    return statSync(path, { throwIfNoEntry: false })?.isFile() ? path : null;
+    try {
+      const info = statSync(path, { throwIfNoEntry: false });
+      return info?.isFile() && info.size > 0 ? path : null;
+    } catch {
+      return null;
+    }
   }
 
   listPreviewIndices(token: string): number[] {
@@ -456,13 +660,53 @@ export class FiestaStore {
       .filter((index) => this.getPreview(token, index) !== null);
   }
 
+  private async fillPreviews(pack: Pack, token: string, cached: number[]): Promise<number> {
+    const directory = join(this.previewsDir, token);
+    mkdirSync(directory, { recursive: true });
+    const available = new Set(cached);
+    for (const [index, sticker] of pack.stickers.slice(0, MAX_PREVIEW_STICKERS).entries()) {
+      if (available.has(index)) continue;
+      const png = await renderPreviewPng(sticker);
+      if (!png) continue;
+      const path = join(directory, `${String(index).padStart(3, "0")}.png`);
+      await writeFile(path + ".tmp", png);
+      await rename(path + ".tmp", path);
+      available.add(index);
+    }
+    // An attempted gallery can legitimately have no renderable artworks.
+    await writeFile(join(directory, ".complete"), "");
+    return available.size;
+  }
+
+  private async restorePreviews(record: ExportRecord, pack: Pack): Promise<void> {
+    try {
+      const cached = this.listPreviewIndices(record.token);
+      const completed = existsSync(join(this.previewsDir, record.token, ".complete"));
+      const count = cached.length < record.preview_count || (!record.preview_count && !completed)
+        ? await this.fillPreviews(pack, record.token, cached) : cached.length;
+      if (count !== record.preview_count) {
+        this.db.prepare("UPDATE exports SET preview_count = ? WHERE token = ?").run(count, record.token);
+        record.preview_count = count;
+      }
+    } catch {
+      // The export remains usable if optional thumbnails cannot be restored.
+    }
+  }
+
   async convertAndStore(source: string, reference: string, receiver = "whatsapp",
-    { target = "", title = "", generatePreviews = true } = {}): Promise<ExportRecord> {
-    const pack = await this.deps.readPack(source, reference, { title });
-    const [delivery, result] = await this.deps.executeTransfer(pack, source, reference, receiver, {
-      outputDir: this.exportsDir, target,
+    { target = "", title = "", generatePreviews = true, ownerId }:
+      { target?: string; title?: string; generatePreviews?: boolean; ownerId?: number } = {}): Promise<ExportRecord> {
+    return this.withAccountWork(ownerId, async () => {
+      const pack = await this.deps.readPack(source, reference, { title });
+      const [delivery, result] = await this.deps.executeTransfer(pack, source, reference, receiver, {
+        outputDir: this.exportDirectory(ownerId), target,
+      });
+      return this.saveExport(pack, source, reference, receiver, target, delivery, result, { generatePreviews, ownerId });
     });
-    return this.saveExport(pack, source, reference, receiver, target, delivery, result, { generatePreviews });
+  }
+
+  private exportDirectory(ownerId?: number): string {
+    return ownerId === undefined ? this.exportsDir : join(this.exportsDir, "accounts", String(ownerId));
   }
 
   addTracked(source: string, reference: string, receiver = "whatsapp",
@@ -473,8 +717,15 @@ export class FiestaStore {
     const provider = PROVIDERS[receiver];
     if (!provider) throw new TransferError(`Unsupported receiver '${receiver}'.`);
     if (!provider.write && !provider.publish) throw new TransferError(`Provider '${receiver}' cannot receive packs.`);
+    const issue = trackingIssue(receiver);
+    if (issue) throw new TransferError(issue);
     if (provider.publish && !target.trim()) throw new TransferError(`Receiver '${receiver}' requires a destination target.`);
-    const keys = [source, reference.trim(), receiver, target.trim(), chatId ?? ""] as const;
+    const sourceReference = trackedSourceReference(source, reference);
+    const destination = trackedDestination(receiver, target);
+    const chat = chatId ?? "";
+    const keys = [source, sourceReference, receiver, destination, chat] as const;
+    const existing = this.findTrackedAlias(...keys);
+    if (existing) return existing;
     this.db.prepare(`
       INSERT INTO tracked_packs (source, reference, receiver, target, chat_id, created_at)
         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(source, reference, receiver, target, chat_id) DO NOTHING
@@ -484,22 +735,41 @@ export class FiestaStore {
     `).get(...keys) as unknown as TrackedPack;
   }
 
-  listTracked({ chatId }: { chatId?: string | null } = {}): TrackedPack[] {
-    const rows = chatId == null
-      ? this.db.prepare("SELECT * FROM tracked_packs ORDER BY id DESC").all()
-      : this.db.prepare("SELECT * FROM tracked_packs WHERE chat_id = ? ORDER BY id DESC").all(chatId);
+  private findTrackedAlias(source: string, reference: string, receiver: string, target: string, chatId: string): TrackedPack | undefined {
+    if (!["discord", "telegram", "whatsapp", "matrix"].includes(source) &&
+        receiver !== "discord" && receiver !== "matrix") return undefined;
+    const [where, params] = trackerFilter({ chatId });
+    const candidates = this.db.prepare(`
+      SELECT * FROM tracked_packs WHERE source = ? AND receiver = ? AND ${where} ORDER BY id
+    `).all(source, receiver, ...params) as unknown as TrackedPack[];
+    return candidates.find((item) => {
+      try {
+        return trackedDestination(receiver, item.target) === target &&
+          trackedSourceReference(source, item.reference) === reference;
+      } catch (error) {
+        if (error instanceof TransferError) return false;
+        throw error;
+      }
+    });
+  }
+
+  listTracked(scope: TrackerScope = {}): TrackedPack[] {
+    const [where, params] = trackerFilter(scope);
+    const rows = this.db.prepare(`SELECT * FROM tracked_packs WHERE ${where} ORDER BY id DESC`).all(...params);
     return rows as unknown as TrackedPack[];
   }
 
-  getTracked(id: number): TrackedPack | null {
-    return (this.db.prepare("SELECT * FROM tracked_packs WHERE id = ?").get(id) as unknown as TrackedPack) ?? null;
+  getTracked(id: number, scope: TrackerScope = {}): TrackedPack | null {
+    const [where, params] = trackerFilter(scope);
+    const row = this.db.prepare(`SELECT * FROM tracked_packs WHERE id = ? AND ${where}`).get(id, ...params);
+    return (row as unknown as TrackedPack) ?? null;
   }
 
-  recordTrackedPartStatus(id: number, exportToken: string, index: number, status: TrackedPartStatus): boolean {
+  recordTrackedPartStatus(id: number, exportToken: string, part: number | "bundle", status: TrackedPartStatus): boolean {
     const result = this.db.prepare(`
       UPDATE tracked_packs SET last_notified_parts = json_patch(last_notified_parts, ?)
       WHERE id = ? AND last_export_token = ? AND chat_id != ''
-    `).run(JSON.stringify({ [index]: status }), id, exportToken);
+    `).run(JSON.stringify({ [part]: status }), id, exportToken);
     return Number(result.changes) > 0;
   }
 
@@ -510,37 +780,97 @@ export class FiestaStore {
     `).run(id, exportToken);
   }
 
-  removeTracked(id: number, { chatId }: { chatId?: string | null } = {}): boolean {
-    const result = chatId == null ? this.db.prepare("DELETE FROM tracked_packs WHERE id = ?").run(id)
-      : this.db.prepare("DELETE FROM tracked_packs WHERE id = ? AND chat_id = ?").run(id, chatId);
-    return Number(result.changes) > 0;
+  async deliverTracked(id: number, chatId: string, exportToken: string,
+    send: (current: TrackedPack, record: ExportRecord) => Promise<boolean>): Promise<boolean> {
+    if (!this.acquireTrackedSync(id)) return false;
+    try {
+      return await this.withAccountWork(trackerOwner(chatId), async () => {
+        const current = this.getTracked(id);
+        if (!current || current.chat_id !== chatId || current.last_export_token !== exportToken ||
+            current.last_notified_digest === current.last_digest) return false;
+        const record = this.readExportRecord(exportToken);
+        if (!record || !await send(current, record)) return false;
+        this.markTrackedNotified(id, exportToken);
+        return true;
+      });
+    } finally {
+      this.releaseTrackedSync(id);
+    }
+  }
+
+  removeTracked(id: number, scope: TrackerScope = {}): "removed" | "busy" | "missing" {
+    if (!this.getTracked(id, scope)) return "missing";
+    if (!this.acquireTrackedSync(id)) return "busy";
+    try {
+      const [where, params] = trackerFilter(scope);
+      const result = this.db.prepare(`DELETE FROM tracked_packs WHERE id = ? AND ${where}`).run(id, ...params);
+      return result.changes ? "removed" : "missing";
+    } finally {
+      this.releaseTrackedSync(id);
+    }
   }
 
   async syncTracked(id: number, { generatePreviews = true } = {}): Promise<SyncResult> {
     const active = this.activeSyncs.get(id);
     if (active) {
       const result = await active;
-      return { ...result, changed: false };
+      return { ...result, changed: false, repaired: undefined };
     }
     const item = this.getTracked(id);
     if (!item) throw new TransferError("Tracked pack not found.");
-    const work = this.syncItem(item, generatePreviews);
-    this.activeSyncs.set(id, work);
+    if (!this.acquireTrackedSync(id)) {
+      return { tracked: item, changed: false, export: null, error: "This pack is already syncing.", busy: true };
+    }
     try {
+      const work = this.withAccountWork(trackerOwner(item.chat_id), () => this.syncItem(item, generatePreviews));
+      this.activeSyncs.set(id, work);
       return await work;
     } finally {
       this.activeSyncs.delete(id);
+      this.releaseTrackedSync(id);
     }
+  }
+
+  private releaseTrackedSync(id: number): void {
+    this.db.prepare("DELETE FROM tracked_sync_work WHERE tracked_id = ? AND host = ? AND pid = ?")
+      .run(id, this.worker.label, process.pid);
+  }
+
+  private acquireTrackedSync(id: number): boolean {
+    const worker = this.worker.acquire();
+    const insert = this.db.prepare("INSERT OR IGNORE INTO tracked_sync_work VALUES (?, ?, ?)");
+    if (insert.run(id, worker, process.pid).changes) return true;
+    const existing = this.db.prepare("SELECT host, pid FROM tracked_sync_work WHERE tracked_id = ?")
+      .get(id) as { host: string; pid: number } | undefined;
+    if (!existing) return Boolean(insert.run(id, worker, process.pid).changes);
+    if (this.worker.isRunning(existing.host, existing.pid)) return false;
+    // Replace only the inspected entry, in case another worker recovered it first.
+    return Boolean(this.db.prepare("UPDATE tracked_sync_work SET host = ?, pid = ? WHERE tracked_id = ? AND host = ? AND pid = ?")
+      .run(worker, process.pid, id, existing.host, existing.pid).changes);
   }
 
   private async syncItem(item: TrackedPack, generatePreviews: boolean): Promise<SyncResult> {
     const { id, source, reference, receiver, target } = item;
+    const ownerId = trackerOwner(item.chat_id);
     const now = timestamp();
     try {
+      if (!this.getTracked(id)) return { tracked: item, changed: false, export: null, error: "Tracked pack not found." };
+      const issue = trackingIssue(receiver);
+      if (issue) throw new TransferError(issue);
+      const active = this.findTrackedAlias(source, trackedSourceReference(source, reference), receiver,
+        trackedDestination(receiver, target), item.chat_id ?? "");
+      if (active && active.id < id) {
+        const error = `Duplicate of tracked pack #${active.id}. Sync runs on that rule.`;
+        this.db.prepare("UPDATE tracked_packs SET last_error = ? WHERE id = ?").run(error, id);
+        const tracked = this.getTracked(id) ?? item;
+        return { tracked, changed: false, export: null, error, duplicateOf: active.id };
+      }
       const pack = await this.deps.readPack(source, reference);
       const newDigest = digest(pack, receiver, target);
+      const sameRevision = item.last_digest === newDigest;
       const existing = item.last_export_token ? this.readExportRecord(item.last_export_token) : null;
-      if (item.last_digest === newDigest && (item.last_publish_result || await exportIsIntact(existing))) {
+      if (sameRevision && (item.last_publish_result || await exportIsIntact(existing))) {
+        if (existing && generatePreviews) await this.restorePreviews(existing, pack);
         this.db.prepare(`
           UPDATE tracked_packs SET title = ?, sticker_count = ?, last_checked_at = ?, last_error = '' WHERE id = ?
         `).run(pack.title, pack.stickers.length, now, id);
@@ -548,16 +878,24 @@ export class FiestaStore {
       }
       if (!this.getTracked(id)) return { tracked: item, changed: false, export: null, error: "Tracked pack not found." };
       const [delivery, published] = await this.deps.executeTransfer(pack, source, reference, receiver, {
-        outputDir: this.exportsDir, target,
+        outputDir: this.exportDirectory(ownerId), target,
       });
-      const record = await this.saveExport(pack, source, reference, receiver, target, delivery, published, { generatePreviews });
+      const record = await this.saveExport(pack, source, reference, receiver, target, delivery, published,
+        { generatePreviews: false, ownerId, repair: sameRevision ? existing ?? undefined : undefined });
+      // A reused token also preserves the file positions used by Telegram delivery progress.
+      const sameDeliveredFiles = record.token === existing?.token;
       this.db.prepare(`
         UPDATE tracked_packs SET title = ?, last_digest = ?, last_export_token = ?, last_publish_result = ?,
-          last_notified_parts = '{}', sticker_count = ?, last_checked_at = ?, last_changed_at = ?, last_error = ''
+          last_notified_parts = ?, sticker_count = ?, last_checked_at = ?, last_changed_at = ?, last_error = ''
         WHERE id = ?
-      `).run(pack.title, newDigest, record.token, published, pack.stickers.length, now, now, id);
+      `).run(pack.title, newDigest, record.token, published, sameDeliveredFiles ? item.last_notified_parts : "{}",
+        pack.stickers.length, now, sameRevision ? item.last_changed_at : now, id);
       const tracked = this.getTracked(id);
-      return { tracked: tracked ?? item, changed: Boolean(tracked), export: tracked ? record : null, error: "" };
+      if (tracked && generatePreviews) await this.restorePreviews(record, pack);
+      return {
+        tracked: tracked ?? item, changed: Boolean(tracked), export: tracked ? record : null, error: "",
+        ...(tracked && sameRevision && record.files.length ? { repaired: true } : {}),
+      };
     } catch (error) {
       const message = error instanceof TransferError ? error.message : "Sync failed.";
       this.db.prepare("UPDATE tracked_packs SET last_checked_at = ?, last_error = ? WHERE id = ?")
@@ -566,10 +904,10 @@ export class FiestaStore {
     }
   }
 
-  async syncAll({ chatId, generatePreviews = true }: { chatId?: string | null; generatePreviews?: boolean } = {}): Promise<SyncResult[]> {
+  async syncAll({ generatePreviews = true, ...scope }: TrackerScope & { generatePreviews?: boolean } = {}): Promise<SyncResult[]> {
     const results: SyncResult[] = [];
-    for (const item of this.listTracked({ chatId })) {
-      if (this.getTracked(item.id)) results.push(await this.syncTracked(item.id, { generatePreviews }));
+    for (const item of this.listTracked(scope)) {
+      if (this.getTracked(item.id, scope)) results.push(await this.syncTracked(item.id, { generatePreviews }));
     }
     return results;
   }

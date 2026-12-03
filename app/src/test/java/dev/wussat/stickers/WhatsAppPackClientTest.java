@@ -3,6 +3,8 @@ package dev.wussat.stickers;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -11,6 +13,9 @@ import org.junit.Test;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.zip.GZIPInputStream;
@@ -21,8 +26,32 @@ import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import javax.net.ssl.SSLHandshakeException;
 
 public final class WhatsAppPackClientTest {
+    @Test
+    public void preservesPackIdForRetryableNetworkFailures() {
+        IOException dns = new UnknownHostException("static.whatsapp.net");
+        IOException timeout = new IOException("Server timeout", new SocketTimeoutException());
+        for (IOException failure : new IOException[]{dns, timeout}) {
+            IOException result = WhatsAppPackClient.catalogFetchFailure("Example", failure);
+            assertTrue(result instanceof WhatsAppPackClient.CatalogConnectionException);
+            assertEquals("Example", ((WhatsAppPackClient.CatalogConnectionException) result).packId);
+            assertEquals(WhatsAppPackClient.CATALOG_RETRY_MESSAGE, result.getMessage());
+            assertSame(failure, result.getCause());
+        }
+    }
+
+    @Test
+    public void keepsCatalogValidationAndCancellationErrorsIntact() {
+        SSLHandshakeException tls = new SSLHandshakeException("Untrusted certificate");
+        tls.initCause(new SocketTimeoutException());
+        for (IOException failure : new IOException[]{new IOException("Invalid catalog response"), tls,
+                new InterruptedIOException("Canceled")}) {
+            assertSame(failure, WhatsAppPackClient.catalogFetchFailure("Example", failure));
+        }
+    }
+
     @Test
     public void parsesPublicWhatsAppLinks() throws Exception {
         assertTrue(WhatsAppPackClient.isWhatsAppLink("https://wa.me/stickerpack/CuppyPack_01"));
@@ -31,6 +60,15 @@ public final class WhatsAppPackClientTest {
         assertEquals("CuppyPack_01", WhatsAppPackClient.parsePackId("https://wa.me/stickerpack/CuppyPack_01"));
         assertEquals("abc-123", WhatsAppPackClient.parsePackId("https://www.whatsapp.com/stickerpack/abc-123/"));
         assertEquals("DirectPackId", WhatsAppPackClient.parsePackId("DirectPackId"));
+    }
+
+    @Test
+    public void findsPublicPackLinksInSharedMessages() {
+        String link = "https://wa.me/stickerpack/Example";
+        assertEquals(link, WhatsAppPackClient.sharedCatalogLink("Try these stickers: <" + link + ">"));
+        assertEquals(link, WhatsAppPackClient.sharedCatalogLink("A pack for you\n" + link + "."));
+        assertNull(WhatsAppPackClient.sharedCatalogLink("https://wa.me.example/stickerpack/Example"));
+        assertNull(WhatsAppPackClient.sharedCatalogLink("https://example.test/?ref=" + link));
     }
 
     @Test

@@ -158,7 +158,7 @@ final class SyncEngine {
         for (var sticker : remote.stickers()) {
             animated |= sticker.animated();
         }
-        List<List<TelegramClient.RemoteSticker>> groups = PackRules.split(remote.stickers());
+        List<List<TelegramClient.RemoteSticker>> groups = PackRules.split(remote.stickers(), previous.packs());
 
         PackStore store = new PackStore(context);
         String name = previous.name();

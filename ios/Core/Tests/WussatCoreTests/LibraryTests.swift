@@ -1,4 +1,5 @@
 import Foundation
+import WussatZlib
 import XCTest
 @testable import WussatCore
 
@@ -9,6 +10,25 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(try SetLink.name(from: " HotCherry "), "HotCherry")
         XCTAssertThrowsError(try SetLink.name(from: "https://t.me.evil.test/addstickers/HotCherry"))
         XCTAssertThrowsError(try SetLink.name(from: "https://t.me/addstickers/HotCherry/extra"))
+        XCTAssertThrowsError(try SetLink.name(from: "https://t.me/addstickers/HotCherry or https://wa.me/stickerpack/Second"))
+        XCTAssertThrowsError(try SetLink.name(from: "https://t.me/addstickers/HotCherry or https://t.me/addstickers/Second"))
+    }
+
+    func testSharedProviderReferencesPreserveTheSelectedSource() throws {
+        let discord = "https://discord.com/channels/42/99"
+        let discordMessage = "https://discord.com/channels/42/99/123"
+        let directMessage = "Copied <https://discord.com/channels/@me/99/123>."
+        let signal = "https://signal.art/addstickers/#pack_id=abc&pack_key=def"
+        XCTAssertEqual(try SharedPackLink.reference(from: "Join “\(discord)”.", for: "discord"), discord)
+        XCTAssertEqual(try SharedPackLink.reference(from: "Copied “\(discordMessage)”.", for: "discord"), discordMessage)
+        XCTAssertEqual(try SharedPackLink.reference(from: directMessage, for: "discord"), directMessage)
+        XCTAssertEqual(try SharedPackLink.reference(from: "Try <\(signal)>.", for: "signal"), signal)
+        XCTAssertEqual(try SharedPackLink.reference(from: "42/17,18", for: "discord"), "42/17,18")
+        let matrix = "matrix:!room:example.test#pack key"
+        XCTAssertEqual(try SharedPackLink.reference(from: matrix, for: "matrix"), matrix)
+        XCTAssertThrowsError(try SharedPackLink.reference(from: "Join \(discord)", for: "signal")) { error in
+            XCTAssertEqual(error.localizedDescription, "Choose Discord as the source for this pack link.")
+        }
     }
 
     func testSplitsKeepAllOriginalsInOrderAndMeetPackLimits() throws {
@@ -113,6 +133,82 @@ final class LibraryTests: XCTestCase {
         let completed = try await reopened.collections()
         XCTAssertEqual(completed.first?.confirmedPartCount, 2)
         XCTAssertEqual(completed.first?.confirmedStickerCount, 31)
+
+        try await reopened.recordConfirmation(secondPart, in: initial.id, confirmed: false)
+        try await reopened.recordConfirmation(secondPart, in: initial.id, confirmed: false)
+        let restored = try StickerLibrary(root: root, processor: FakeProcessor())
+        let corrected = try await restored.collections()
+        XCTAssertEqual(corrected.first?.confirmedPartCount, 1)
+        XCTAssertEqual(corrected.first?.confirmedStickerCount, 28)
+        XCTAssertEqual(corrected.first?.parts.last?.opened, true)
+        XCTAssertEqual(corrected.first?.parts.last?.confirmed, false)
+
+        try await restored.recordConfirmation(secondPart, in: initial.id)
+        let reconfirmed = try await restored.collections()
+        XCTAssertEqual(reconfirmed.first?.confirmedStickerCount, 31)
+    }
+
+    func testPreparingWhatsAppHandoffSavesResumeStateBeforeTheAppSwitch() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        _ = try await library.track("Example")
+        let initial = try await library.sync("example", from: FakeFeed(stickers: (0..<31).map { sticker($0) }))
+        let part = try XCTUnwrap(initial.parts.last)
+        let handoff = try await library.prepareWhatsAppHandoff(part, in: initial.id)
+        XCTAssertFalse(handoff.payload.isEmpty)
+        XCTAssertEqual(handoff.collection.whatsAppResumePartID, part.id)
+
+        let reopened = try StickerLibrary(root: root, processor: FakeProcessor())
+        let pending = try await reopened.collections()
+        XCTAssertEqual(pending.first?.whatsAppResumePartID, part.id)
+        XCTAssertEqual(pending.first?.confirmedStickerCount, 0)
+        let retry = try await reopened.prepareWhatsAppHandoff(part, in: initial.id)
+        try await reopened.completeWhatsAppHandoff(retry, didOpen: false)
+        let recovered = try await reopened.collections()
+        XCTAssertEqual(recovered.first?.whatsAppResumePartID, part.id)
+
+        try await reopened.completeWhatsAppHandoff(handoff, didOpen: false)
+        let failed = try await reopened.collections()
+        XCTAssertNil(failed.first?.whatsAppResumePartID)
+        XCTAssertEqual(failed.first?.parts.last?.opened, false)
+
+        let successful = try await reopened.prepareWhatsAppHandoff(part, in: initial.id)
+        try await reopened.completeWhatsAppHandoff(successful, didOpen: true)
+        let unsuccessfulRetry = try await reopened.prepareWhatsAppHandoff(part, in: initial.id)
+        try await reopened.completeWhatsAppHandoff(unsuccessfulRetry, didOpen: false)
+        let opened = try await reopened.collections()
+        XCTAssertEqual(opened.first?.whatsAppResumePartID, part.id)
+        XCTAssertEqual(opened.first?.confirmedStickerCount, 0)
+    }
+
+    func testWhatsAppHandoffCallbacksPreserveReplacementPartsAndManualConfirmations() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        _ = try await library.track("Example")
+        let original = (0..<31).map { sticker($0) }
+        let initial = try await library.sync("example", from: FakeFeed(stickers: original))
+        let first = try XCTUnwrap(initial.parts.first)
+        let oldHandoff = try await library.prepareWhatsAppHandoff(first, in: initial.id)
+
+        var reordered = original
+        reordered.swapAt(0, 1)
+        let changed = try await library.sync(initial.id, from: FakeFeed(stickers: reordered))
+        let replacement = try XCTUnwrap(changed.parts.first)
+        let newHandoff = try await library.prepareWhatsAppHandoff(replacement, in: initial.id)
+        try await library.completeWhatsAppHandoff(oldHandoff, didOpen: true)
+        try await library.completeWhatsAppHandoff(oldHandoff, didOpen: false)
+        try await library.completeWhatsAppHandoff(newHandoff, didOpen: false)
+        let failed = try await library.collections()
+        XCTAssertEqual(failed.first?.parts.first?.opened, false)
+
+        let pending = try await library.prepareWhatsAppHandoff(replacement, in: initial.id)
+        try await library.recordConfirmation(replacement, in: initial.id)
+        try await library.completeWhatsAppHandoff(pending, didOpen: false)
+        let confirmed = try await library.collections()
+        XCTAssertEqual(confirmed.first?.parts.first?.opened, true)
+        XCTAssertEqual(confirmed.first?.confirmedStickerCount, 28)
     }
 
     func testRevisionChangesClearOnlyAffectedPartConfirmations() async throws {
@@ -135,6 +231,7 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(changed.confirmedStickerCount, 3)
         XCTAssertEqual(changed.parts.first?.confirmed, false)
         XCTAssertEqual(changed.parts.last?.confirmed, true)
+        XCTAssertEqual(changed.whatsAppResumePartID, changed.parts.first?.id)
 
         let previousPart = try XCTUnwrap(initial.parts.first)
         let currentPart = try XCTUnwrap(changed.parts.first)
@@ -146,6 +243,55 @@ final class LibraryTests: XCTestCase {
         }
         let current = try await library.collections()
         XCTAssertEqual(current.first?.confirmedStickerCount, 3)
+
+        try await library.recordConfirmation(currentPart, in: initial.id)
+        do {
+            try await library.recordConfirmation(previousPart, in: initial.id, confirmed: false)
+            XCTFail("A stale revision cannot undo a replacement part's confirmation")
+        } catch WussatError.outdated {
+        }
+        let intact = try await library.collections()
+        XCTAssertEqual(intact.first?.confirmedStickerCount, 31)
+    }
+
+    func testAppendingAStickerKeepsTheUnchangedPartConfirmed() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        _ = try await library.track("Example")
+        let original = (0..<31).map { sticker($0) }
+        let initial = try await library.sync("example", from: FakeFeed(stickers: original))
+        for part in initial.parts {
+            try await library.recordHandoff(part, in: initial.id)
+            try await library.recordConfirmation(part, in: initial.id)
+        }
+
+        let grown = try await library.sync(initial.id, from: FakeFeed(stickers: original + [sticker(31)]))
+        XCTAssertEqual(grown.parts.map(\.stickerCount), [28, 4])
+        XCTAssertEqual(grown.parts.first?.revision, initial.parts.first?.revision)
+        XCTAssertFalse(try XCTUnwrap(grown.parts.last).confirmed)
+        XCTAssertEqual(grown.confirmedStickerCount, 28)
+
+        let nearlyFull = try await library.sync(initial.id, from: FakeFeed(stickers: (0..<59).map { sticker($0) }))
+        XCTAssertEqual(nearlyFull.parts.map(\.stickerCount), [30, 29])
+    }
+
+    func testConfirmationCountsOriginalStickersWithoutWhatsAppPadding() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        _ = try await library.track("Example")
+        let initial = try await library.sync("example", from: FakeFeed(stickers: [sticker(0), sticker(1)]))
+        let part = try XCTUnwrap(initial.parts.first)
+        XCTAssertEqual(part.stickerCount, 3)
+
+        try await library.recordHandoff(part, in: initial.id)
+        let opened = try await library.collections()
+        XCTAssertNil(opened.first?.whatsAppResumePartID)
+        try await library.recordConfirmation(part, in: initial.id)
+        let completed = try await library.collections()
+        XCTAssertEqual(completed.first?.confirmedPartCount, 1)
+        XCTAssertEqual(completed.first?.confirmedStickerCount, 2)
     }
 
     func testLegacyOpenedPartStartsWithoutImportConfirmation() throws {
@@ -250,9 +396,13 @@ final class LibraryTests: XCTestCase {
         XCTAssertNotEqual(changed.parts.first?.revision, first.revision)
         XCTAssertEqual(changed.parts.last?.revision, last.revision)
         XCTAssertEqual(changed.confirmedStickerCount, 3)
+        let grown = try await library.importFile(filePack(in: root, stickerCount: 32, firstEmojis: ["👋"]))
+        XCTAssertEqual(grown.parts.map(\.stickerCount), [28, 4])
+        XCTAssertEqual(grown.parts.first?.revision, changed.parts.first?.revision)
+        XCTAssertNotEqual(grown.parts.last?.revision, changed.parts.last?.revision)
         let reopened = try StickerLibrary(root: root, processor: FakeProcessor())
         let loaded = try await reopened.collections()
-        XCTAssertEqual(loaded.first?.parts, changed.parts)
+        XCTAssertEqual(loaded.first?.parts, grown.parts)
         try await reopened.remove(imported.id)
         let remaining = try await reopened.collections()
         XCTAssertTrue(remaining.isEmpty)
@@ -262,16 +412,60 @@ final class LibraryTests: XCTestCase {
         let root = temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        var firstTransferID: String?
         for count in 1...2 {
             let url = try filePack(in: root, stickerCount: count)
             let collection = try await library.importFile(url)
             XCTAssertEqual(collection.parts.map(\.stickerCount), [3])
 
-            let data = try await library.exportPackData(in: collection.id)
-            let export = try StickerPackFile.parse(data)
-            XCTAssertEqual(export.stickers.count, count)
-            XCTAssertEqual(export.stickers.map(\.emojis), Array([["😀", "👍"], ["🙂"]].prefix(count)))
+            let transferURL: URL
+            do {
+                let transfer = try await library.prepareTransfer(in: collection.id)
+                transferURL = transfer.url
+                try withExtendedLifetime(transfer) {
+                    let data = try Data(contentsOf: transferURL)
+                    let export = try StickerPackFile.parse(data)
+                    XCTAssertEqual(transfer.byteCount, data.count)
+                    XCTAssertEqual(transfer.title, collection.title)
+                    XCTAssertNotEqual(export.collectionID, collection.id)
+                    if let firstTransferID {
+                        XCTAssertEqual(export.id, firstTransferID)
+                    }
+                    firstTransferID = export.id
+                    XCTAssertEqual(export.stickers.count, count)
+                    XCTAssertEqual(export.stickers.map(\.emojis), Array([["😀", "👍"], ["🙂"]].prefix(count)))
+                }
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: transferURL.path))
         }
+    }
+
+    func testOfflineBackupRestoresAllPartsAndKeepsImportedPackIdentity() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        let originalURL = try filePack(in: root, stickerCount: 31)
+        let original = try await library.importFile(originalURL)
+        let backupURL: URL
+        do {
+            let backup = try await library.prepareBackup(in: original.id)
+            backupURL = backup.url
+            XCTAssertEqual(backupURL.lastPathComponent, "File pack.stickerfiesta")
+            let originalPack = try StickerPackFile.parse(Data(contentsOf: originalURL))
+            let saved = try StickerPackFile.parse(Data(contentsOf: backupURL))
+            XCTAssertEqual(saved.collectionID, original.id)
+            XCTAssertEqual(saved.cover, originalPack.cover)
+            XCTAssertEqual(saved.stickers.map(\.data), originalPack.stickers.map(\.data))
+            XCTAssertEqual(saved.stickers.map(\.handoffEmojis), originalPack.stickers.map(\.handoffEmojis))
+            let restoredLibrary = try StickerLibrary(root: root.appendingPathComponent("restore"), processor: FakeProcessor())
+            let restored = try await restoredLibrary.importFile(backupURL)
+            withExtendedLifetime(backup) {
+                XCTAssertEqual(restored.id, original.id)
+                XCTAssertEqual(restored.parts.map(\.stickerCount), [28, 3])
+                XCTAssertEqual(restored.stickerCount, 31)
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backupURL.deletingLastPathComponent().path))
     }
 
     func testInvalidFileReplacementLeavesLastSuccessfulRevision() async throws {
@@ -293,6 +487,238 @@ final class LibraryTests: XCTestCase {
         let stored = try await library.collections()
         XCTAssertEqual(stored.map(\.id), [imported.id])
         XCTAssertEqual(stored.first?.parts, imported.parts)
+    }
+
+    func testImportsAWhatsAppFileLocallyAndKeepsItsMetadataAndOrder() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        let first = try XCTUnwrap(Data(base64Encoded: fileSticker))
+        let second = try XCTUnwrap(Data(base64Encoded: "UklGRi4AAABXRUJQVlA4TCEAAAAv/8F/EAdQsihyAQMCgWR/7xmK6H/Gf/7zn//85z//+T8A"))
+        let cover = try XCTUnwrap(Data(base64Encoded: fileCover))
+        let url = root.appendingPathComponent("Shared.wastickers")
+        try makeWasArchive([
+            stored("10.webp", second), stored("title.txt", Data("Shared pack\n".utf8)),
+            stored("2.webp", first), stored("author.txt", Data("Artist".utf8)),
+            stored("cover.png", cover), stored("._2.webp", Data("Finder metadata".utf8)),
+        ]).write(to: url)
+
+        let collection = try await library.importFile(url)
+        let pack = try XCTUnwrap(collection.parts.first)
+        XCTAssertEqual(collection.title, "Shared pack")
+        let payload = try await library.payload(for: pack, in: collection.id)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        XCTAssertEqual(json["publisher"] as? String, "Artist")
+        XCTAssertEqual(collection.effectiveProvider, "whatsapp")
+        XCTAssertEqual(collection.stickerCount, 2)
+        let assets = try await library.stickerSources(in: collection.id)
+        XCTAssertEqual(try assets.stickers.map { try Data(contentsOf: $0.url) }, [first, second])
+        let tray = try await library.cover(for: pack, in: collection.id)
+        XCTAssertEqual(tray, cover)
+        let again = try await library.importFile(url)
+        XCTAssertEqual(again.id, collection.id)
+        XCTAssertEqual(again.parts.first?.revision, pack.revision)
+        let renamed = url.deletingPathExtension().appendingPathExtension("zip")
+        try FileManager.default.copyItem(at: url, to: renamed)
+        let recovered = try await library.importFile(renamed)
+        XCTAssertEqual(recovered.id, collection.id)
+        XCTAssertEqual(recovered.parts.first?.revision, pack.revision)
+        XCTAssertEqual(recovered.effectiveProvider, "whatsapp")
+    }
+
+    func testRestoresACombinedWhatsAppZipLocallyInPartOrder() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        let first = try XCTUnwrap(Data(base64Encoded: fileSticker))
+        let last = try XCTUnwrap(Data(base64Encoded: "UklGRi4AAABXRUJQVlA4TCEAAAAv/8F/EAdQsihyAQMCgWR/7xmK6H/Gf/7zn//85z//+T8A"))
+        let cover = try XCTUnwrap(Data(base64Encoded: fileCover))
+        func part(_ index: Int, count: Int, sticker: Data, author: String = "Artist") -> Data {
+            let stickers = (1...count).map { stored("\($0).webp", sticker) }
+            return makeWasArchive(stickers + [
+                stored("title.txt", Data("Fiesta (\(index)/2)".utf8)),
+                stored("author.txt", Data(author.utf8)), stored("cover.png", cover),
+            ])
+        }
+        let url = root.appendingPathComponent("Combined.zip")
+        let beginning = stored("z.wastickers", part(1, count: 28, sticker: first))
+        try makeWasArchive([stored("folder/a.wastickers", part(2, count: 3, sticker: last)), beginning]).write(to: url)
+        let collection = try await library.importFile(url)
+        XCTAssertEqual(collection.title, "Fiesta")
+        XCTAssertEqual(collection.effectiveProvider, "whatsapp")
+        XCTAssertEqual(collection.parts.map(\.stickerCount), [28, 3])
+        let assets = try await library.stickerSources(in: collection.id)
+        XCTAssertEqual(try assets.stickers.map { try Data(contentsOf: $0.url) },
+                       Array(repeating: first, count: 28) + Array(repeating: last, count: 3))
+
+        let renamed = root.appendingPathComponent("Combined.wastickers")
+        try FileManager.default.copyItem(at: url, to: renamed)
+        let recovered = try await library.importFile(renamed)
+        XCTAssertEqual(recovered.id, collection.id)
+        XCTAssertEqual(recovered.parts.map(\.stickerCount), [28, 3])
+
+        for entries in [[beginning],
+                        [beginning, stored("a.wastickers", part(1, count: 3, sticker: last))],
+                        [beginning, stored("a.wastickers", part(2, count: 3, sticker: last, author: "Other"))]] {
+            try makeWasArchive(entries).write(to: url)
+            do {
+                _ = try await library.importLocalFile(url)
+                XCTFail("An invalid bundle must be rejected locally.")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("WhatsApp"))
+            }
+        }
+        let saved = try await library.collections()
+        XCTAssertEqual(saved.map(\.id), [collection.id])
+    }
+
+    func testLargeMixedWhatsAppFileKeepsItsAnimationsAcrossParts() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        let still = try XCTUnwrap(Data(base64Encoded: fileSticker))
+        let webp = try XCTUnwrap(StickerWebP(still))
+        let animated = try XCTUnwrap(webp.holdingStill())
+        let cover = try XCTUnwrap(Data(base64Encoded: fileCover))
+        let entries = (1...31).reversed().map { stored("\($0).webp", $0 == 31 ? animated : still) }
+        let url = root.appendingPathComponent("Mixed.wastickers")
+        try makeWasArchive(entries + [stored("tray.png", cover)]).write(to: url)
+
+        let collection = try await library.importFile(url)
+        XCTAssertEqual(collection.parts.map(\.stickerCount), [28, 3])
+        XCTAssertEqual(collection.stickerCount, 31)
+        XCTAssertTrue(collection.parts.allSatisfy(\.animated))
+        let assets = try await library.stickerSources(in: collection.id)
+        XCTAssertEqual(try assets.stickers.map { try Data(contentsOf: $0.url) },
+                       Array(repeating: animated, count: 31))
+
+        let first = try XCTUnwrap(collection.parts.first)
+        let last = try XCTUnwrap(collection.parts.last)
+        XCTAssertNil(collection.whatsAppResumePartID)
+        try await library.recordHandoff(last, in: collection.id)
+        let reopened = try StickerLibrary(root: root, processor: FakeProcessor())
+        let opened = try await reopened.collections()
+        XCTAssertEqual(opened.first?.confirmedStickerCount, 0)
+        XCTAssertEqual(opened.first?.whatsAppResumePartID, last.id)
+        try await reopened.recordConfirmation(last, in: collection.id)
+        let partial = try await reopened.collections()
+        XCTAssertEqual(partial.first?.confirmedStickerCount, 3)
+        XCTAssertEqual(partial.first?.whatsAppResumePartID, first.id)
+
+        try await reopened.recordHandoff(first, in: collection.id)
+        try await reopened.recordConfirmation(first, in: collection.id)
+        let complete = try await reopened.collections()
+        XCTAssertEqual(complete.first?.confirmedStickerCount, 31)
+        XCTAssertNil(complete.first?.whatsAppResumePartID)
+
+        try await reopened.recordConfirmation(last, in: collection.id, confirmed: false)
+        let undone = try await reopened.collections()
+        XCTAssertEqual(undone.first?.confirmedStickerCount, 28)
+        XCTAssertEqual(undone.first?.whatsAppResumePartID, last.id)
+    }
+
+    func testGenericAndChatZIPsKeepTheirOriginalBytesForConversion() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        let image = try XCTUnwrap(Data(base64Encoded: fileSticker))
+        let url = root.appendingPathComponent("Shared.zip")
+        for entries in [[stored("1.webp", image)],
+                        [stored("STK-20260101-WA0001.webp", image), stored("_chat.txt", Data("Chat transcript".utf8))]] {
+            let expected = makeWasArchive(entries)
+            try expected.write(to: url)
+            let snapshotURL: URL
+            do {
+                guard case .needsConversion(let selected) = try await library.importLocalFile(url, provider: "whatsapp") else {
+                    return XCTFail("A ZIP without pack metadata must go through conversion.")
+                }
+                snapshotURL = selected.fileURL
+                XCTAssertNotEqual(snapshotURL, url)
+                XCTAssertEqual(selected.byteCount, expected.count)
+                XCTAssertEqual(selected.filename, "Shared.zip")
+                try Data(repeating: 0, count: expected.count).write(to: url)
+                try withExtendedLifetime(selected) {
+                    XCTAssertEqual(try Data(contentsOf: snapshotURL), expected)
+                }
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: snapshotURL.path))
+        }
+        let collections = try await library.collections()
+        XCTAssertTrue(collections.isEmpty)
+    }
+
+    func testFailedWhatsAppConversionDiscardsStagedStickers() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = try XCTUnwrap(Data(base64Encoded: fileSticker))
+        let processor = ArchiveStageProcessor(root: root, converted: image)
+        let library = try StickerLibrary(root: root, processor: processor)
+        let url = root.appendingPathComponent("Interrupted.wastickers")
+        try makeWasArchive([stored("1.png", Data("first".utf8)), stored("2.png", Data("second".utf8))]).write(to: url)
+
+        do {
+            _ = try await library.importFile(url)
+            XCTFail("The failed import must not publish")
+        } catch WussatError.failure(let message) {
+            XCTAssertEqual(message, "Second conversion failed.")
+        }
+        let stagedFirst = await processor.sawStagedSticker
+        XCTAssertTrue(stagedFirst)
+        let collections = try await library.collections()
+        XCTAssertTrue(collections.isEmpty)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [url.lastPathComponent])
+    }
+
+    func testRejectsOversizedFilesBeforeConversion() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        let url = root.appendingPathComponent("Large.zip")
+        try Data().write(to: url)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: UInt64(StickerPackFile.maxFileSize) + 1)
+        try handle.close()
+        do {
+            _ = try await library.importLocalFile(url)
+            XCTFail("Oversized files must not reach conversion.")
+        } catch WussatError.failure(let message) {
+            XCTAssertTrue(message.contains("128 MiB"))
+        }
+    }
+
+    func testInvalidWhatsAppArchivesDoNotPublishPartialCollections() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        let image = try XCTUnwrap(Data(base64Encoded: fileSticker))
+        let url = root.appendingPathComponent("Invalid.wastickers")
+        var damaged = stored("2.webp", image)
+        damaged.checksum ^= 1
+        for entries in [[stored("1.webp", image), damaged],
+                        [stored("1.webp", image), stored("1.WEBP", image)],
+                        [stored("../outside.webp", image)]] {
+            try makeWasArchive(entries).write(to: url)
+            do {
+                _ = try await library.importFile(url)
+                XCTFail("The invalid archive was published")
+            } catch WussatError.failure {}
+        }
+        let renamed = root.appendingPathComponent("Invalid.zip")
+        try makeWasArchive([stored("title.txt", Data("Broken pack".utf8)), damaged]).write(to: renamed)
+        do {
+            _ = try await library.importLocalFile(renamed)
+            XCTFail("A recognized WhatsApp pack with a corrupt sticker must not reach conversion.")
+        } catch WussatError.failure {}
+        let collections = try await library.collections()
+        XCTAssertTrue(collections.isEmpty)
+    }
+
+    private func stored(_ name: String, _ contents: Data) -> WasZIPEntry {
+        let checksum = contents.withUnsafeBytes { bytes in
+            crc32(0, bytes.bindMemory(to: Bytef.self).baseAddress, uInt(bytes.count))
+        }
+        return WasZIPEntry(name: name, payload: contents, uncompressedSize: contents.count,
+                           checksum: UInt32(checksum), method: 0)
     }
 
     private let fileCover = "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AAAAO0lEQVR42u3BMQEAAADCoPVPbQhfoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgNcAkGAAAXyEu2cAAAAASUVORK5CYII="
@@ -341,6 +767,28 @@ private struct FakeProcessor: StickerProcessor {
         var result = Data((animated ? "animated-" : "still-").utf8)
         result.append(data)
         return result
+    }
+
+    func tray(from sticker: Data) async throws -> Data { sticker }
+}
+
+private actor ArchiveStageProcessor: StickerProcessor {
+    let root: URL
+    let converted: Data
+    private(set) var sawStagedSticker = false
+
+    init(root: URL, converted: Data) {
+        self.root = root
+        self.converted = converted
+    }
+
+    func convert(_ data: Data, format: StickerFormat, animated: Bool) async throws -> Data {
+        if data == Data("first".utf8) { return converted }
+        let staging = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix(".wastickers-import-") }
+        let files = try staging.flatMap { try FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil) }
+        sawStagedSticker = try files.contains { try Data(contentsOf: $0) == converted }
+        throw WussatError.failure("Second conversion failed.")
     }
 
     func tray(from sticker: Data) async throws -> Data { sticker }

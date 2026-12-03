@@ -9,6 +9,7 @@ final class AnimatedWebp {
     static final int ANIMATED_LIMIT = 500_000;
     static final int LEGACY_ANIMATED_LIMIT = 500 * 1024;
     static final int MAX_DURATION_MS = 10_000;
+    static final int EXTENDED_HEADER_SIZE = 30;
     private static final int FRAME_HEADER_SIZE = 16;
     private static final int ANIMATION_FLAG = 0x02;
     private static final int ALPHA_FLAG = 0x10;
@@ -20,7 +21,7 @@ final class AnimatedWebp {
     }
 
     static boolean isAnimated(byte[] bytes) {
-        return bytes.length >= 30 && tag(bytes, 0, "RIFF") && tag(bytes, 8, "WEBP")
+        return bytes.length >= EXTENDED_HEADER_SIZE && tag(bytes, 0, "RIFF") && tag(bytes, 8, "WEBP")
                 && tag(bytes, 12, "VP8X")
                 && (bytes[20] & ANIMATION_FLAG) != 0;
     }
@@ -45,7 +46,7 @@ final class AnimatedWebp {
         int lastFrameOffset = 0;
         int duration = 0;
         boolean header = false;
-        int offset = 30;
+        int offset = EXTENDED_HEADER_SIZE;
         while (offset <= bytes.length - 8) {
             int size = chunkSize(bytes, offset);
             if (size < 0) {

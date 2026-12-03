@@ -1,15 +1,20 @@
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { MAX_PACK_BYTES, TransferError } from "./model.ts";
+import { pipeline } from "node:stream/promises";
+import { splitPack } from "./media.ts";
+import { MAX_PACK_BYTES, STICKER_FIESTA_PACK_MIME, TransferError } from "./model.ts";
 import {
   fetchTelegramBotUsername, fetchTelegramFileRaw, fetchTelegramStickerSetRaw, getTelegramToken,
 } from "./providers/telegram.ts";
 import type { RawTelegramStickerSet } from "./providers/telegram.ts";
-import { envStatus, RECEIVER_CATALOG, SOURCE_CATALOG } from "./registry.ts";
+import {
+  envStatus, PACK_LINK_MATCHERS, RECEIVER_CATALOG, SHARED_LINK_PUNCTUATION, SHARED_PACK_LINK, SOURCE_CATALOG, trackingIssue,
+} from "./registry.ts";
 import {
   onShutdown, parseAllowedUsers, runSyncLoop, startBotLoop, StickerFiestaBot, TelegramBotClient,
 } from "./telegram-bot.ts";
@@ -18,17 +23,39 @@ import type { ExportRecord, SyncResult, TrackedPack } from "./tracker.ts";
 
 const MAX_JSON_BYTES = 64 * 1024;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
+const LOOPBACK_AUTHORITY = /^(?:127\.0\.0\.1|\[::1\]|localhost)(?::[0-9]{1,5})?$/i;
+const PROXY_HEADERS = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"];
 
 function serializeExport(store: FiestaStore, record: ExportRecord | null) {
   if (!record) return null;
   const url = `/api/exports/${record.token}`;
-  const { digest, directory, preview_count, files, ...metadata } = record;
+  const { digest, directory, owner_id, preview_count, files, ...metadata } = record;
+  const receiver = RECEIVER_CATALOG.find(({ id }) => id === record.receiver);
+  const isWhatsApp = record.receiver === "whatsapp";
+  const parts = isWhatsApp ? splitPack(Array.from({ length: record.sticker_count })) : [];
+  const padding = parts.length === 1 && parts[0].length > record.sticker_count
+    ? "Sticker Fiesta repeats the last sticker to reach WhatsApp’s 3-sticker minimum."
+    : "";
+  const canBundle = files.length > 1 && !record.missing_file_count && (!isWhatsApp || files.length === record.part_count);
+  const receiverHandoff = receiver && "handoff" in receiver ? receiver.handoff : "";
+  const handoff = isWhatsApp && canBundle
+    ? "Open the ZIP in Sticker Fiesta to restore the whole collection. " +
+      "For Sticker Maker or Sticker Maker Studio, unzip it and open each .wastickers file, then add each pack in WhatsApp."
+    : receiverHandoff;
   return {
     ...metadata,
-    files: files.map(({ name, download_name, size }) => ({
-      name, download_name, size, url: `${url}/file/${encodeURIComponent(name)}`,
-    })),
-    bundle_url: files.length > 1 ? `${url}/bundle.zip` : null,
+    handoff: [padding, handoff].filter(Boolean).join(" "),
+    files: files.map(({ name, download_name, size }) => {
+      const number = parts.length ? /^pack-(\d+)\.wastickers$/.exec(name)?.[1] : undefined;
+      const file = { name, download_name, size, url: `${url}/file/${encodeURIComponent(name)}` };
+      if (!number) return file;
+      const partNumber = Number(number);
+      return {
+        ...file, part_number: record.part_count > 1 ? partNumber : undefined,
+        sticker_count: parts.length === record.part_count ? parts[partNumber - 1]?.length : undefined,
+      };
+    }),
+    bundle_url: canBundle ? `${url}/bundle.zip` : null,
     previews: preview_count ? store.listPreviewIndices(record.token).map((index) => `${url}/preview/${index}.png`) : [],
   };
 }
@@ -39,7 +66,7 @@ function serializeTracked(store: FiestaStore, item: TrackedPack) {
   return {
     ...metadata,
     title: title || item.reference,
-    from_telegram_bot: Boolean(chat_id),
+    from_telegram_bot: Boolean(chat_id && !chat_id.startsWith("web:")),
     latest_export: serializeExport(store, last_export_token ? store.getExport(last_export_token) : null),
   };
 }
@@ -49,6 +76,8 @@ function serializeSync(store: FiestaStore, result: SyncResult) {
     tracked: serializeTracked(store, result.tracked),
     changed: result.changed,
     export: serializeExport(store, result.export),
+    ...(result.repaired ? { repaired: true } : {}),
+    ...(result.busy ? { busy: true } : {}),
   };
 }
 
@@ -57,15 +86,16 @@ function providersPayload() {
   const configured = (entry: { env_vars: readonly string[] }) => ({
     ...entry, configured: entry.env_vars.every((name) => env[name]),
   });
-  return { sources: SOURCE_CATALOG.map(configured), receivers: RECEIVER_CATALOG.map(configured), env };
+  const receivers = RECEIVER_CATALOG.map((entry) => ({ ...configured(entry), tracking_issue: trackingIssue(entry.id) }));
+  return { sources: SOURCE_CATALOG.map(configured), receivers, env };
 }
 
-const INDEX_HTML = `<!doctype html>
+const pageHead = (title: string) => `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Sticker Fiesta</title>
+  <title>${title}</title>
   <style>
     :root {
       --bg: #f4f7f1;
@@ -75,6 +105,7 @@ const INDEX_HTML = `<!doctype html>
       --muted: #485e53;
       --green: #136c54;
       --green-dark: #0e5441;
+      --on-green: #fff;
       --border: #d6e3db;
       --error: #97342b;
       --error-bg: #fdeeee;
@@ -89,7 +120,8 @@ const INDEX_HTML = `<!doctype html>
         --ink: #ecf5f0;
         --muted: #9eb5aa;
         --green: #26a67d;
-        --green-dark: #1d8a67;
+        --green-dark: #36ba90;
+        --on-green: #091a14;
         --border: #273a32;
         --error: #f87171;
         --error-bg: #3b1d1c;
@@ -128,13 +160,12 @@ const INDEX_HTML = `<!doctype html>
       background: var(--green);
       display: grid;
       place-items: center;
-      color: #fff;
+      color: var(--on-green);
       font-weight: 800;
       font-size: 18px;
       flex-shrink: 0;
     }
     h1 { font-size: 22px; margin: 0; letter-spacing: -0.02em; }
-    .subtitle { font-size: 13px; color: var(--muted); margin: 2px 0 0; }
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -149,6 +180,10 @@ const INDEX_HTML = `<!doctype html>
       letter-spacing: -0.01em;
     }
     .hint { font-size: 13px; color: var(--muted); margin: 0 0 14px; }
+    .transfer-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+    .transfer-options { margin: 0 0 12px; }
+    summary { cursor: pointer; font-weight: 600; }
+    details > summary + * { margin-top: 12px; }
     .tabs {
       display: inline-flex;
       background: var(--bg);
@@ -174,12 +209,12 @@ const INDEX_HTML = `<!doctype html>
     }
     .row {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 12px;
       margin-bottom: 12px;
     }
     @media (max-width: 600px) {
-      .row { grid-template-columns: 1fr; }
+      .row { grid-template-columns: minmax(0, 1fr); }
     }
     label {
       display: block;
@@ -213,7 +248,7 @@ const INDEX_HTML = `<!doctype html>
     }
     button.primary, a.btn-primary {
       background: var(--green);
-      color: #fff;
+      color: var(--on-green);
       border: 0;
       border-radius: 11px;
       padding: 11px 18px;
@@ -251,27 +286,57 @@ const INDEX_HTML = `<!doctype html>
       font-weight: 600;
       cursor: pointer;
     }
+    :focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
     button:disabled { opacity: 0.55; cursor: not-allowed; }
     .status {
       margin-top: 12px;
       padding: 10px 12px;
       border-radius: 10px;
       font-size: 14px;
-      display: none;
+      overflow-wrap: anywhere;
     }
+    .status:empty { display: none; }
     .status.info { display: block; background: var(--surface-soft); color: var(--ink); }
+    #retry-providers, #retry-tracked { margin-top: 8px; }
+    #retry-providers[hidden], #retry-tracked[hidden] { display: none; }
+    .upload-progress { display: block; width: 100%; margin-top: 8px; accent-color: var(--green); }
+    .upload-progress[hidden] { display: none; }
     .status.error { display: block; background: var(--error-bg); color: var(--error); }
-    .receiver-note {
+    .field-note {
       font-size: 12px;
       color: var(--muted);
       margin-top: 4px;
+    }
+    .field-note.invalid { color: var(--error); }
+    #receiver-handoff:empty { display: none; }
+    .sticker-previews { margin-top: 12px; }
+    .sticker-previews .preview-coverage { margin: 10px 0 0; }
+    .sticker-previews summary {
+      padding: 4px 0;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .preview-pages {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .preview-pages[hidden] { display: none; }
+    .preview-pages span {
+      color: var(--muted);
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
     }
     .preview-grid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
       gap: 8px;
-      margin: 14px 0;
+      margin-top: 10px;
     }
+    .preview-grid:empty, .download-list:empty { display: none; }
     .preview-grid img {
       width: 100%;
       aspect-ratio: 1;
@@ -284,21 +349,22 @@ const INDEX_HTML = `<!doctype html>
     .download-list {
       display: flex;
       flex-wrap: wrap;
+      align-items: flex-start;
       gap: 8px;
       margin-top: 10px;
     }
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 12px;
-      padding: 4px 9px;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      background: var(--bg);
-      color: var(--muted);
+    .download-parts { flex-basis: 100%; }
+    .download-parts summary {
+      width: fit-content;
+      padding: 6px 0;
+      font-size: 14px;
+      font-weight: 600;
     }
-    .pill.ok { color: var(--green); border-color: var(--green); background: var(--surface-soft); }
+    .download-list a { max-width: 100%; overflow-wrap: anywhere; }
+    .download-handoff { flex-basis: 100%; margin: 2px 0 0; }
+    .result-head { flex-wrap: wrap; }
+    .result-head h2, .tracked-title, .tracked-meta { overflow-wrap: anywhere; }
+    .result-meta { font-size: 13px; color: var(--muted); }
     .tracked-item {
       border: 1px solid var(--border);
       border-radius: 13px;
@@ -316,11 +382,6 @@ const INDEX_HTML = `<!doctype html>
     .tracked-title { font-weight: 700; font-size: 15px; }
     .tracked-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
     .tracked-error { font-size: 13px; color: var(--error); margin-top: 6px; }
-    .env-grid {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
     .hidden { display: none !important; }
     .section-head {
       display: flex;
@@ -337,128 +398,186 @@ const INDEX_HTML = `<!doctype html>
       padding: 12px 18px;
     }
     .auth-bar .status { margin: 0; }
+    .auth-bar #transfer-sign-in-note { flex-basis: 100%; margin: 0; }
+    .account-description { flex-basis: 100%; margin: 0; }
+    .header-link { color: var(--green); font-size: 14px; font-weight: 600; }
+    .page-footer { margin-top: 16px; }
   </style>
 </head>
-<body>
+`;
+
+function renderWebPage(requireAuth: boolean, accountPage: boolean, syncIntervalMinutes = 0): string {
+  const minutes = Math.max(1, syncIntervalMinutes);
+  const trackingSchedule = syncIntervalMinutes > 0
+    ? `Packs tracked on the web are checked every ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`
+    : "Use Sync now or Sync all to check for updates to packs tracked on the web.";
+  return `${pageHead(accountPage ? "Account · Sticker Fiesta" : "Sticker Fiesta")}
+<body data-requires-sign-in="${requireAuth}"${accountPage ? ' class="account-page"' : ""}>
   <div class="wrap">
     <header>
       <div class="brand">
-        <div class="logo">SF</div>
-        <div>
-          <h1>Sticker Fiesta</h1>
-          <p class="subtitle">Export Telegram &amp; sticker packs to WhatsApp (.wastickers) and every provider</p>
-        </div>
+        <div class="logo" aria-hidden="true">SF</div>
+        <h1>${accountPage ? "Account" : "Sticker Fiesta"}</h1>
       </div>
+      ${accountPage ? '<a href="/" class="header-link">Back to transfers</a>'
+        : '<a href="/account" class="header-link">Account</a>'}
     </header>
 
+    <main>
     <div class="card auth-bar">
+      ${accountPage
+        ? '<p class="hint account-description">Sign in with Telegram to manage your Sticker Fiesta account. Deleting your account removes its sign-ins, tracked packs, and exports from this server.</p>'
+        : `<h2 id="transfer-sign-in-note"${requireAuth ? "" : " hidden"}>Sign in to transfer packs</h2>`}
       <button class="secondary" id="sign-in-btn" type="button">Sign in with Telegram</button>
       <a class="btn-primary hidden" id="auth-link" target="_blank" rel="noopener noreferrer">Open Telegram</a>
+      <button class="secondary hidden" id="cancel-sign-in-btn" type="button">Cancel sign-in</button>
       <button class="secondary hidden" id="sign-out-btn" type="button">Sign out</button>
+      ${accountPage ? '<button class="danger hidden" id="delete-account-btn" type="button">Delete account</button>' : ""}
       <div class="status" id="auth-status" role="status"></div>
     </div>
 
-    <section class="card">
-      <h2>Convert &amp; export a sticker pack</h2>
-      <p class="hint">
-        WhatsApp packs export as <strong>.wastickers</strong> files (split into &le;30 stickers per part).
-        On iPhone, open downloaded files in <strong>Sticker Maker Studio</strong>; on Android, open in <strong>Sticker Maker</strong>.
-      </p>
+    ${accountPage ? "" : `<section class="card" id="transfer-section"${requireAuth ? " hidden" : ""}>
+      <h2 id="transfer-heading" tabindex="-1">Transfer a pack</h2>
 
-      <div class="tabs" role="tablist">
-        <button class="tab active" id="tab-link" type="button">From Link / Provider</button>
-        <button class="tab" id="tab-upload" type="button">Upload File / ZIP</button>
+      <div class="tabs" role="group" aria-label="Pack source">
+        <button class="tab active" id="tab-link" type="button" aria-pressed="true" aria-controls="pane-link">Link or ID</button>
+        <button class="tab" id="tab-upload" type="button" aria-pressed="false" aria-controls="pane-upload">File upload</button>
       </div>
 
       <form id="convert-form">
-        <div id="pane-link">
-          <div class="row">
-            <div>
-              <label for="source">Source provider</label>
-              <select id="source" name="source"></select>
-            </div>
-            <div>
-              <label for="reference">Pack link or ID</label>
-              <input id="reference" name="reference" type="text" placeholder="https://t.me/addstickers/HotCherry" />
+        <fieldset class="transfer-fields" id="transfer-fields" disabled aria-label="Pack transfer">
+          <div id="pane-link">
+            <div class="row">
+              <div>
+                <label for="source">Source provider</label>
+                <select id="source" name="source" aria-describedby="source-note"></select>
+                <div class="field-note" id="source-note" role="status"></div>
+              </div>
+              <div>
+                <label id="reference-label" for="reference">Pack link or ID</label>
+                <input id="reference" name="reference" type="text" placeholder="https://t.me/addstickers/HotCherry"
+                  aria-describedby="source-note reference-note" autocapitalize="none" autocomplete="off" spellcheck="false"
+                  enterkeyhint="go" required />
+                <div class="field-note invalid" id="reference-note" role="status"></div>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div id="pane-upload" class="hidden">
+          <div id="pane-upload" class="hidden">
+            <div class="row">
+              <div>
+                <label for="upload-file">Sticker file or pack archive</label>
+                <input id="upload-file" type="file" accept=".stickerfiesta,.wastickers,.was,.lottie,.apng,.tgs,.webm,.zip,image/*" aria-describedby="upload-note" required disabled />
+                <div class="field-note" id="upload-note" role="status">Maximum upload size: ${MAX_PACK_BYTES / (1024 * 1024)} MiB.</div>
+              </div>
+              <div>
+                <label for="upload-source">Upload format</label>
+                <select id="upload-source">
+                  <option value="files">Sticker file or archive</option>
+                  <option value="whatsapp">WhatsApp chat export ZIP</option>
+                  <option value="line">LINE creator ZIP</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
           <div class="row">
             <div>
-              <label for="upload-file">Sticker file or pack archive</label>
-              <input id="upload-file" type="file" accept=".stickerfiesta,.wastickers,.was,.lottie,.apng,.tgs,.webm,.zip,image/*" />
-            </div>
-            <div>
-              <label for="upload-source">Upload format</label>
-              <select id="upload-source">
-                <option value="files">Sticker file or archive</option>
-                <option value="whatsapp">WhatsApp chat export ZIP</option>
-                <option value="line">LINE creator ZIP</option>
+              <label for="transfer-action">Action</label>
+              <select id="transfer-action">
+                <option value="export">Export a file</option>
+                <option value="publish">Publish to a provider</option>
               </select>
             </div>
+            <div>
+              <label for="receiver">Destination</label>
+              <select id="receiver" name="receiver" aria-describedby="receiver-guidance"></select>
+              <div id="receiver-guidance" role="status">
+                <div class="field-note" id="receiver-note"></div>
+                <div class="field-note" id="receiver-handoff"></div>
+              </div>
+            </div>
           </div>
-        </div>
 
-        <div class="row">
-          <div>
-            <label for="receiver">Destination provider</label>
-            <select id="receiver" name="receiver"></select>
-            <div class="receiver-note" id="receiver-note"></div>
+          <div id="target-wrap" class="hidden" style="margin-bottom: 12px;">
+            <label id="target-label" for="target">Destination</label>
+            <input id="target" name="target" type="text" aria-describedby="receiver-note"
+              autocapitalize="none" spellcheck="false" enterkeyhint="go" disabled />
           </div>
-          <div>
-            <label for="title">Custom title (optional)</label>
-            <input id="title" name="title" type="text" placeholder="Keep original pack title" />
+
+          <details class="transfer-options">
+            <summary>Custom export title</summary>
+            <div>
+              <label for="title">Title</label>
+              <input id="title" name="title" type="text" placeholder="Keep original pack title" />
+            </div>
+          </details>
+
+          <div class="actions">
+            <button class="primary" id="convert-btn" type="submit">Export pack</button>
+            <button class="secondary" id="track-btn" type="button" aria-describedby="tracking-schedule">Track pack</button>
           </div>
-        </div>
-
-        <div id="target-wrap" class="hidden" style="margin-bottom: 12px;">
-          <label for="target">Destination target</label>
-          <input id="target" name="target" type="text" placeholder="" />
-        </div>
-
-        <div class="actions">
-          <button class="primary" id="convert-btn" type="submit">Export pack</button>
-          <button class="secondary" id="track-btn" type="button">Track for updates</button>
-        </div>
+        </fieldset>
       </form>
 
       <div id="convert-status" class="status" role="status"></div>
+      <button class="secondary" id="retry-providers" type="button" hidden>Retry loading providers</button>
+      <progress id="upload-progress" class="upload-progress" max="100" aria-label="Uploading file" hidden></progress>
     </section>
 
     <section class="card hidden" id="result-card">
-      <div class="section-head">
-        <h2 id="result-title">Export ready</h2>
-        <span class="pill ok" id="result-meta"></span>
+      <p class="result-meta" id="result-previous" hidden>Previous result</p>
+      <div class="section-head result-head">
+        <h2 id="result-title" tabindex="-1">Export ready</h2>
+        <span class="result-meta" id="result-meta"></span>
       </div>
-      <div id="result-publish" class="status info hidden"></div>
+      <div id="result-publish"></div>
       <div id="result-downloads" class="download-list"></div>
-      <div id="result-previews" class="preview-grid"></div>
+      <div id="result-previews"></div>
     </section>
 
-    <section class="card">
+    <section class="card" id="tracked-section"${requireAuth ? " hidden" : ""}>
       <div class="section-head">
-        <h2>Tracked packs</h2>
-        <button class="secondary" id="sync-all-btn" type="button">Sync all</button>
+        <h2 id="tracked-heading" tabindex="-1">Tracked packs</h2>
+        <button class="secondary" id="sync-all-btn" type="button" disabled>Sync all</button>
       </div>
-      <p class="hint">Tracked packs check for changes and keep the latest export ready to download or publish.</p>
+      <p class="hint" id="tracking-schedule">${trackingSchedule}</p>
       <div class="status" id="tracked-status" role="status"></div>
-      <div id="tracked-list"></div>
-    </section>
-
-    <section class="card">
-      <h2>Configured provider credentials</h2>
-      <p class="hint">Set environment variables before starting Sticker Fiesta to enable API sources and direct publishers.</p>
-      <div id="env-list" class="env-grid"></div>
-    </section>
+      <div class="status" id="tracked-refresh-status" role="status"></div>
+      <button class="secondary" id="retry-tracked" type="button" hidden>Retry loading tracked packs</button>
+      <fieldset class="transfer-fields" id="tracked-controls" aria-labelledby="tracked-heading" disabled>
+        <div id="tracked-list"></div>
+      </fieldset>
+    </section>`}
+    </main>
+    <footer class="page-footer"><a href="/privacy" class="header-link">Privacy policy</a></footer>
   </div>
 
   <script>
     const tokenKey = "sticker-fiesta-session";
-    const state = { mode: "link", providers: null, token: sessionStorage.getItem(tokenKey) || "" };
+    const uploadLimit = ${MAX_PACK_BYTES};
+    const uploadLimitLabel = (uploadLimit / (1024 * 1024)) + " MiB";
+    const packLinkMatchers = ${JSON.stringify(PACK_LINK_MATCHERS.map(([source, pattern]) => [source, pattern.source, pattern.flags]))}
+      .map(([source, pattern, flags]) => [source, new RegExp(pattern, flags)]);
+    const sharedPackLink = ${SHARED_PACK_LINK};
+    const sharedLinkPunctuation = ${SHARED_LINK_PUNCTUATION};
+    const multipleLinksMessage = "Enter one pack link at a time.";
+    const state = {
+      mode: "link", busy: false, receiver: "", providers: null,
+      receiverDrafts: new Map(), targetDrafts: new Map(),
+      token: sessionStorage.getItem(tokenKey) || "", sessionRevision: 0,
+      trackedBusy: false, trackedLoading: false, trackedRefreshFailed: false,
+      trackedCount: 0, trackedExportViews: new Map(),
+    };
+
+    class SessionChangedError extends Error {}
+    class TrackedPackBusyError extends Error {}
 
     const $ = (id) => document.getElementById(id);
+    const accountPage = ${accountPage};
+    const requiresSignIn = document.body?.dataset.requiresSignIn === "true";
+    const canTransfer = () => !requiresSignIn || Boolean(state.token);
+    let signInAttempt = null;
 
     function setStatus(msg, kind = "info", id = "convert-status") {
       const el = $(id);
@@ -466,50 +585,139 @@ const INDEX_HTML = `<!doctype html>
       el.textContent = msg;
     }
 
+    function showRequestError(error, id) {
+      if (!(error instanceof SessionChangedError)) setStatus(error.message, "error", id);
+    }
+
     function renderSession(user) {
       $("sign-in-btn").classList.toggle("hidden", Boolean(state.token));
       $("sign-out-btn").classList.toggle("hidden", !state.token);
+      if (accountPage) {
+        $("delete-account-btn").classList.toggle("hidden", !state.token);
+      } else {
+        const available = canTransfer();
+        $("transfer-sign-in-note").hidden = available;
+        $("transfer-section").hidden = !available;
+        $("tracked-section").hidden = !available;
+        updateTrackedControls();
+      }
       const name = user?.name || user?.username;
       setStatus(state.token ? (name ? "Signed in as " + name : "Signed in with Telegram") : "", "info", "auth-status");
     }
 
     function setSession(token, user) {
+      state.sessionRevision++;
       state.token = token;
       if (token) sessionStorage.setItem(tokenKey, token);
-      else {
-        sessionStorage.removeItem(tokenKey);
-        $("tracked-list").innerHTML = "";
-        $("result-card").classList.add("hidden");
+      else sessionStorage.removeItem(tokenKey);
+      if (accountPage) {
+        renderSession(user);
+        return;
+      }
+      state.trackedBusy = false;
+      state.trackedLoading = false;
+      state.trackedRefreshFailed = false;
+      state.trackedCount = 0;
+      state.trackedExportViews.clear();
+      state.receiverDrafts.clear();
+      state.targetDrafts.clear();
+      state.receiver = "";
+      $("target").value = "";
+      $("tracked-list").innerHTML = "";
+      clearResult();
+      setStatus("", "info", "tracked-status");
+      setStatus("", "info", "tracked-refresh-status");
+      $("retry-tracked").hidden = true;
+      $("upload-progress").hidden = true;
+      if (state.providers) {
+        loadReceivers();
+        setStatus("");
       }
       renderSession(user);
     }
 
-    async function apiJson(path, options, fallback) {
-      const token = state.token;
-      const headers = new Headers(options?.headers);
+    async function apiJson(path, options, fallback, sessionBound = true) {
+      const revision = state.sessionRevision;
+      const token = sessionBound ? state.token : "";
+      const { uploadProgress, publishing, ...requestOptions } = options || {};
+      const headers = new Headers(requestOptions.headers);
       if (token) headers.set("Authorization", "Bearer " + token);
-      const res = await fetch(path, { ...options, headers });
-      if (res.status === 401 && token && token === state.token) setSession("");
-      const data = await res.json().catch(() => null);
+      let res;
+      let data;
+      try {
+        const request = { ...requestOptions, headers };
+        res = await (uploadProgress ? uploadResponse(path, request, uploadProgress) : fetch(path, request));
+        data = await res.json().catch(() => null);
+      } catch (error) {
+        throw new Error(fallback, { cause: error });
+      } finally {
+        if (sessionBound && revision !== state.sessionRevision) throw new SessionChangedError();
+      }
+      if (res.status === 401 && token) setSession("");
+      if (res.status === 409 && data?.busy === true) throw new TrackedPackBusyError(data.error || fallback);
+      if (publishing && res.status >= 500) throw new Error(fallback);
       if (!res.ok || !data) throw new Error(data?.error || fallback);
+      if (publishing && (typeof data.publish_result !== "string" || !data.publish_result.trim())) throw new Error(fallback);
       return data;
     }
 
+    function uploadResponse(path, request, updateProgress) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable && event.total > 0) updateProgress(100 * event.loaded / event.total);
+        };
+        xhr.upload.onload = () => updateProgress(null);
+        xhr.open(request.method, path);
+        xhr.responseType = "json";
+        for (const [name, value] of request.headers) xhr.setRequestHeader(name, value);
+        xhr.onload = () => resolve({
+          status: xhr.status,
+          ok: xhr.status >= 200 && xhr.status < 300,
+          json: async () => xhr.response,
+        });
+        xhr.onerror = xhr.onabort = () => reject(new Error("Upload interrupted."));
+        xhr.send(request.body);
+      });
+    }
+
+    function finishSignIn(attempt) {
+      if (signInAttempt !== attempt) return;
+      signInAttempt = null;
+      $("auth-link").classList.add("hidden");
+      $("auth-link").href = "";
+      $("cancel-sign-in-btn").classList.add("hidden");
+      $("sign-in-btn").disabled = false;
+    }
+
     $("sign-in-btn").onclick = async () => {
+      if (signInAttempt) return;
+      const attempt = { controller: new AbortController(), nonce: "" };
+      signInAttempt = attempt;
+      const { signal } = attempt.controller;
       const button = $("sign-in-btn");
       const link = $("auth-link");
       button.disabled = true;
+      $("cancel-sign-in-btn").classList.remove("hidden");
       setStatus("Starting Telegram sign-in…", "info", "auth-status");
       try {
-        const challenge = await apiJson("/api/auth/telegram/start", { method: "POST" }, "Could not start Telegram sign-in.");
+        const challenge = await apiJson("/api/auth/telegram/start", { method: "POST", signal }, "Could not start Telegram sign-in.");
+        if (signInAttempt !== attempt) return;
+        attempt.nonce = challenge.nonce;
         link.href = challenge.bot_url;
         link.classList.remove("hidden");
         setStatus("Open Telegram and tap Start to sign in.", "info", "auth-status");
         const pollUrl = "/api/auth/telegram/poll?nonce=" + encodeURIComponent(challenge.nonce);
-        while (true) {
-          const result = await apiJson(pollUrl, {}, "Could not check Telegram sign-in.");
+        while (signInAttempt === attempt) {
+          const result = await apiJson(pollUrl, { signal }, "Could not check Telegram sign-in.");
+          if (signInAttempt !== attempt) return;
           if (result.status === "approved") {
             setSession(result.session_token, result.user);
+            finishSignIn(attempt);
+            if (!accountPage && requiresSignIn &&
+                [document.body, button, link, $("cancel-sign-in-btn")].includes(document.activeElement)) {
+              $("transfer-heading").focus();
+            }
             await refreshTracked();
             break;
           }
@@ -517,26 +725,63 @@ const INDEX_HTML = `<!doctype html>
           await new Promise((resolve) => setTimeout(resolve, 1500));
         }
       } catch (err) {
-        setStatus(err.message, "error", "auth-status");
+        if (signInAttempt === attempt) showRequestError(err, "auth-status");
       } finally {
-        link.classList.add("hidden");
-        button.disabled = false;
+        finishSignIn(attempt);
+      }
+    };
+
+    $("cancel-sign-in-btn").onclick = async () => {
+      const attempt = signInAttempt;
+      if (!attempt) return;
+      finishSignIn(attempt);
+      attempt.controller.abort();
+      setStatus("Telegram sign-in stopped.", "info", "auth-status");
+      if (attempt.nonce) {
+        await apiJson("/api/auth/telegram/cancel", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ nonce: attempt.nonce }),
+        }, "Could not invalidate the sign-in link.", false).catch(() => {});
       }
     };
 
     $("sign-out-btn").onclick = async () => {
       const button = $("sign-out-btn");
+      const restoreFocus = document.activeElement === button;
       button.disabled = true;
       try {
         await apiJson("/api/auth/logout", { method: "POST" }, "Could not sign out.");
         setSession("");
+        if (restoreFocus && (document.activeElement === button || document.activeElement === document.body)) {
+          $("sign-in-btn").focus();
+        }
         await refreshTracked();
       } catch (err) {
-        setStatus(err.message, "error", "auth-status");
+        showRequestError(err, "auth-status");
       } finally {
         button.disabled = false;
       }
     };
+
+    async function deleteAccount() {
+      if (!window.confirm("Delete your Sticker Fiesta account? This removes linked sign-ins, tracked packs, and exports from the server. Packs saved on your device stay on your device.")) return;
+      const button = $("delete-account-btn");
+      const restoreFocus = document.activeElement === button;
+      button.disabled = true;
+      try {
+        await apiJson("/api/auth/account", { method: "DELETE" }, "Could not delete your account.");
+        setSession("");
+        setStatus("Account deleted.", "info", "auth-status");
+        if (restoreFocus && (document.activeElement === document.body || document.activeElement === button)) {
+          $("sign-in-btn").focus();
+        }
+      } catch (err) {
+        showRequestError(err, "auth-status");
+      } finally {
+        button.disabled = false;
+      }
+    }
 
     function fmtSize(bytes) {
       if (bytes < 1024) return bytes + " B";
@@ -549,126 +794,401 @@ const INDEX_HTML = `<!doctype html>
       return new Date(ts * 1000).toLocaleString();
     }
 
-    function updateReceiverUI() {
-      if (!state.providers) return;
-      const id = $("receiver").value;
-      const info = state.providers.receivers.find((r) => r.id === id);
-      if (!info) return;
-      let note = info.description;
-      if (info.env_vars.length && !info.configured) {
-        note += " Requires env: " + info.env_vars.join(", ") + ".";
-      }
-      $("receiver-note").textContent = note;
-      const showTarget = info.category === "publish";
-      $("target-wrap").classList.toggle("hidden", !showTarget);
-      $("target").placeholder = info.target_hint || "Destination target";
+    function receiverDetails(id) {
+      return state.providers?.receivers.find((item) => item.id === id);
     }
 
-    function updateSourceHint() {
+    function currentReceiver() {
+      return receiverDetails($("receiver").value);
+    }
+
+    function currentSource() {
+      return state.providers?.sources.find((item) => item.id === $("source").value);
+    }
+
+    function transferIsAvailable() {
+      return canTransfer() && currentReceiver()?.configured &&
+        (state.mode === "upload" ? !uploadIssue() : currentSource()?.configured);
+    }
+
+    function uploadIssue() {
+      const file = $("upload-file").files?.[0];
+      if (!file) return "";
+      if (file.size === 0) return "This file is empty. Choose another file.";
+      if (file.size > uploadLimit) return "This file exceeds " + uploadLimitLabel + ". Choose a smaller file.";
+      return "";
+    }
+
+    function updateUploadNote() {
+      const issue = uploadIssue();
+      const note = $("upload-note");
+      note.textContent = issue || "Maximum upload size: " + uploadLimitLabel + ".";
+      note.classList.toggle("invalid", Boolean(issue));
+      $("upload-file").setAttribute("aria-invalid", String(Boolean(issue)));
+      updateTransferButtons();
+    }
+
+    function updateTransferButtons() {
+      const available = Boolean(transferIsAvailable());
+      $("convert-btn").disabled = !available;
+      $("track-btn").disabled = !available || state.trackedBusy || state.trackedLoading ||
+        Boolean(currentReceiver()?.tracking_issue);
+    }
+
+    function appendProviderOptions(select, choices, preferred) {
+      select.innerHTML = "";
+      const available = choices.filter((item) => item.configured);
+      const needsSetup = choices.filter((item) => !item.configured);
+      const groups = available.length && needsSetup.length
+        ? [{ label: "Available", options: available }, { label: "Setup required", options: needsSetup }]
+        : [{ options: choices }];
+      for (const group of groups) {
+        const parent = group.label ? document.createElement("optgroup") : select;
+        if (group.label) parent.label = group.label;
+        for (const { id, label, configured } of group.options) {
+          const option = document.createElement("option");
+          option.value = id;
+          option.textContent = label + (configured ? "" : " (setup required)");
+          parent.appendChild(option);
+        }
+        if (group.label) select.appendChild(parent);
+      }
+      select.value = choices.find(({ id }) => id === preferred)?.id || (available[0] || choices[0])?.id || "";
+    }
+
+    function setupNote(info) {
+      const missing = info.env_vars.filter((name) => !state.providers.env[name]);
+      return "Server setup required." +
+        (missing.length ? " Ask the server operator to configure " + missing.join(", ") + "." : "");
+    }
+
+    function updateReceiverUI() {
+      const info = currentReceiver();
+      $("receiver-handoff").textContent = info?.configured ? info.handoff || "" : "";
+      if (!info) {
+        $("receiver-note").textContent = "";
+        updateTransferButtons();
+        return;
+      }
+      $("receiver-note").textContent = info.configured
+        ? [info.description, info.tracking_issue].filter(Boolean).join(" ")
+        : setupNote(info);
+      const publish = info.category === "publish";
+      const showTarget = publish && info.configured;
+      $("target-wrap").classList.toggle("hidden", !showTarget);
+      const target = $("target");
+      const hadTarget = !target.disabled;
+      if (state.receiver !== info.id || hadTarget !== showTarget) {
+        if (state.receiver && hadTarget) state.targetDrafts.set(state.receiver, target.value);
+        target.value = showTarget ? (state.targetDrafts.get(info.id) ?? "") : "";
+      }
+      state.receiver = info.id;
+      state.receiverDrafts.set($("transfer-action").value, info.id);
+      target.disabled = !showTarget;
+      target.required = showTarget;
+      $("target-label").textContent = info.target_label || "Destination";
+      target.placeholder = info.target_hint || "";
+      $("convert-btn").textContent = publish ? "Publish pack" : "Export pack";
+      updateTransferButtons();
+    }
+
+    function loadReceivers() {
       if (!state.providers) return;
-      const id = $("source").value;
-      const info = state.providers.sources.find((s) => s.id === id);
-      if (info) $("reference").placeholder = info.hint;
+      const action = $("transfer-action").value;
+      const publish = action === "publish";
+      const choices = state.providers.receivers.filter((item) => (item.category === "publish") === publish);
+      appendProviderOptions($("receiver"), choices, state.receiverDrafts.get(action));
+      updateReceiverUI();
+    }
+
+    function updateSourceUI() {
+      const info = currentSource();
+      $("reference-label").textContent = info?.reference_label || "Pack link or ID";
+      $("reference").placeholder = info?.hint || "";
+      $("source-note").textContent = [info && !info.configured ? setupNote(info) : "", info?.description]
+        .filter(Boolean).join(" ");
+      updateTransferButtons();
+    }
+
+    function findPackLinks(text) {
+      const value = text.trim();
+      const sourceFor = (link) => packLinkMatchers.find(([, pattern]) => pattern.test(link))?.[0];
+      const source = sourceFor(value);
+      if (source) return [{ source, link: value }];
+
+      const links = [];
+      for (const [, url] of value.matchAll(sharedPackLink)) {
+        const link = url.replace(sharedLinkPunctuation, "");
+        const source = sourceFor(link);
+        if (source) links.push({ source, link });
+      }
+      return links;
+    }
+
+    function updatePackReference() {
+      const field = $("reference");
+      const links = findPackLinks(field.value);
+      const issue = links.length > 1 ? multipleLinksMessage : "";
+      field.setCustomValidity(issue);
+      field.setAttribute("aria-invalid", String(Boolean(issue)));
+      $("reference-note").textContent = issue;
+      if (links.length === 1 && state.providers?.sources.some(({ id }) => id === links[0].source)) {
+        $("source").value = links[0].source;
+      }
+      updateSourceUI();
+    }
+
+    function receiverLabel(id) {
+      return receiverDetails(id)?.label || id;
+    }
+
+    function publicationLink(result) {
+      if (!result?.startsWith("https://") || /[\\s\\\\]/.test(result)) return null;
+      try {
+        const url = new URL(result);
+        return url.username || url.password ? null : url.href;
+      } catch {
+        return null;
+      }
+    }
+
+    function renderPublication(root, receiver, result) {
+      const href = publicationLink(result);
+      root.className = href ? "actions" : result ? "status info" : "";
+      root.innerHTML = "";
+      root.textContent = href ? "" : result || "";
+      if (!href) return;
+
+      const link = document.createElement("a");
+      link.href = href;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.className = "btn-primary";
+      const app = { telegram: "Telegram", discord: "Discord" }[receiver];
+      link.textContent = app ? "Open in " + app : "Open published pack";
+      link.setAttribute("aria-label", link.textContent + " (opens in a new tab)");
+      root.appendChild(link);
+    }
+
+    function renderDownloads(root, data, { tracked = false, partsOpen = false } = {}) {
+      root.innerHTML = "";
+      const files = data.files || [];
+      const splitWhatsApp = data.receiver === "whatsapp" && data.part_count > 1;
+      let parts = root;
+      let details;
+      if (data.bundle_url) {
+        const bundle = document.createElement("a");
+        bundle.href = data.bundle_url;
+        bundle.className = "btn-primary";
+        bundle.textContent = splitWhatsApp ? "Download collection (.zip)" : "Download all files (.zip)";
+        root.appendChild(bundle);
+
+        details = document.createElement("details");
+        details.className = "download-parts";
+        details.open = partsOpen;
+        const summary = document.createElement("summary");
+        const label = splitWhatsApp ? "Individual parts" : "Download individual files";
+        summary.textContent = label + " (" + files.length + ")";
+        details.appendChild(summary);
+        parts = document.createElement("div");
+        parts.className = "download-list";
+        details.appendChild(parts);
+      }
+
+      for (const file of files) {
+        const link = document.createElement("a");
+        link.href = file.url;
+        // Content-Disposition names the attachment while allowing missing files to open the recovery page.
+        link.className = details ? "btn-secondary" : "btn-primary";
+        const label = data.receiver === "mobile" ? "Download Sticker Fiesta pack"
+          : file.part_number ? "Download Part " + file.part_number : "Download " + file.download_name;
+        const count = file.sticker_count ? " · " + file.sticker_count + " stickers" : "";
+        link.textContent = label + count + " (" + fmtSize(file.size) + ")";
+        parts.appendChild(link);
+      }
+      const incompleteParts = splitWhatsApp && files.length < data.part_count;
+      if (incompleteParts || data.missing_file_count) {
+        const note = document.createElement("p");
+        note.className = "hint download-handoff";
+        const availability = incompleteParts ? files.length + " of " + data.part_count + " parts are available."
+          : files.length ? "Some download files are unavailable." : "This download is unavailable.";
+        note.textContent = availability + (tracked ? " Use Sync now to restore the missing files."
+          : " Export the pack again to restore the missing files.");
+        root.appendChild(note);
+      }
+      if (files.length && data.handoff) {
+        const note = document.createElement("p");
+        note.className = "hint download-handoff";
+        const unzip = details && !splitWhatsApp ? "Unzip the download before opening the files. " : "";
+        note.textContent = unzip + data.handoff;
+        root.appendChild(note);
+      }
+      if (details) root.appendChild(details);
+      return details;
+    }
+
+    function renderStickerPreviews(root, data, existing) {
+      if (!data.previews?.length) return;
+      if (existing) {
+        existing.update(data);
+        root.appendChild(existing.details);
+        return existing;
+      }
+
+      const pageSize = 12;
+      let start = 0;
+      let stickerCount = 0;
+      let previews = [];
+      const details = document.createElement("details");
+      details.className = "sticker-previews";
+      const summary = document.createElement("summary");
+      details.appendChild(summary);
+
+      const controls = document.createElement("div");
+      controls.className = "preview-pages";
+      const previous = document.createElement("button");
+      previous.type = "button";
+      previous.className = "secondary";
+      previous.textContent = "Previous";
+      previous.setAttribute("aria-label", "Previous sticker previews");
+      const range = document.createElement("span");
+      range.setAttribute("role", "status");
+      const next = document.createElement("button");
+      next.type = "button";
+      next.className = "secondary";
+      next.textContent = "Next";
+      next.setAttribute("aria-label", "Next sticker previews");
+      for (const control of [previous, range, next]) controls.appendChild(control);
+      details.appendChild(controls);
+
+      const grid = document.createElement("div");
+      grid.className = "preview-grid";
+      details.appendChild(grid);
+      const coverage = document.createElement("p");
+      coverage.className = "hint preview-coverage";
+      details.appendChild(coverage);
+
+      function renderPage() {
+        grid.innerHTML = "";
+        const end = Math.min(start + pageSize, previews.length);
+        for (let index = start; index < end; index++) {
+          const img = document.createElement("img");
+          const match = /([0-9]+)[.]png$/.exec(previews[index]);
+          const number = (match ? Number(match[1]) : index) + 1;
+          img.alt = "Sticker " + number + " of " + stickerCount;
+          img.loading = "lazy";
+          img.decoding = "async";
+          img.src = previews[index];
+          grid.appendChild(img);
+        }
+        previous.disabled = start === 0;
+        next.disabled = end === previews.length;
+        range.textContent = (start + 1) + "–" + end + " of " + previews.length;
+      }
+
+      function update(latest) {
+        const urls = latest.previews;
+        summary.textContent = urls.length === 1 ? "View sticker preview" : "View " + urls.length + " sticker previews";
+        summary.setAttribute("aria-label", summary.textContent + " for " + latest.title);
+        controls.hidden = urls.length <= pageSize;
+        coverage.hidden = urls.length >= latest.sticker_count;
+        coverage.textContent = coverage.hidden ? "" : "Showing " + urls.length + " of " + latest.sticker_count + " stickers.";
+        if (stickerCount === latest.sticker_count && previews.length === urls.length &&
+            previews.every((url, index) => url === urls[index])) return;
+
+        previews = urls;
+        stickerCount = latest.sticker_count;
+        const lastPage = Math.floor((previews.length - 1) / pageSize) * pageSize;
+        start = Math.min(start, lastPage);
+        if (details.open) renderPage();
+      }
+
+      previous.onclick = () => {
+        start -= pageSize;
+        renderPage();
+        if (previous.disabled) next.focus();
+      };
+      next.onclick = () => {
+        start += pageSize;
+        renderPage();
+        if (next.disabled) previous.focus();
+      };
+      details.ontoggle = () => {
+        if (details.open) renderPage();
+        else grid.innerHTML = "";
+      };
+      update(data);
+      root.appendChild(details);
+      return { details, update };
+    }
+
+    function clearResult() {
+      $("result-card").classList.add("hidden");
+      $("result-previous").hidden = true;
+      for (const id of ["result-title", "result-meta", "result-publish"]) $(id).textContent = "";
+      for (const id of ["result-downloads", "result-previews"]) $(id).innerHTML = "";
     }
 
     function renderResult(data) {
       $("result-card").classList.remove("hidden");
+      $("result-previous").hidden = true;
       $("result-title").textContent = data.title;
       const partsLabel = data.part_count > 1 ? \` · \${data.part_count} parts\` : "";
-      $("result-meta").textContent = \`\${data.sticker_count} stickers\${partsLabel} · \${data.receiver}\`;
+      const stickerLabel = data.sticker_count === 1 ? " sticker" : " stickers";
+      $("result-meta").textContent = data.sticker_count + stickerLabel + partsLabel + " · " + receiverLabel(data.receiver);
 
-      const pub = $("result-publish");
-      if (data.publish_result) {
-        pub.classList.remove("hidden");
-        pub.textContent = "Published: " + data.publish_result;
-      } else {
-        pub.classList.add("hidden");
-      }
+      renderPublication($("result-publish"), data.receiver, data.publish_result);
+      renderDownloads($("result-downloads"), data);
 
-      const dl = $("result-downloads");
-      dl.innerHTML = "";
-      for (const file of data.files || []) {
-        const a = document.createElement("a");
-        a.href = file.url;
-        a.download = file.download_name;
-        a.className = "btn-primary";
-        a.textContent = \`Download \${file.download_name} (\${fmtSize(file.size)})\`;
-        dl.appendChild(a);
-      }
-      if (data.bundle_url) {
-        const a = document.createElement("a");
-        a.href = data.bundle_url;
-        a.className = "btn-secondary";
-        a.textContent = "Download all parts (.zip)";
-        dl.appendChild(a);
-      }
-
-      const grid = $("result-previews");
-      grid.innerHTML = "";
-      for (const url of data.previews || []) {
-        const img = document.createElement("img");
-        img.src = url;
-        img.loading = "lazy";
-        img.alt = "Sticker preview";
-        grid.appendChild(img);
-      }
+      const previews = $("result-previews");
+      previews.innerHTML = "";
+      renderStickerPreviews(previews, data);
     }
 
     async function loadProviders() {
-      const data = await apiJson("/api/providers", {}, "Could not load providers.");
+      const data = await apiJson("/api/providers", {}, "Could not load providers.", false);
       state.providers = data;
 
-      const srcSel = $("source");
-      srcSel.innerHTML = "";
-      for (const s of data.sources) {
-        const opt = document.createElement("option");
-        opt.value = s.id;
-        opt.textContent = s.label;
-        srcSel.appendChild(opt);
-      }
+      appendProviderOptions($("source"), data.sources);
+      loadReceivers();
+      updatePackReference();
+      $("transfer-fields").disabled = false;
+    }
 
-      const recSel = $("receiver");
-      recSel.innerHTML = "";
-      const groups = [
-        ["WhatsApp (.wastickers)", "whatsapp"],
-        ["Downloadable creator packs & artwork", "download"],
-        ["Direct API publish", "publish"],
-      ];
-      for (const [label, cat] of groups) {
-        const og = document.createElement("optgroup");
-        og.label = label;
-        for (const r of data.receivers.filter((item) => item.category === cat)) {
-          const opt = document.createElement("option");
-          opt.value = r.id;
-          opt.textContent = r.label;
-          og.appendChild(opt);
+    async function refreshProviders() {
+      const retry = $("retry-providers");
+      if (retry.disabled) return;
+      const restoreFocus = document.activeElement === retry;
+      retry.disabled = true;
+      setStatus("Loading providers…");
+      try {
+        await loadProviders();
+        retry.hidden = true;
+        setStatus("");
+      } catch (err) {
+        showRequestError(err);
+        retry.hidden = false;
+      } finally {
+        retry.disabled = false;
+        if (restoreFocus && (document.activeElement === retry || document.activeElement === document.body)) {
+          const input = $(state.mode === "upload" ? "upload-file" : "reference");
+          (retry.hidden ? input : retry).focus();
         }
-        recSel.appendChild(og);
-      }
-      recSel.value = "whatsapp";
-      updateSourceHint();
-      updateReceiverUI();
-
-      const envList = $("env-list");
-      envList.innerHTML = "";
-      for (const [key, ok] of Object.entries(data.env)) {
-        const span = document.createElement("span");
-        span.className = "pill" + (ok ? " ok" : "");
-        span.textContent = (ok ? "✓ " : "○ ") + key;
-        envList.appendChild(span);
       }
     }
 
     async function loadTracked() {
       const data = await apiJson("/api/tracked", {}, "Could not load tracked packs.");
-      setStatus("", "info", "tracked-status");
+      state.trackedCount = data.items.length;
+      const previousViews = state.trackedExportViews;
+      state.trackedExportViews = new Map();
       const root = $("tracked-list");
       root.innerHTML = "";
       if (!data.items.length) {
         const empty = document.createElement("p");
         empty.className = "hint";
         empty.style.margin = "8px 0 0";
-        empty.textContent = "No packs tracked yet. Paste a Telegram link above and click Track for updates.";
+        empty.textContent = "Enter a pack link or ID and select Track pack.";
         root.appendChild(empty);
         return;
       }
@@ -686,7 +1206,7 @@ const INDEX_HTML = `<!doctype html>
         const meta = document.createElement("div");
         meta.className = "tracked-meta";
         const targetText = item.target ? \` (\${item.target})\` : "";
-        const originText = item.from_telegram_bot ? " · Telegram Bot" : "";
+        const originText = item.from_telegram_bot ? " · Tracked in Telegram" : "";
         meta.textContent = \`\${item.source} → \${item.receiver}\${targetText} · \${item.sticker_count} stickers · Checked: \${fmtTime(item.last_checked_at)}\${originText}\`;
         info.append(title, meta);
 
@@ -694,37 +1214,41 @@ const INDEX_HTML = `<!doctype html>
         btns.style.display = "flex";
         btns.style.gap = "6px";
         const syncBtn = document.createElement("button");
+        syncBtn.id = "tracked-sync-" + item.id;
         syncBtn.type = "button";
         syncBtn.className = "secondary";
         syncBtn.textContent = "Sync now";
-        syncBtn.onclick = async () => {
-          syncBtn.disabled = true;
+        syncBtn.setAttribute("aria-label", "Sync now: " + item.title);
+        syncBtn.onclick = () => runTrackedOperation(async () => {
+          setStatus("Checking " + item.title + "…", "info", "tracked-status");
+          let out;
           try {
-            const out = await apiJson(\`/api/tracked/\${item.id}/sync\`, { method: "POST" }, "Sync failed.");
-            if (out.export) renderResult(out.export);
-            setStatus(out.changed ? \`Updated \${item.title}.\` : \`\${item.title} is already up to date.\`);
-            await loadTracked();
+            out = await apiJson(\`/api/tracked/\${item.id}/sync\`, { method: "POST" }, "Sync failed.");
           } catch (err) {
-            setStatus(err.message, "error");
-          } finally {
-            syncBtn.disabled = false;
+            if (err instanceof TrackedPackBusyError) {
+              setStatus(err.message, "info", "tracked-status");
+              return;
+            }
+            if (!(err instanceof SessionChangedError)) await refreshTracked();
+            throw err;
           }
-        };
+          const title = out.tracked?.title || item.title;
+          const message = out.repaired ? "Restored downloads for " + title + "."
+            : out.changed ? "Updated " + title + "." : title + " is up to date.";
+          setStatus(message, "info", "tracked-status");
+          await refreshTracked();
+        }, syncBtn, "Syncing…");
         const delBtn = document.createElement("button");
+        delBtn.id = "tracked-remove-" + item.id;
         delBtn.type = "button";
         delBtn.className = "danger";
         delBtn.textContent = "Remove";
-        delBtn.onclick = async () => {
-          delBtn.disabled = true;
-          try {
-            await apiJson(\`/api/tracked/\${item.id}\`, { method: "DELETE" }, "Could not remove the tracked pack.");
-            await loadTracked();
-          } catch (err) {
-            setStatus(err.message, "error", "tracked-status");
-          } finally {
-            delBtn.disabled = false;
-          }
-        };
+        delBtn.setAttribute("aria-label", "Remove: " + item.title);
+        delBtn.onclick = () => runTrackedOperation(async () => {
+          await apiJson(\`/api/tracked/\${item.id}\`, { method: "DELETE" }, "Could not remove the tracked pack.");
+          setStatus("Stopped tracking " + item.title + ".", "info", "tracked-status");
+          await refreshTracked();
+        }, delBtn, "Removing…");
         btns.append(syncBtn, delBtn);
         top.append(info, btns);
         box.appendChild(top);
@@ -735,130 +1259,303 @@ const INDEX_HTML = `<!doctype html>
           err.textContent = item.last_error;
           box.appendChild(err);
         }
-        if (item.latest_export && item.latest_export.files.length) {
+        if (item.latest_export) {
+          const previous = previousViews.get(item.id);
+          if (item.latest_export.publish_result) {
+            const publication = document.createElement("div");
+            renderPublication(publication, item.latest_export.receiver, item.latest_export.publish_result);
+            box.appendChild(publication);
+          }
           const dls = document.createElement("div");
           dls.className = "download-list";
-          for (const f of item.latest_export.files) {
-            const a = document.createElement("a");
-            a.href = f.url;
-            a.download = f.download_name;
-            a.className = "btn-secondary";
-            a.textContent = \`\${f.download_name} (\${fmtSize(f.size)})\`;
-            dls.appendChild(a);
-          }
+          const parts = renderDownloads(dls, item.latest_export, { tracked: true, partsOpen: previous?.parts?.open });
           box.appendChild(dls);
+          const gallery = renderStickerPreviews(box, item.latest_export, previous?.gallery);
+          if (parts || gallery) state.trackedExportViews.set(item.id, { parts, gallery });
         }
         root.appendChild(box);
       }
     }
 
-    function refreshTracked() {
-      return loadTracked().catch((err) => setStatus(err.message, "error", "tracked-status"));
+    async function refreshTracked() {
+      if (accountPage || !canTransfer() || state.trackedLoading) return;
+      const revision = state.sessionRevision;
+      state.trackedLoading = true;
+      setStatus("Loading tracked packs…", "info", "tracked-refresh-status");
+      updateTrackedControls();
+      try {
+        await loadTracked();
+        if (revision !== state.sessionRevision) return;
+        state.trackedRefreshFailed = false;
+        setStatus("", "info", "tracked-refresh-status");
+      } catch (err) {
+        if (revision !== state.sessionRevision) return;
+        state.trackedRefreshFailed = true;
+        showRequestError(err, "tracked-refresh-status");
+      } finally {
+        if (revision === state.sessionRevision) {
+          state.trackedLoading = false;
+          $("retry-tracked").hidden = !state.trackedRefreshFailed;
+          updateTrackedControls();
+        }
+      }
     }
 
-    $("tab-link").onclick = () => {
-      state.mode = "link";
-      $("tab-link").classList.add("active");
-      $("tab-upload").classList.remove("active");
-      $("pane-link").classList.remove("hidden");
-      $("pane-upload").classList.add("hidden");
-      $("track-btn").classList.remove("hidden");
-    };
-    $("tab-upload").onclick = () => {
-      state.mode = "upload";
-      $("tab-upload").classList.add("active");
-      $("tab-link").classList.remove("active");
-      $("pane-upload").classList.remove("hidden");
-      $("pane-link").classList.add("hidden");
-      $("track-btn").classList.add("hidden");
-    };
-    $("source").onchange = updateSourceHint;
-    $("receiver").onchange = updateReceiverUI;
+    async function retryTracked() {
+      if (state.trackedBusy || state.trackedLoading || !state.trackedRefreshFailed) return;
+      const button = $("retry-tracked");
+      const revision = state.sessionRevision;
+      const restoreFocus = document.activeElement === button;
+      await refreshTracked();
+      if (restoreFocus && revision === state.sessionRevision &&
+          (document.activeElement === button || document.activeElement === document.body)) {
+        (state.trackedRefreshFailed ? button : $("tracked-heading")).focus();
+      }
+    }
 
-    $("convert-form").onsubmit = async (event) => {
-      event.preventDefault();
-      $("convert-btn").disabled = true;
-      setStatus("Converting sticker pack…");
+    function updateTrackedControls() {
+      const disabled = !canTransfer() || state.trackedBusy || state.trackedLoading ||
+        state.trackedRefreshFailed || state.trackedCount === 0;
+      $("tracked-controls").disabled = disabled;
+      $("sync-all-btn").disabled = disabled;
+      $("retry-tracked").disabled = state.trackedBusy || state.trackedLoading;
+      updateTransferButtons();
+    }
+
+    async function runTrackedOperation(work, control, activityLabel) {
+      if (!canTransfer() || state.trackedBusy || state.trackedLoading || (control && state.trackedRefreshFailed)) return;
+      const revision = state.sessionRevision;
+      const restoreFocus = control && document.activeElement === control;
+      const originalLabel = control?.textContent;
+      if (control) {
+        control.textContent = activityLabel;
+        control.setAttribute("aria-busy", "true");
+      }
+      state.trackedBusy = true;
+      updateTrackedControls();
       try {
+        await work();
+      } catch (err) {
+        if (revision === state.sessionRevision) showRequestError(err, "tracked-status");
+      } finally {
+        if (control) {
+          control.textContent = originalLabel;
+          control.setAttribute("aria-busy", "false");
+        }
+        if (revision === state.sessionRevision) {
+          state.trackedBusy = false;
+          updateTrackedControls();
+          if (restoreFocus && (document.activeElement === control || document.activeElement === document.body)) {
+            const replacement = $(control.id);
+            const next = state.trackedRefreshFailed ? $("retry-tracked")
+              : replacement && state.trackedCount ? replacement : $("tracked-heading");
+            next.focus();
+          }
+        }
+      }
+    }
+
+    function setSourceMode(mode) {
+      state.mode = mode;
+      for (const option of ["link", "upload"]) {
+        const selected = mode === option;
+        const button = $("tab-" + option);
+        button.classList.toggle("active", selected);
+        button.setAttribute("aria-pressed", String(selected));
+        $("pane-" + option).classList.toggle("hidden", !selected);
+      }
+      const upload = mode === "upload";
+      $("reference").disabled = upload;
+      $("upload-file").disabled = !upload;
+      $("track-btn").classList.toggle("hidden", upload);
+      updateTransferButtons();
+    }
+    function pastePackReference(event) {
+      const clipboard = event.clipboardData?.getData("text/plain") || "";
+      const links = findPackLinks(clipboard);
+      if (!links.length) return;
+      event.preventDefault();
+      $("reference").value = links.length > 1 ? clipboard.trim().replace(/[\\r\\n\\u2028\\u2029]+/g, " ") : links[0].link;
+      updatePackReference();
+    }
+
+    function destinationInput() {
+      const receiver = currentReceiver();
+      if (!receiver) throw new Error("Choose a destination.");
+      const target = receiver.category === "publish" ? $("target").value.trim() : "";
+      if (receiver.category === "publish" && !target) throw new Error("Enter a destination target.");
+      return { receiver: receiver.id, target };
+    }
+
+    function linkInput() {
+      const reference = $("reference").value.trim();
+      if (!reference) throw new Error("Enter a pack link or ID.");
+      const source = $("source").value;
+      const links = findPackLinks(reference);
+      if (links.length > 1) throw new Error(multipleLinksMessage);
+      return { source, reference: links[0]?.source === source ? links[0].link : reference };
+    }
+
+    async function runFormOperation(message, work) {
+      if (state.busy || !transferIsAvailable() || !$("convert-form").reportValidity()) return;
+      const active = document.activeElement;
+      state.busy = true;
+      $("result-previous").hidden = false;
+      const controls = ["transfer-fields", "tab-link", "tab-upload"];
+      for (const id of controls) $(id).disabled = true;
+      setStatus(message);
+      try {
+        await work();
+      } catch (err) {
+        showRequestError(err);
+      } finally {
+        state.busy = false;
+        $("upload-progress").hidden = true;
+        for (const id of controls) $(id).disabled = false;
+        if (active && active !== document.body && document.activeElement === document.body && canTransfer()) active.focus();
+      }
+    }
+
+    function convertPack(event) {
+      event.preventDefault();
+      const publish = currentReceiver()?.category === "publish";
+      const message = publish ? "Publishing sticker pack…" : "Preparing sticker export…";
+      const fallback = publish
+        ? "Publishing could not be confirmed. Check the destination before trying again."
+        : "Couldn't complete the export. Check your connection and try again.";
+      return runFormOperation(state.mode === "upload" ? "Uploading file…" : message, async () => {
+        const destination = destinationInput();
+        const title = $("title").value.trim();
         let data;
         if (state.mode === "upload") {
           const file = $("upload-file").files[0];
           if (!file) throw new Error("Choose a sticker file or pack archive first.");
+          const progress = $("upload-progress");
+          const revision = state.sessionRevision;
+          progress.setAttribute("aria-label", "Uploading file");
+          progress.removeAttribute("value");
+          progress.hidden = false;
           const params = new URLSearchParams({
             filename: file.name,
             source: $("upload-source").value,
-            receiver: $("receiver").value,
-            target: $("target").value.trim(),
-            title: $("title").value.trim(),
+            ...destination,
+            title,
           });
           data = await apiJson("/api/upload?" + params.toString(), {
             method: "POST",
             headers: { "Content-Type": "application/octet-stream" },
             body: file,
-          }, "Upload failed.");
+            publishing: publish,
+            uploadProgress(value) {
+              if (revision !== state.sessionRevision) return;
+              if (value === null) {
+                progress.removeAttribute("value");
+                progress.setAttribute("aria-label", message);
+                setStatus(message);
+              } else {
+                progress.value = value;
+              }
+            },
+          }, fallback);
         } else {
+          const input = { ...linkInput(), ...destination, title };
           data = await apiJson("/api/convert", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              source: $("source").value,
-              reference: $("reference").value.trim(),
-              receiver: $("receiver").value,
-              target: $("target").value.trim(),
-              title: $("title").value.trim(),
-            }),
-          }, "Conversion failed.");
+            body: JSON.stringify(input),
+            publishing: publish,
+          }, fallback);
         }
+        if (typeof data.title !== "string") throw new Error(fallback);
         renderResult(data);
-        setStatus(\`Ready: \${data.title} (\${data.sticker_count} stickers).\`);
-      } catch (err) {
-        setStatus(err.message, "error");
-      } finally {
-        $("convert-btn").disabled = false;
-      }
-    };
+        setStatus("");
+        $("result-title").focus();
+      });
+    }
 
-    $("track-btn").onclick = async () => {
-      $("track-btn").disabled = true;
-      setStatus("Adding tracked pack and running initial sync…");
-      try {
+    function trackPack() {
+      if (state.mode !== "link" || currentReceiver()?.tracking_issue) return;
+      return runTrackedOperation(() => runFormOperation("Tracking and checking the pack…", async () => {
         const data = await apiJson("/api/tracked", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            source: $("source").value,
-            reference: $("reference").value.trim(),
-            receiver: $("receiver").value,
-            target: $("target").value.trim(),
-          }),
+          body: JSON.stringify({ ...linkInput(), ...destinationInput() }),
         }, "Could not track pack.");
         if (data.export) renderResult(data.export);
-        setStatus(data.error ? \`Tracked, but sync failed: \${data.error}\` : "Pack is now tracked.", data.error ? "error" : "info");
-        await loadTracked();
-      } catch (err) {
-        setStatus(err.message, "error");
-      } finally {
-        $("track-btn").disabled = false;
-      }
-    };
+        if (data.busy) setStatus("Pack is already tracked and syncing.");
+        else if (data.repaired) setStatus("Restored downloads for " + data.tracked.title + ".");
+        else setStatus(data.error ? "Tracked, but sync failed: " + data.error : "Pack is now tracked.",
+          data.error ? "error" : "info");
+        await refreshTracked();
+      }));
+    }
 
-    $("sync-all-btn").onclick = async () => {
-      $("sync-all-btn").disabled = true;
-      setStatus("Checking all tracked packs…");
-      try {
-        const data = await apiJson("/api/tracked/sync-all", { method: "POST" }, "Sync all failed.");
-        setStatus(\`Checked \${data.checked} tracked pack(s): \${data.updated} updated, \${data.failed} failed.\`);
-        await loadTracked();
-      } catch (err) {
-        setStatus(err.message, "error");
-      } finally {
-        $("sync-all-btn").disabled = false;
+    const syncAll = () => runTrackedOperation(async () => {
+      if (!state.trackedCount) return;
+      setStatus("Checking all tracked packs…", "info", "tracked-status");
+      const data = await apiJson("/api/tracked/sync-all", { method: "POST" }, "Sync all failed.");
+      const label = data.checked === 1 ? "pack" : "packs";
+      const summary = [];
+      if (data.checked || (!data.in_progress && !data.duplicates)) {
+        const repaired = data.repaired || 0;
+        const repairs = repaired ? ", " + repaired + " repaired" : "";
+        summary.push(\`Checked \${data.checked} \${label}. \${data.updated - repaired} updated\${repairs}, \${data.failed} failed.\`);
       }
-    };
+      if (data.in_progress) {
+        summary.push(data.in_progress + (data.in_progress === 1 ? " pack" : " packs") + " already syncing.");
+      }
+      if (data.duplicates) {
+        summary.push("Skipped " + data.duplicates + (data.duplicates === 1 ? " duplicate rule." : " duplicate rules."));
+      }
+      setStatus(summary.join(" "), data.failed ? "error" : "info", "tracked-status");
+      await refreshTracked();
+    }, $("sync-all-btn"), "Syncing…");
 
+    if (accountPage) {
+      $("delete-account-btn").onclick = deleteAccount;
+    } else {
+      $("tab-link").onclick = () => setSourceMode("link");
+      $("retry-providers").onclick = refreshProviders;
+      $("retry-tracked").onclick = retryTracked;
+      $("tab-upload").onclick = () => setSourceMode("upload");
+      $("source").onchange = updateSourceUI;
+      $("reference").oninput = updatePackReference;
+      $("reference").onpaste = pastePackReference;
+      $("upload-file").onchange = updateUploadNote;
+      $("transfer-action").onchange = loadReceivers;
+      $("receiver").onchange = updateReceiverUI;
+      $("convert-form").onsubmit = convertPack;
+      $("track-btn").onclick = trackPack;
+      $("sync-all-btn").onclick = syncAll;
+    }
     renderSession();
-    Promise.all([loadProviders().catch((err) => setStatus(err.message, "error")), refreshTracked()]);
+    const verifySession = state.token
+      ? apiJson("/api/auth/me", {}, "Could not verify your account.")
+        .then(({ user }) => renderSession(user))
+        .catch((err) => showRequestError(err, "auth-status"))
+      : Promise.resolve();
+    accountPage ? verifySession : Promise.all([verifySession, refreshProviders(), refreshTracked()]);
   </script>
+</body>
+</html>
+`;
+}
+
+const DOWNLOAD_UNAVAILABLE_HTML = `${pageHead("Download unavailable · Sticker Fiesta")}
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <div class="logo" aria-hidden="true">SF</div>
+        <strong>Sticker Fiesta</strong>
+      </div>
+    </header>
+    <main class="card">
+      <h1>Download unavailable</h1>
+      <p>Use <strong>Sync now</strong> for a tracked pack, or export the pack again.</p>
+      <div class="actions"><a href="/" class="btn-primary">Open Sticker Fiesta</a></div>
+    </main>
+  </div>
 </body>
 </html>
 `;
@@ -872,6 +1569,22 @@ function send(response: ServerResponse, status: number, body: string | Uint8Arra
     "Cache-Control": "no-store",
     ...headers,
   }).end(body);
+}
+
+function downloadUnavailable(request: IncomingMessage, response: ServerResponse, error: string): void {
+  const weights = new Map<string, number>();
+  for (const range of request.headers.accept?.split(",") ?? []) {
+    const [type, ...parameters] = range.toLowerCase().split(";").map((part) => part.trim());
+    const quality = parameters.find((parameter) => parameter.startsWith("q="));
+    const weight = quality === undefined ? 1 : Number(quality.slice(2));
+    if (weight > 0 && weight <= 1) weights.set(type, Math.max(weights.get(type) ?? 0, weight));
+  }
+  const headers = { Vary: "Accept", "Referrer-Policy": "no-referrer" };
+  if ((weights.get("text/html") ?? 0) > (weights.get("application/json") ?? 0)) {
+    send(response, 404, DOWNLOAD_UNAVAILABLE_HTML, "text/html; charset=utf-8", headers);
+  } else {
+    send(response, 404, JSON.stringify({ error }), "application/json; charset=utf-8", headers);
+  }
 }
 
 function originAllowed(request: IncomingMessage): boolean {
@@ -890,11 +1603,16 @@ function originAllowed(request: IncomingMessage): boolean {
   }
 }
 
-async function readBody(request: IncomingMessage, limit: number): Promise<Buffer> {
+function declaredBodyLength(request: IncomingMessage, limit: number): number {
   const rawLength = request.headers["content-length"];
   if (!rawLength || !/^\d+$/.test(rawLength)) throw new TransferError("Missing Content-Length header.");
   const length = Number(rawLength);
   if (length > limit) throw new TransferError(`Request body exceeds ${limit} bytes.`);
+  return length;
+}
+
+async function readBody(request: IncomingMessage, limit: number): Promise<Buffer> {
+  const length = declaredBodyLength(request, limit);
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(chunk as Buffer);
   return Buffer.concat(chunks, length);
@@ -916,19 +1634,28 @@ function text(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value.trim() || fallback : fallback;
 }
 
-function download(response: ServerResponse, name: string, bytes: Uint8Array): void {
-  const type = name.endsWith(".zip") ? "application/zip" : "application/octet-stream";
+async function download(response: ServerResponse, name: string, body: AsyncIterable<Uint8Array> | undefined,
+  length?: number): Promise<void> {
+  const type = name.endsWith(".stickerfiesta") ? STICKER_FIESTA_PACK_MIME
+    : name.endsWith(".zip") ? "application/zip" : "application/octet-stream";
   const ascii = name.replace(/[^ -~]|["\\]/g, "_");
-  send(response, 200, bytes, type, {
+  response.writeHead(200, {
+    "Content-Type": type,
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    ...(length === undefined ? {} : { "Content-Length": length }),
     "Content-Disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()]/g,
       (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)}`,
   });
+  if (body) await pipeline(body, response);
+  else response.end();
 }
 
 export interface WebServerDeps {
   host?: string;
   requireAuth?: boolean;
-  botActive?: boolean;
+  syncIntervalMinutes?: number;
   fetchBotUsername?: () => Promise<string>;
   fetchStickerSet?: (name: string) => Promise<RawTelegramStickerSet>;
   fetchStickerFile?: (fileId: string) => Promise<Buffer>;
@@ -961,18 +1688,39 @@ async function handleRequest(store: FiestaStore, request: IncomingMessage, respo
   }
   const url = new URL(request.url ?? "/", "http://localhost");
   const path = url.pathname;
+  if (path === "/privacy" && (method === "GET" || method === "HEAD")) {
+    const policy = await readFile(new URL("../assets/privacy/PrivacyPolicy.html", import.meta.url));
+    return send(response, 200, policy, "text/html; charset=utf-8", {
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+    });
+  }
+  const fileMatch = /^\/api\/exports\/([\w-]{16,64})\/file\/([^/]+)$/.exec(path);
+  const bundleMatch = /^\/api\/exports\/([\w-]{16,64})\/bundle\.zip$/.exec(path);
+  const downloadMetadata = method === "HEAD" && Boolean(fileMatch || bundleMatch);
   const protectedRoute = path === "/api/convert" || path === "/api/upload" ||
     path === "/api/tracked" || path.startsWith("/api/tracked/");
-  if (protectedRoute && (requireAuth || request.headers.authorization !== undefined) &&
-      !store.getAuthSession(bearerToken(request))) {
-    return json(401, { error: "Sign in with Telegram first." });
+  const sessionRequired = protectedRoute && (requireAuth || request.headers.authorization !== undefined);
+  const session = sessionRequired ? store.getAuthSession(bearerToken(request)) : null;
+  const signInRequired = () => json(401, { error: "Sign in with Telegram first." });
+  if (sessionRequired && !session) return signInRequired();
+  const ownerId = session?.user.id;
+  const scope = ownerId === undefined ? { chatId: "" } : { accountId: ownerId };
+  async function withSession(work: () => void | Promise<void>) {
+    if (!session) return work();
+    if (await store.withAuthSession(session, work) === null) return signInRequired();
   }
-  if (method === "GET") {
-    if (path === "/" || path === "/index.html") {
-      send(response, 200, INDEX_HTML, "text/html; charset=utf-8");
+  if (method === "GET" || downloadMetadata) {
+    if (path === "/" || path === "/index.html" || path === "/account") {
+      const html = renderWebPage(requireAuth, path === "/account", deps.syncIntervalMinutes);
+      send(response, 200, html, "text/html; charset=utf-8");
       return;
     }
     if (path === "/api/health") return json(200, { ok: true });
+    if (path === "/api/ready") {
+      const recentPoll = store.hasRecentTelegramPoll();
+      const ready = !requireAuth || recentPoll;
+      return json(ready ? 200 : 503, { ok: ready, telegram_poll_recent: recentPoll });
+    }
     if (path === "/api/providers") return json(200, providersPayload());
     if (path === "/api/auth/telegram/poll") {
       const nonce = (url.searchParams.get("nonce") ?? "").trim();
@@ -1002,32 +1750,51 @@ async function handleRequest(store: FiestaStore, request: IncomingMessage, respo
       return send(response, 200, data, "application/octet-stream");
     }
     if (path === "/api/tracked") {
-      return json(200, { items: store.listTracked().map((item) => serializeTracked(store, item)) });
+      return json(200, { items: store.listTracked(scope).map((item) => serializeTracked(store, item)) });
     }
-    const fileMatch = /^\/api\/exports\/([\w-]{16,64})\/file\/([^/]+)$/.exec(path);
     if (fileMatch) {
-      const file = store.getExportFile(fileMatch[1], decodeURIComponent(fileMatch[2]));
-      if (!file) return json(404, { error: "Export file not found." });
-      return download(response, file.download_name, await readFile(file.path));
+      const missing = () => downloadUnavailable(request, response, "Export file not found.");
+      let filename: string;
+      try {
+        filename = decodeURIComponent(fileMatch[2]);
+      } catch {
+        return missing();
+      }
+      const file = await store.getExportFile(fileMatch[1], filename);
+      if (!file) return missing();
+      const handle = await open(file.path, "r").catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+        return null;
+      });
+      if (!handle) return missing();
+      try {
+        const info = await handle.stat();
+        if (!info.isFile() || info.size !== file.size) return missing();
+        const body = downloadMetadata ? undefined : handle.createReadStream();
+        return await download(response, file.download_name, body, info.size);
+      } finally {
+        await handle.close();
+      }
     }
-    const bundleMatch = /^\/api\/exports\/([\w-]{16,64})\/bundle\.zip$/.exec(path);
     if (bundleMatch) {
-      const bundle = store.bundleExportZip(bundleMatch[1]);
-      if (!bundle) return json(404, { error: "Export bundle not found." });
-      return download(response, ...bundle);
+      const bundle = await store.bundleExportZip(bundleMatch[1]);
+      if (!bundle) return downloadUnavailable(request, response, "Export bundle not found.");
+      const [name, body] = bundle;
+      return download(response, name, downloadMetadata ? undefined : body);
     }
     const previewMatch = /^\/api\/exports\/([\w-]{16,64})\/preview\/(\d{1,3})\.png$/.exec(path);
     if (previewMatch) {
       const preview = store.getPreview(previewMatch[1], Number(previewMatch[2]));
-      if (!preview) return json(404, { error: "Preview not found." });
-      return send(response, 200, await readFile(preview), "image/png");
+      const data = preview ? await readFile(preview).catch(() => null) : null;
+      if (!data?.length) return json(404, { error: "Preview not found." });
+      return send(response, 200, data, "image/png");
     }
   }
 
   if (method === "POST") {
     if (path === "/api/auth/telegram/start") {
-      if (deps.botActive === false) {
-        return json(503, { error: "Telegram sign-in requires bot polling. Run sticker-fiesta serve to enable it." });
+      if (!store.hasRecentTelegramPoll()) {
+        return json(503, { error: "Telegram sign-in requires an active bot. Run sticker-fiesta serve or start sticker-fiesta telegram-bot with the same data directory." });
       }
       const botUsername = await resolveBotUsername(store, deps);
       const challenge = store.createAuthChallenge();
@@ -1043,6 +1810,12 @@ async function handleRequest(store: FiestaStore, request: IncomingMessage, respo
       if (token) store.revokeAuthSession(token);
       return json(200, { ok: true });
     }
+    if (path === "/api/auth/telegram/cancel") {
+      const nonce = text((await readJson(request)).nonce);
+      if (!nonce) return json(400, { error: "Missing login nonce." });
+      store.cancelAuthChallenge(nonce);
+      return json(200, { ok: true });
+    }
     if (path === "/api/convert" || path === "/api/tracked") {
       const input = await readJson(request);
       const source = text(input.source, "telegram");
@@ -1056,13 +1829,16 @@ async function handleRequest(store: FiestaStore, request: IncomingMessage, respo
       if (source === "whatsapp" && !/^https?:\/\//i.test(reference)) {
         throw new TransferError("Enter a WhatsApp pack link or upload a file.");
       }
-      if (path === "/api/convert") {
-        const record = await store.convertAndStore(source, reference, receiver, { target, title: text(input.title) });
-        return json(200, serializeExport(store, record));
-      }
-      const item = store.addTracked(source, reference, receiver, { target });
-      const result = await store.syncTracked(item.id);
-      return json(200, { ...serializeSync(store, result), error: result.error });
+      return withSession(async () => {
+        if (path === "/api/convert") {
+          const record = await store.convertAndStore(source, reference, receiver, { target, title: text(input.title), ownerId });
+          return json(200, serializeExport(store, record));
+        }
+        const chatId = ownerId === undefined ? "" : `web:${ownerId}`;
+        const item = store.addTracked(source, reference, receiver, { target, chatId });
+        const result = await store.syncTracked(item.id);
+        return json(200, { ...serializeSync(store, result), error: result.error });
+      });
     }
     if (path === "/api/upload") {
       const source = text(url.searchParams.get("source"), "files");
@@ -1074,40 +1850,61 @@ async function handleRequest(store: FiestaStore, request: IncomingMessage, respo
       if (!filename || filename === "." || filename === ".." || /[\\\x00]/.test(filename)) {
         throw new TransferError("Invalid upload filename.");
       }
-      const payload = await readBody(request, MAX_PACK_BYTES);
-      if (!payload.length) throw new TransferError("Uploaded file is empty.");
+      if (!declaredBodyLength(request, MAX_PACK_BYTES)) throw new TransferError("Uploaded file is empty.");
       const temporary = await mkdtemp(join(tmpdir(), "sf-upload-"));
       try {
         const uploadPath = join(temporary, filename);
-        await writeFile(uploadPath, payload);
-        const record = await store.convertAndStore(source, uploadPath, text(url.searchParams.get("receiver"), "whatsapp"), {
-          target: text(url.searchParams.get("target")), title: text(url.searchParams.get("title")),
+        await pipeline(request, createWriteStream(uploadPath, { flags: "wx" }));
+        return await withSession(async () => {
+          const record = await store.convertAndStore(source, uploadPath, text(url.searchParams.get("receiver"), "whatsapp"), {
+            target: text(url.searchParams.get("target")), title: text(url.searchParams.get("title")), ownerId,
+          });
+          return json(200, serializeExport(store, record));
         });
-        return json(200, serializeExport(store, record));
       } finally {
         await rm(temporary, { recursive: true, force: true });
       }
     }
     if (path === "/api/tracked/sync-all") {
-      const results = await store.syncAll();
+      const results = await store.syncAll(scope);
+      const inProgress = results.filter((item) => item.busy).length;
+      const duplicates = results.filter((item) => item.duplicateOf).length;
+      const repaired = results.filter((item) => item.repaired).length;
       return json(200, {
-        checked: results.length,
+        checked: results.length - inProgress - duplicates,
         updated: results.filter((item) => item.changed).length,
-        failed: results.filter((item) => item.error).length,
+        failed: results.filter((item) => item.error && !item.busy && !item.duplicateOf).length,
+        ...(repaired ? { repaired } : {}),
+        ...(inProgress ? { in_progress: inProgress } : {}),
+        ...(duplicates ? { duplicates } : {}),
       });
     }
     const sync = /^\/api\/tracked\/(\d+)\/sync$/.exec(path);
     if (sync) {
+      if (!store.getTracked(Number(sync[1]), scope)) return json(404, { error: "Tracked pack not found." });
       const result = await store.syncTracked(Number(sync[1]));
+      if (result.busy) return json(409, { error: result.error, busy: true });
+      if (result.duplicateOf) return json(409, { error: result.error, duplicate_of: result.duplicateOf });
       return result.error ? json(502, { error: result.error }) : json(200, serializeSync(store, result));
     }
   }
 
   if (method === "DELETE") {
+    if (path === "/api/auth/account") {
+      const result = store.deleteAccount(bearerToken(request));
+      if (result === "unauthorized") return signInRequired();
+      if (result === "active") {
+        return json(409, { error: "Wait for your active pack transfers to finish, then try again." });
+      }
+      return json(200, { deleted: true });
+    }
     const match = /^\/api\/tracked\/(\d+)$/.exec(path);
     if (match) {
-      return store.removeTracked(Number(match[1])) ? json(200, { deleted: true })
-        : json(404, { error: "Tracked pack not found." });
+      const result = store.removeTracked(Number(match[1]), scope);
+      if (result === "busy") {
+        return json(409, { error: "Wait for this pack to finish syncing, then try removing it again." });
+      }
+      return result === "removed" ? json(200, { deleted: true }) : json(404, { error: "Tracked pack not found." });
     }
   }
   json(404, { error: "Not found." });
@@ -1119,13 +1916,16 @@ export function createWebServer(store: FiestaStore, deps: WebServerDeps = {}): S
   const server = createServer((request, response) => {
     const address = server.address();
     const nonLoopback = address !== null && typeof address !== "string" && !LOOPBACK_HOSTS.has(address.address);
-    void handleRequest(store, request, response, deps, authRequired || nonLoopback).catch((error: unknown) => {
+    const directLocalRequest = LOOPBACK_AUTHORITY.test(request.headers.host ?? "") &&
+      !PROXY_HEADERS.some((header) => request.headers[header] !== undefined);
+    void handleRequest(store, request, response, deps, authRequired || nonLoopback || !directLocalRequest).catch((error: unknown) => {
       if (response.headersSent) {
         response.destroy();
         return;
       }
-      const message = error instanceof TransferError ? error.message : "Request failed.";
-      send(response, 400, JSON.stringify({ error: message }), "application/json; charset=utf-8");
+      const expected = error instanceof TransferError;
+      const message = expected ? error.message : "Request failed.";
+      send(response, expected ? 400 : 500, JSON.stringify({ error: message }), "application/json; charset=utf-8");
     });
   });
   return server;
@@ -1143,7 +1943,7 @@ export async function serveWebApp(dataDir: string, {
   const controller = new AbortController();
   const { signal } = controller;
   const shutdown = onShutdown(controller);
-  const server = createWebServer(store, { host, requireAuth, botActive: withTelegramBot });
+  const server = createWebServer(store, { host, requireAuth: requireAuth ?? withTelegramBot, syncIntervalMinutes });
   const background: Promise<void>[] = [];
   try {
     server.listen(port, host);
@@ -1154,13 +1954,14 @@ export async function serveWebApp(dataDir: string, {
     console.log(`Sticker Fiesta web app listening on http://${displayHost}:${address.port}`);
     if (client) {
       try {
-        const me = await client.call("getMe", { method: "GET" }) as { username?: string } | null;
+        const me = await client.call("getMe", { method: "GET", signal }) as { username?: string } | null;
         if (typeof me?.username === "string" && /^[a-zA-Z0-9_]+$/.test(me.username)) {
           store.setState("telegram_bot_username", me.username);
         }
       } catch {
-        console.warn("Could not read Telegram bot username on startup.");
+        if (!signal.aborted) console.warn("Could not read Telegram bot username on startup.");
       }
+      if (signal.aborted) return shutdown.exitCode();
       background.push(startBotLoop(new StickerFiestaBot(store, client, { allowedUsers }), {
         signal, checkIntervalMinutes: syncIntervalMinutes || 60,
       }));
@@ -1169,7 +1970,7 @@ export async function serveWebApp(dataDir: string, {
     background.push(runSyncLoop(async () => {
       for (const item of store.listTracked()) {
         if (signal.aborted) break;
-        if (!item.chat_id && store.getTracked(item.id)) await store.syncTracked(item.id);
+        if ((!item.chat_id || item.chat_id.startsWith("web:")) && store.getTracked(item.id)) await store.syncTracked(item.id);
       }
     }, syncIntervalMinutes, signal));
     if (!signal.aborted) await once(signal, "abort");

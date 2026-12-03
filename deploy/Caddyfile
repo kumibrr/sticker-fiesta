@@ -1,0 +1,3 @@
+https://{$STICKER_FIESTA_HOST} {
+	reverse_proxy server:8765
+}

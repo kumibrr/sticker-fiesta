@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+  <title>Sticker Fiesta Privacy Policy</title>
+  <style>
+    body {
+      margin: 0;
+      background: Canvas;
+      color: CanvasText;
+      font: 1rem/1.6 system-ui, sans-serif;
+    }
+    main { max-width: 46rem; margin: auto; padding: 1.5rem 1.25rem 3rem; }
+    h1 { font-size: 1.9rem; line-height: 1.2; margin: 0; }
+    h2 { font-size: 1.25rem; line-height: 1.3; margin: 1.75rem 0 0.5rem; }
+    p { margin: 0 0 0.85rem; }
+    .date { margin: 0.5rem 0 1.25rem; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Sticker Fiesta Privacy Policy</h1>
+    <p class="date">Updated December 3, 2026</p>
+    <p>Sticker Fiesta moves sticker packs between apps. The mobile app has no analytics, advertising SDKs, or crash reporting. It stores your library on your device and sends data to the configured server when you use a server-backed action.</p>
+
+    <h2>Data on your device</h2>
+    <p>Sticker Fiesta saves imported and synced packs on your device. If you connect a Telegram account, it saves the Sticker Fiesta session token in the iPhone Keychain or in private Android app storage with backups disabled. The web app stores the token for its browser session. The Telegram bot’s credential stays on the server.</p>
+    <p>On iPhone, adding a part to WhatsApp shares the part on a local pasteboard that expires after 60 seconds. On Android, a permission-restricted content provider supplies the part to WhatsApp. If you add a pack to Messages, Sticker Fiesta copies it to the private App Group shared with its Messages extension.</p>
+
+    <h2>Data sent to the server and providers</h2>
+    <p>When you approve a Telegram sign-in, the bot gives your Sticker Fiesta server your user ID, name, and Telegram username if available. The server uses this information to create your session and identify the packs and exports associated with your account. The server requests sticker metadata and artwork from Telegram when you import or sync Telegram sets.</p>
+    <p>For a server-backed import, the server receives the provider and the link or reference you enter. That reference can include a pack ID, Discord server ID, or a Signal share link containing a pack key. The mobile app tries public WhatsApp pack links directly with WhatsApp before using the configured server.</p>
+    <p>When you approve conversion of a file, Sticker Fiesta sends the full file to the server you see in the confirmation. A chat-export ZIP can include messages and other media. For a server-backed <strong>Send to…</strong> action, the server receives the pack artwork, metadata, and destination. If you publish, the destination provider receives the content and details it needs to publish the pack.</p>
+    <p>When you send a sticker or link to a Sticker Fiesta Telegram bot, the bot uses the chat ID and pack reference to deliver the export. For tracked packs it stores the reference and the chat that receives updates. If an operator separately runs a WhatsApp Business bot or inbox, contact that operator about how it handles messages and transfers on that service.</p>
+
+    <h2>Retention and deletion</h2>
+    <p>Sign out to revoke the current session on a reachable server. Server sessions expire after 30 days. The standard Sticker Fiesta server keeps tracked packs and saved exports until they are removed, the associated account is deleted, or the operator clears them. The server removes the temporary archive it used for conversion after processing. The operator controls the server’s logs, backups, and any additional retention settings.</p>
+    <p>To delete your account, sign in and open <strong>Settings → Telegram account → Delete account</strong> on iPhone or Android. You can also sign in on the <code>/account</code> page of your Sticker Fiesta server and select <strong>Delete account</strong>.</p>
+    <p>Deletion revokes your server sign-ins and removes the tracked packs, conversion exports, and previews linked to your account. You can remove copies on your device or in other providers separately. Contact your server operator to identify older exports that were saved without an account or to ask about server backups.</p>
+
+    <h2>Contact</h2>
+    <p>Contact your Sticker Fiesta server operator for questions about data held on that server. For questions about the app, use the support contact listed for Sticker Fiesta.</p>
+  </main>
+</body>
+</html>

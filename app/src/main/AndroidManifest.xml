@@ -7,6 +7,7 @@
     <queries>
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
+        <provider android:authorities="com.whatsapp.provider.sticker_whitelist_check;com.whatsapp.w4b.provider.sticker_whitelist_check" />
     </queries>
 
     <application
@@ -40,6 +41,7 @@
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/vnd.stickerfiesta.pack+json" />
             </intent-filter>

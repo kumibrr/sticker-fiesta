@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { multipart } from "./http.ts";
 import type { RequestOptions } from "./http.ts";
+import { splitPack } from "./media.ts";
 import { TransferError } from "./model.ts";
 import { getTelegramToken, telegramCall } from "./providers/telegram.ts";
 import { detectSource, PROVIDERS, RECEIVER_CATALOG } from "./registry.ts";
@@ -12,7 +13,8 @@ const POLL_TIMEOUT_SECONDS = 25;
 const MAX_BOT_UPLOAD_BYTES = 49 * 1024 * 1024;
 const HELP_TEXT = `Sticker Fiesta Bot
 
-• Forward a Telegram sticker or paste a pack link to get WhatsApp .wastickers files.
+• Forward a Telegram sticker or paste a pack link to export for WhatsApp.
+• /export mobile [link_or_set] — get one collection file for Sticker Fiesta. Also works as a reply to a Telegram sticker.
 • /export <provider> [link_or_set] [target] — export a pack or reply to a sticker with /export signal.
 • /track [link_or_set] [provider] [target] — track a pack and receive updates automatically.
 • /sync — check tracked packs now.
@@ -20,7 +22,7 @@ const HELP_TEXT = `Sticker Fiesta Bot
 • /untrack <id> — stop tracking a pack.
 • /providers — list supported destinations.
 
-Open .wastickers in Sticker Maker Studio (iOS) or Sticker Maker (Android) to add them to WhatsApp. Packs over 30 stickers are split into numbered parts.`;
+Open .wastickers in Sticker Maker Studio (iOS) or Sticker Maker (Android) to add them to WhatsApp. For more than 30 stickers, open the combined ZIP in Sticker Fiesta to restore the collection. Unzip it to use the numbered parts with Sticker Maker. If the combined ZIP exceeds the upload limit, the bot sends the parts that fit.`;
 
 type ChatId = number | string;
 interface TelegramMessage {
@@ -38,7 +40,7 @@ export interface TelegramUpdate {
 }
 
 export interface BotClient {
-  getUpdates(offset?: number, timeout?: number): TelegramUpdate[] | Promise<TelegramUpdate[]>;
+  getUpdates(offset?: number, timeout?: number, signal?: AbortSignal): TelegramUpdate[] | Promise<TelegramUpdate[]>;
   sendMessage(chatId: ChatId, text: string, replyTo?: number): unknown;
   sendDocument(chatId: ChatId, filename: string, data: Buffer, caption?: string, replyTo?: number): unknown;
 }
@@ -83,10 +85,10 @@ export class TelegramBotClient implements BotClient {
     return telegramCall(this.token, action, options);
   }
 
-  async getUpdates(offset = 0, timeout = POLL_TIMEOUT_SECONDS): Promise<TelegramUpdate[]> {
+  async getUpdates(offset = 0, timeout = POLL_TIMEOUT_SECONDS, signal?: AbortSignal): Promise<TelegramUpdate[]> {
     const query: Record<string, number | string> = { timeout, allowed_updates: '["message"]' };
     if (offset > 0) query.offset = offset;
-    const result = await this.call("getUpdates", { query, timeoutMs: (timeout + 15) * 1000 });
+    const result = await this.call("getUpdates", { query, timeoutMs: (timeout + 15) * 1000, signal });
     return Array.isArray(result) ? result : [];
   }
 
@@ -124,7 +126,6 @@ function validReceiver(name: string): boolean {
 export class StickerFiestaBot {
   readonly store: FiestaStore;
   readonly client: BotClient;
-  private readonly notifying = new Set<number>();
   private readonly allowedUsers: ReadonlySet<number>;
   private readonly defaultReceiver: string;
 
@@ -136,6 +137,21 @@ export class StickerFiestaBot {
     this.client = client;
     this.allowedUsers = new Set(allowedUsers);
     this.defaultReceiver = defaultReceiver;
+  }
+
+  private async bundleForTelegram(record: ExportRecord): Promise<[string, Buffer] | null> {
+    if (record.files.reduce((sum, file) => sum + file.size, 0) >= MAX_BOT_UPLOAD_BYTES) return null;
+    const bundle = await this.store.bundleExportZip(record.token);
+    if (!bundle) return null;
+    const [filename, stream] = bundle;
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for await (const chunk of stream) {
+      size += chunk.length;
+      if (size > MAX_BOT_UPLOAD_BYTES) return null;
+      chunks.push(chunk);
+    }
+    return [filename, Buffer.concat(chunks, size)];
   }
 
   private async deliverExport(chatId: ChatId, record: ExportRecord, prefix = "", replyTo?: number,
@@ -150,7 +166,21 @@ export class StickerFiestaBot {
       return false;
     }
     const total = record.files.length;
-    const parts = JSON.parse(tracked?.last_notified_parts ?? "{}") as Partial<Record<number, TrackedPartStatus>>;
+    const whatsappParts = record.receiver === "whatsapp" && total > 1
+      ? splitPack(Array.from({ length: record.sticker_count })) : [];
+    const stickerTotal = `${record.sticker_count} ${record.sticker_count === 1 ? "sticker" : "stickers"}`;
+    const parts = JSON.parse(tracked?.last_notified_parts ?? "{}") as Partial<Record<number | "bundle", TrackedPartStatus>>;
+    if (parts.bundle === "sent") return true;
+    if (whatsappParts.length === total && total > 1 && Object.keys(parts).length === 0) {
+      const bundle = await this.bundleForTelegram(record);
+      if (bundle) {
+        const [filename, data] = bundle;
+        const caption = `${prefix}${record.title} (${stickerTotal} · ${total} parts)\n` +
+          "Open the ZIP in Sticker Fiesta to restore the whole collection. For Sticker Maker, unzip it and add each numbered part in WhatsApp.";
+        await this.client.sendDocument(chatId, filename, data, caption, replyTo);
+        return !tracked || this.store.recordTrackedPartStatus(tracked.id, record.token, "bundle", "sent");
+      }
+    }
     let complete = true;
     for (const [index, file] of record.files.entries()) {
       if (parts[index] === "sent") continue;
@@ -164,10 +194,14 @@ export class StickerFiestaBot {
       }
       const data = await readFile(file.path);
       const part = total > 1 ? `Part ${index + 1}/${total} · ` : "";
+      const partCount = whatsappParts.length === total ? whatsappParts[index].length : 0;
+      const whatsappCount = partCount ? `${partCount} of ${stickerTotal}` : `${stickerTotal} total`;
+      const wholeCollection = record.receiver === "whatsapp" && total > 1 && index === 0 && !tracked
+        ? "\nTo get one file for Sticker Fiesta, send /export mobile with the pack link or reply to the original sticker." : "";
       const caption = record.receiver === "whatsapp"
-        ? `${prefix}${record.title} (${part}${record.sticker_count} stickers total)\nOpen in Sticker Maker Studio (iOS) or Sticker Maker (Android) → Add to WhatsApp.`
+        ? `${prefix}${record.title} (${part}${whatsappCount})\nOpen in Sticker Maker Studio (iOS) or Sticker Maker (Android) → Add to WhatsApp.${wholeCollection}`
         : record.receiver === "mobile"
-          ? `${prefix}${record.title} (${record.sticker_count} stickers total)\nOpen in Sticker Fiesta (iPhone/Android) → Add to WhatsApp.`
+          ? `${prefix}${record.title} (${stickerTotal} total)\nOpen in Sticker Fiesta (iPhone/Android) → Add to WhatsApp.`
           : `${prefix}${record.title} — ${part}${record.receiver} export (${record.sticker_count} stickers).`;
       await this.client.sendDocument(chatId, file.download_name, data, caption, index === 0 ? replyTo : undefined);
       if (tracked && !this.store.recordTrackedPartStatus(tracked.id, record.token, index, "sent")) return false;
@@ -177,18 +211,9 @@ export class StickerFiestaBot {
 
   private async notifyTracked(chatId: ChatId, result: SyncResult, prefix: string, replyTo?: number): Promise<boolean> {
     const { export: record, tracked: { id } } = result;
-    if (result.error || !record || this.notifying.has(id)) return false;
-    const current = this.store.getTracked(id);
-    if (!current || current.chat_id !== String(chatId) || current.last_export_token !== record.token ||
-        current.last_notified_digest === current.last_digest) return false;
-    this.notifying.add(id);
-    try {
-      if (!await this.deliverExport(chatId, record, prefix, replyTo, current)) return false;
-      this.store.markTrackedNotified(id, record.token);
-      return true;
-    } finally {
-      this.notifying.delete(id);
-    }
+    if (result.error || !record) return false;
+    return this.store.deliverTracked(id, String(chatId), record.token,
+      (current, latest) => this.deliverExport(chatId, latest, prefix, replyTo, current));
   }
 
   async handleUpdate(update: TelegramUpdate): Promise<void> {
@@ -228,7 +253,9 @@ export class StickerFiestaBot {
   private async exportPack(chatId: ChatId, source: string, reference: string, receiver: string, target: string,
     replyTo?: number): Promise<void> {
     await this.client.sendMessage(chatId, `Converting ${reference} for ${receiver}…`, replyTo);
-    const record = await this.store.convertAndStore(source, reference, receiver, { target, generatePreviews: false });
+    const id = Number(chatId);
+    const ownerId = Number.isSafeInteger(id) && id > 0 ? id : undefined;
+    const record = await this.store.convertAndStore(source, reference, receiver, { target, generatePreviews: false, ownerId });
     await this.deliverExport(chatId, record, "", replyTo);
   }
 
@@ -312,7 +339,8 @@ export class StickerFiestaBot {
         const item = this.store.addTracked(source, reference, receiver, { ...scope, target: options.slice(1).join(" ") });
         await send(`Tracking #${item.id}: ${reference} → ${receiver}. Checking now…`);
         const result = await this.store.syncTracked(item.id, { generatePreviews: false });
-        if (result.error) await send(`Initial sync failed: ${result.error}`);
+        if (result.busy) await send("This pack is already tracked and syncing.");
+        else if (result.error) await send(`Initial sync failed: ${result.error}`);
         else await this.notifyTracked(chatId, result, `[Tracked #${item.id}] `, replyTo);
         return;
       }
@@ -334,23 +362,44 @@ export class StickerFiestaBot {
           return;
         }
         let updated = 0;
+        let repaired = 0;
         let errors = 0;
+        let inProgress = 0;
+        let duplicates = 0;
         for (const result of results) {
           const { id, reference } = result.tracked;
-          if (result.error) {
+          if (result.busy) {
+            inProgress += 1;
+          } else if (result.duplicateOf) {
+            duplicates += 1;
+          } else if (result.error) {
             errors += 1;
             await this.client.sendMessage(chatId, `#${id} (${reference}) failed: ${result.error}`);
           } else {
+            if (result.repaired) repaired += 1;
             try {
-              if (await this.notifyTracked(chatId, result, `[Updated #${id}] `)) updated += 1;
+              const label = result.repaired ? "Restored" : "Updated";
+              if (await this.notifyTracked(chatId, result, `[${label} #${id}] `) && !result.repaired) updated += 1;
             } catch {
               errors += 1;
               await this.client.sendMessage(chatId, `Could not deliver tracked pack #${id}. It will retry on the next sync.`);
             }
           }
         }
-        const failures = errors ? `, ${errors} failed` : "";
-        await send(`Checked ${results.length} tracked pack(s): ${updated} updated${failures}.`);
+        const checked = results.length - inProgress - duplicates;
+        const summary = [];
+        if (checked) {
+          const repairs = repaired ? `, ${repaired} repaired` : "";
+          const failures = errors ? `, ${errors} failed` : "";
+          summary.push(`Checked ${checked} tracked ${checked === 1 ? "pack" : "packs"}: ${updated} updated${repairs}${failures}.`);
+        }
+        if (inProgress) {
+          summary.push(`${inProgress} ${inProgress === 1 ? "pack" : "packs"} already syncing.`);
+        }
+        if (duplicates) {
+          summary.push(`Skipped ${duplicates} duplicate ${duplicates === 1 ? "rule" : "rules"}.`);
+        }
+        await send(summary.join(" "));
         return;
       }
       case "/untrack": {
@@ -359,8 +408,13 @@ export class StickerFiestaBot {
           await send("Usage: /untrack <id> (see IDs with /list)");
           return;
         }
-        await send(this.store.removeTracked(id, scope) ? `Stopped tracking pack #${id}.`
-          : `Tracked pack #${id} was not found in this chat.`);
+        const result = this.store.removeTracked(id, scope);
+        if (result === "busy") {
+          await send(`Wait for this pack to finish syncing, then try /untrack ${id} again.`);
+        } else {
+          await send(result === "removed" ? `Stopped tracking pack #${id}.`
+            : `Tracked pack #${id} was not found in this chat.`);
+        }
         return;
       }
       default:
@@ -371,13 +425,14 @@ export class StickerFiestaBot {
   async checkAllAndNotify(): Promise<SyncResult[]> {
     const results: SyncResult[] = [];
     for (const item of this.store.listTracked()) {
-      if (!item.chat_id || !this.store.getTracked(item.id)) continue;
+      if (!item.chat_id || item.chat_id.startsWith("web:") || !this.store.getTracked(item.id)) continue;
       const result = await this.store.syncTracked(item.id, { generatePreviews: false });
       results.push(result);
       try {
         const chatId = Number(item.chat_id);
+        const label = result.repaired ? "Restored" : "Auto-update";
         await this.notifyTracked(Number.isSafeInteger(chatId) ? chatId : item.chat_id,
-          result, `[Auto-update #${item.id}] `);
+          result, `[${label} #${item.id}] `);
       } catch {
         console.warn(`Could not deliver auto-update for tracked pack #${item.id}.`);
       }
@@ -387,7 +442,8 @@ export class StickerFiestaBot {
 
   async pollOnce({ timeout = POLL_TIMEOUT_SECONDS, signal }: { timeout?: number; signal?: AbortSignal } = {}): Promise<number> {
     let offset = Number(this.store.getState("telegram_update_offset", "0")) || 0;
-    const updates = await this.client.getUpdates(offset, timeout);
+    const updates = await this.client.getUpdates(offset, timeout, signal);
+    if (!signal?.aborted) this.store.recordTelegramPoll();
     let processed = 0;
     for (const update of updates) {
       if (signal?.aborted) break;
@@ -457,15 +513,20 @@ export async function serveTelegramBot(dataDir: string, { allowedUsersRaw, check
   const client = new TelegramBotClient(getTelegramToken());
   const store = new FiestaStore(dataDir);
   const controller = new AbortController();
+  const { signal } = controller;
   const shutdown = onShutdown(controller);
   try {
-    const me = await client.call("getMe", { method: "GET" }) as { username?: string } | null;
+    const me = await client.call("getMe", { method: "GET", signal }).catch((error: unknown) => {
+      if (signal.aborted) return null;
+      throw error;
+    }) as { username?: string } | null;
+    if (signal.aborted) return shutdown.exitCode();
     if (typeof me?.username === "string" && /^[a-zA-Z0-9_]+$/.test(me.username)) {
       store.setState("telegram_bot_username", me.username);
     }
     console.log(`Sticker Fiesta Telegram bot listening as @${me?.username ?? "bot"}`);
     await startBotLoop(new StickerFiestaBot(store, client, { allowedUsers }), {
-      signal: controller.signal, checkIntervalMinutes,
+      signal, checkIntervalMinutes,
     });
     return shutdown.exitCode();
   } finally {

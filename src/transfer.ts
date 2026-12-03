@@ -1,11 +1,14 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { TransferError } from "./model.ts";
 import type { Pack } from "./model.ts";
+import { WorkerLock } from "./worker-lock.ts";
 
 export interface Delivery { readonly directory: string; readonly changed: boolean; }
+
+const LOCKED_STAGE = /^\.transfer-lock-([A-Za-z0-9_-]{24})-[A-Za-z0-9]+$/;
 
 // Python's default JSON formatting separates every array element with comma-space.
 type DigestValue = string | number | readonly DigestValue[];
@@ -39,8 +42,8 @@ async function checksum(path: string): Promise<string> {
   return hash.digest("hex");
 }
 
-export async function verifyDelivery(root: string, { revision, expectedFiles }: {
-  revision?: string; expectedFiles?: readonly { name: string; size: number }[];
+export async function verifyDelivery(root: string, { revision, expectedFiles, fileName }: {
+  revision?: string; expectedFiles?: readonly { name: string; size: number }[]; fileName?: string;
 }): Promise<boolean> {
   try {
     if (!(await lstat(root)).isDirectory()) return false;
@@ -53,7 +56,9 @@ export async function verifyDelivery(root: string, { revision, expectedFiles }: 
     if (!files.length) return false;
     if (expectedFiles && (files.length !== expectedFiles.length || expectedFiles.some(({ name, size }) =>
       !Object.hasOwn(manifest.files, name) || manifest.files[name]?.size !== size))) return false;
-    for (const [name, metadata] of files) {
+    const selected = fileName === undefined ? files : files.filter(([name]) => name === fileName);
+    if (!selected.length) return false;
+    for (const [name, metadata] of selected) {
       if (name !== basename(name) || !name || name === "transfer.json" || name === ".." || name === ".") return false;
       const file = join(root, name);
       const info = await lstat(file);
@@ -73,13 +78,26 @@ export async function deliver(
   const revision = digest(pack, receiver, options.variant);
   await mkdir(output, { recursive: true });
   const prefix = `${receiver}-${revision.slice(0, 32)}`;
-  for (const name of (await readdir(output)).sort()) {
+  const worker = new WorkerLock(output, ".transfer-worker-");
+  const entries = await readdir(output, { withFileTypes: true });
+  for (const entry of entries) {
+    const owner = entry.isDirectory() ? LOCKED_STAGE.exec(entry.name)?.[1] : undefined;
+    if (!owner) continue;
+    try {
+      if (!worker.isLocked(owner)) await rm(join(output, entry.name), { recursive: true, force: true });
+    } catch {
+      // Staging cleanup is optional when liveness or filesystem access is uncertain.
+    }
+  }
+  for (const name of entries.map(({ name }) => name).sort()) {
     if (name !== prefix && !name.startsWith(prefix + "-")) continue;
     const candidate = join(output, name);
     if (await verifyDelivery(candidate, { revision })) return { directory: candidate, changed: false };
   }
-  const temp = await mkdtemp(join(output, ".transfer-"));
+  worker.acquire();
+  let temp: string | undefined;
   try {
+    temp = await mkdtemp(join(output, `.transfer-lock-${worker.id}-`));
     const stage = join(temp, "result");
     await mkdir(stage);
     await write(pack, stage);
@@ -87,23 +105,30 @@ export async function deliver(
     for (const entry of await readdir(stage, { withFileTypes: true })) {
       if (!entry.isFile() || entry.name === "transfer.json") continue;
       const path = join(stage, entry.name);
-      files[entry.name] = { size: (await lstat(path)).size, sha256: await checksum(path) };
+      const { size } = await lstat(path);
+      if (!size) throw new TransferError(`The receiver produced an empty file: ${entry.name}.`);
+      files[entry.name] = { size, sha256: await checksum(path) };
     }
     if (!Object.keys(files).length) throw new TransferError("The receiver did not produce any files.");
     const manifest = { digest: revision, receiver, title: pack.title, sticker_count: pack.stickers.length, files };
     await writeFile(join(stage, "transfer.json"), JSON.stringify(manifest, null, 2) + "\n", { flag: "wx" });
 
-    let target = join(output, prefix);
-    try {
-      await rename(stage, target);
-    } catch (error) {
-      if (!(await lstat(target).catch(() => null))) throw error;
-      if (await verifyDelivery(target, { revision })) return { directory: target, changed: false };
-      target = join(output, `${prefix}-${randomUUID().slice(0, 8)}`);
-      await rename(stage, target);
+    // Competing repairs try the same path so an already published result can be reused.
+    for (let attempt = 0; ; attempt += 1) {
+      const target = join(output, attempt === 0 ? prefix : `${prefix}-repair-${attempt}`);
+      try {
+        await rename(stage, target);
+        return { directory: target, changed: true };
+      } catch (error) {
+        if (!(await lstat(target).catch(() => null))) throw error;
+        if (await verifyDelivery(target, { revision })) return { directory: target, changed: false };
+      }
     }
-    return { directory: target, changed: true };
   } finally {
-    await rm(temp, { recursive: true, force: true });
+    try {
+      if (temp) await rm(temp, { recursive: true, force: true });
+    } finally {
+      worker.close();
+    }
   }
 }

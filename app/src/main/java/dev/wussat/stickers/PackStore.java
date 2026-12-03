@@ -51,6 +51,17 @@ final class PackStore {
             return FILE_SOURCE.matcher(name).matches();
         }
 
+        List<Sticker> originalStickers() {
+            List<Sticker> originals = new ArrayList<>(stickerCount);
+            for (Pack pack : packs) {
+                for (Sticker sticker : pack.stickers()) {
+                    if (originals.size() == stickerCount) return originals;
+                    originals.add(sticker);
+                }
+            }
+            return originals;
+        }
+
         String effectiveProvider() {
             if (provider != null && !provider.isEmpty()) {
                 return provider;

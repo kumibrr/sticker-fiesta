@@ -9,6 +9,10 @@ import java.util.List;
 
 final class PackRules {
     static <T> List<List<T>> split(List<T> items) {
+        return split(items, List.of());
+    }
+
+    static <T> List<List<T>> split(List<T> items, List<PackStore.Pack> previousParts) {
         if (items.isEmpty()) {
             throw new IllegalArgumentException("A sticker pack cannot be empty.");
         }
@@ -20,12 +24,22 @@ final class PackRules {
             }
             items = padded;
         }
-        List<List<T>> parts = new ArrayList<>();
+        int partCount = (items.size() + 29) / 30;
+        boolean canKeepBoundaries = previousParts.size() == partCount;
+        List<List<T>> parts = new ArrayList<>(partCount);
         for (int offset = 0; offset < items.size();) {
             int remaining = items.size() - offset;
             int size = Math.min(remaining, 30);
             if (remaining == 31 || remaining == 32) {
                 size = remaining - 3;
+            }
+            int remainingParts = partCount - parts.size() - 1;
+            if (canKeepBoundaries && remainingParts > 0) {
+                int oldSize = previousParts.get(parts.size()).stickers().size();
+                int tail = remaining - oldSize;
+                if (oldSize >= 3 && oldSize <= 30 && tail >= 3 * remainingParts && tail <= 30 * remainingParts) {
+                    size = oldSize;
+                }
             }
             parts.add(items.subList(offset, offset + size));
             offset += size;

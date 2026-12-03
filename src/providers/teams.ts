@@ -2,6 +2,7 @@ import { httpRequest, jsonRequest } from "../http.ts";
 import { encodeFrames, rasterFormat, renderFrames } from "../media.ts";
 import { createPack, createSticker, MAX_PACK_BYTES, MAX_STICKERS, TransferError } from "../model.ts";
 import type { Pack, Sticker } from "../model.ts";
+import { interruptedPublication } from "./publish-error.ts";
 import { isRecord } from "./whatsapp.ts";
 
 const API = "https://graph.microsoft.com/beta/teamwork/messaging/customEmojis";
@@ -54,8 +55,9 @@ export async function writeTeams(pack: Pack, target: string): Promise<string> {
         throw new TransferError("Microsoft Graph did not confirm the uploaded emoji.");
       }
     } catch (error) {
-      if (!(error instanceof TransferError)) throw error;
-      throw new TransferError(`Teams confirmed ${index}/${payloads.length} uploads. Check the tenant before retrying. ${error.message}`);
+      interruptedPublication(error, {
+        provider: "Teams", confirmed: index, total: payloads.length, item: payload.displayName, destination: "Teams tenant",
+      });
     }
   }
   return `Uploaded ${payloads.length} custom emoji to Teams with prefix ${target}.`;

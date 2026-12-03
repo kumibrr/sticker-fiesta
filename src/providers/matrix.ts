@@ -49,6 +49,12 @@ function room(reference: string) {
   return { roomId, stateKey, roomPath, eventPath: `${roomPath}${EVENT_TYPE}/${quote(stateKey)}` };
 }
 
+export function normalizeMatrixReference(reference: string): string {
+  const { roomId, stateKey } = room(reference.trim());
+  const id = quote(roomId.slice(1)).replaceAll("%3A", ":");
+  return `matrix:!${id}${stateKey ? "#" + quote(stateKey) : ""}`;
+}
+
 function config() {
   const server = (process.env.MATRIX_HOMESERVER ?? "").replace(/\/+$/, "");
   const token = process.env.MATRIX_ACCESS_TOKEN ?? "";

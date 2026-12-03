@@ -1,15 +1,21 @@
+import { createReadStream } from "node:fs";
 import { open, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, extname, join, posix } from "node:path";
 import { crc32 } from "node:zlib";
-import { unzipSync, zipSync } from "fflate";
-import { imageInfo, rasterFormat } from "./media.ts";
+import { unzipSync, Zip, ZipPassThrough, zipSync } from "fflate";
+import { encodeFrames, imageInfo, rasterFormat, renderFrames, validateMobileWebp } from "./media.ts";
+import type { RenderedFrame } from "./media.ts";
 import { createPack, createSticker, MAX_ASSET_BYTES, MAX_PACK_BYTES, MAX_STICKERS, TransferError } from "./model.ts";
 import type { Pack, Sticker, StickerFormat } from "./model.ts";
 
 const RASTER = new Set([".png", ".webp", ".gif", ".apng", ".jpg", ".jpeg"]);
 const SPECIAL = new Map<string, StickerFormat>([[".tgs", "tgs"], [".webm", "webm"], [".was", "was"], [".lottie", "lottie"]]);
 const CHAT_STICKER = /(?:^STK-|(?:^|[-_])STICKER[-_]).*\.(?:webp|was)$/i;
+const CHAT_TRANSCRIPT = /^(?:_chat|whatsapp chat(?: .+)?)\.txt$/i;
+const ANDROID_CHAT_MEDIA = /^(?:STK|IMG|VID|AUD|PTT|DOC)-\d{8}-WA\d+\.[a-z0-9]{2,6}$/i;
+const XCODE_PACK_MANIFEST = /(?:^|\/)[^/]+\.stickerpack\/Contents\.json$/;
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
 function ordered(paths: Iterable<string>): string[] {
@@ -92,21 +98,33 @@ function zipDirectory(data: Buffer): { entries: Map<string, ZipEntry>; end: numb
   return { entries, end };
 }
 
-function extractZip(data: Buffer, options: { chatExport?: boolean; whatsapp?: boolean } = {}): Map<string, Buffer> {
+function extractZip(data: Buffer, options: {
+  chatExport?: boolean; detectChat?: boolean; whatsapp?: boolean; maxExpandedBytes?: number;
+} = {}) {
   const { entries, end } = zipDirectory(data);
-  const manifests = [...entries.keys()].filter((name) => ["contents.json", "sticker_packs.wasticker"].includes(posix.basename(name)));
-  const chatOnly = options.chatExport && !options.whatsapp && !manifests.length &&
+  const isXcodePack = [...entries.keys()].some((name) => XCODE_PACK_MANIFEST.test(name));
+  const names = [...entries.keys()].filter((name) => !name.endsWith("/")).map((name) => posix.basename(name));
+  const whatsappBundle = names.length > 0 &&
+    names.every((name) => extname(name).toLowerCase() === ".wastickers");
+  const hasCreatorManifest = isXcodePack || names.some((name) => name === "contents.json" || name === "sticker_packs.wasticker");
+  const hasChatTranscript = options.detectChat && (
+    names.some((name) => CHAT_TRANSCRIPT.test(name)) ||
+    (names.some((name) => /whatsapp.*\.txt$/i.test(name)) && names.some((name) => ANDROID_CHAT_MEDIA.test(name)))
+  );
+  const chatOnly = (options.chatExport || hasChatTranscript) && !options.whatsapp && !whatsappBundle && !hasCreatorManifest &&
     !entries.has("pack.json") && !(entries.has("title.txt") && entries.has("author.txt"));
   const selected = new Map<string, ZipEntry>();
-  let total = 0;
+  const maxEntries = isXcodePack ? 4096 : MAX_STICKERS + 16;
+  const maxBytes = options.maxExpandedBytes ?? MAX_PACK_BYTES;
+  let expandedBytes = 0;
   for (const [name, entry] of entries) {
     if (name.endsWith("/") || (chatOnly && !CHAT_STICKER.test(posix.basename(name)))) continue;
     if (entry.flags & 1) throw new TransferError("Encrypted ZIP archives are unsupported.");
     if (entry.size > MAX_ASSET_BYTES || (entry.method === 0 && entry.compressed !== entry.size)) {
       throw new TransferError("The archive contains an invalid entry size or a file over 16 MiB.");
     }
-    total += entry.size;
-    if (total > MAX_PACK_BYTES || selected.size >= MAX_STICKERS + 16) {
+    expandedBytes += entry.size;
+    if (expandedBytes > maxBytes || selected.size >= maxEntries) {
       throw new TransferError("The archive is too large.");
     }
     selected.set(name, entry);
@@ -121,7 +139,7 @@ function extractZip(data: Buffer, options: { chatExport?: boolean; whatsapp?: bo
     const bytes = extracted[name];
     result.set(name, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
   }
-  return result;
+  return { files: result, chatOnly, whatsappBundle, expandedBytes };
 }
 
 function member(files: Map<string, Buffer>, path: unknown): Buffer {
@@ -150,6 +168,91 @@ function object(value: unknown): Record<string, unknown> {
     throw new TransferError("Invalid sticker metadata.");
   }
   return value as Record<string, unknown>;
+}
+
+function xcodeFilename(value: unknown): string {
+  const name = safeMember(value);
+  if (name.includes("/")) throw new TransferError("Invalid Xcode sticker filename.");
+  return name;
+}
+
+async function xcodeSequence(
+  files: Map<string, Buffer>, directory: string, metadata: Record<string, unknown>, properties: Record<string, unknown>,
+  name: string, description: string,
+): Promise<Sticker> {
+  const entries = manifestEntries(metadata.frames);
+  if (entries.length > 240) throw new TransferError("An Xcode sticker sequence exceeds 240 frames.");
+  const duration = properties.duration;
+  const timing = properties["duration-type"];
+  if (typeof duration !== "number" || !Number.isFinite(duration) || duration <= 0 ||
+      (timing !== "fixed" && timing !== "fps")) {
+    throw new TransferError("Invalid Xcode sticker sequence duration.");
+  }
+  const delay = Math.max(1, Math.round(1000 * (timing === "fixed" ? duration / entries.length : 1 / duration)));
+  if (!Number.isSafeInteger(delay) || delay * entries.length > 65_535_000) {
+    throw new TransferError("Xcode sticker sequence duration is too long to encode.");
+  }
+  const repetitions = properties.repetitions ?? properties.repetions ?? 0;
+  if (typeof repetitions !== "number" || !Number.isInteger(repetitions) || repetitions < 0 || repetitions >= 0xffffffff) {
+    throw new TransferError("Invalid Xcode sticker sequence repetition count.");
+  }
+  let width = 0;
+  let height = 0;
+  const frames: RenderedFrame[] = [];
+  for (const entry of entries) {
+    const file = xcodeFilename(object(entry).filename);
+    const data = member(files, posix.join(directory, file));
+    const info = await imageInfo(data);
+    if (info.animated) throw new TransferError("Each Xcode sticker sequence frame must be a still image.");
+    width = Math.max(width, info.width);
+    height = Math.max(height, info.height);
+    if (width * height * entries.length > 68_000_000) {
+      throw new TransferError("Xcode sticker sequence images are too large.");
+    }
+    const frame = await renderFrames(createSticker({ name, data, format: info.format }), { firstFrameOnly: true });
+    frames.push(frame.frames[0]);
+  }
+  const data = await encodeFrames(frames, entries.map(() => delay), "PNG", [width, height], {
+    loop: repetitions ? repetitions + 1 : 0,
+  });
+  return createSticker({ name, description, data, format: await rasterFormat(data) });
+}
+
+async function xcodePack(files: Map<string, Buffer>, manifests: string[], selection: string): Promise<Pack> {
+  const candidates = selection ? manifests.filter((file) => {
+    const folder = posix.dirname(file);
+    return selection === folder || selection === posix.basename(folder, ".stickerpack");
+  }) : manifests;
+  if (!candidates.length) throw new TransferError("No Xcode sticker pack matches the selection.");
+  if (candidates.length > 1) {
+    throw new TransferError("The ZIP contains more than one Xcode sticker pack. ZIP one .stickerpack folder, or select a pack by name with #PACK_NAME in the CLI.");
+  }
+  const folder = posix.dirname(candidates[0]);
+  const manifest = object(JSON.parse(UTF8.decode(member(files, candidates[0]))));
+  const stickers: Sticker[] = [];
+  let total = 0;
+  for (const entry of manifestEntries(manifest.stickers)) {
+    const file = xcodeFilename(object(entry).filename);
+    const type = posix.extname(file);
+    if (type !== ".sticker" && type !== ".stickersequence") throw new TransferError("Unsupported Xcode sticker entry.");
+    const directory = posix.join(folder, file);
+    const metadata = object(JSON.parse(UTF8.decode(member(files, posix.join(directory, "Contents.json")))));
+    const properties = object(metadata.properties);
+    const name = posix.basename(file, type);
+    const description = text(properties["accessibility-label"], "");
+    let sticker: Sticker;
+    if (type === ".stickersequence") {
+      sticker = await xcodeSequence(files, directory, metadata, properties, name, description);
+    } else {
+      const path = posix.join(directory, xcodeFilename(properties.filename));
+      const data = member(files, path);
+      sticker = createSticker({ name, description, data, format: await rasterFormat(data) });
+    }
+    total += sticker.data.length;
+    if (total > MAX_PACK_BYTES) throw new TransferError("The Xcode sticker pack exceeds 128 MiB.");
+    stickers.push(sticker);
+  }
+  return createPack({ title: posix.basename(folder, ".stickerpack"), stickers });
 }
 
 function text(value: unknown, fallback?: string): string {
@@ -185,6 +288,58 @@ async function portable(files: Map<string, Buffer>): Promise<Pack> {
 async function staticCover(cover: Buffer | null) {
   if (cover && await rasterFormat(cover) !== "png") throw new TransferError("The pack cover must be a static PNG.");
   return cover;
+}
+
+async function whatsAppArchive(files: Map<string, Buffer>): Promise<Pack> {
+  const names = ordered([...files.keys()].filter((name) => !name.includes("/") && extname(name).toLowerCase() === ".webp"));
+  const cover = await staticCover(files.get("cover.png") ?? null);
+  return createPack({
+    title: UTF8.decode(member(files, "title.txt")).trim(),
+    publisher: UTF8.decode(member(files, "author.txt")).trim(),
+    stickers: await stickersFrom(files, names), cover,
+  });
+}
+
+async function whatsAppBundle(files: Map<string, Buffer>): Promise<Pack> {
+  if (files.size > Math.floor(MAX_STICKERS / 3)) {
+    throw new TransferError("The archive contains too many WhatsApp parts.");
+  }
+  const parts: { title: string; pack: Pack }[] = [];
+  let maxExpandedBytes = MAX_PACK_BYTES;
+  for (const data of files.values()) {
+    // Each part draws from the same uncompressed byte budget.
+    const extracted = extractZip(data, { whatsapp: true, maxExpandedBytes });
+    maxExpandedBytes -= extracted.expandedBytes;
+    const pack = await whatsAppArchive(extracted.files);
+    const position = /^(.+) \(([1-9]\d*)\/([1-9]\d*)\)$/.exec(pack.title);
+    if (files.size === 1 && !position) return pack;
+    const number = Number(position?.[2]);
+    if (!position || Number(position[3]) !== files.size || number > files.size || parts[number - 1]) {
+      throw new TransferError("Use a complete set of numbered WhatsApp parts with each part included once.");
+    }
+    if (pack.stickers.length < 3 || pack.stickers.length > 30) {
+      throw new TransferError("Each numbered WhatsApp part must contain between 3 and 30 stickers.");
+    }
+    parts[number - 1] = { title: position[1], pack };
+  }
+  const { title, pack: first } = parts[0];
+  const titleLimit = 128;
+  const titleCharacters = Array.from(title);
+  const titleAtLimit = Array.from(first.title).length === titleLimit;
+  const inconsistent = parts.some(({ title: name, pack }, index) => {
+    // Exports reserve room for the part number, which can gain digits later in the bundle.
+    const suffix = ` (${index + 1}/${parts.length})`;
+    const sameTitle = name === title || (titleAtLimit &&
+      name === titleCharacters.slice(0, titleLimit - suffix.length).join(""));
+    const sameCover = pack.cover === first.cover || (pack.cover && first.cover && pack.cover.equals(first.cover));
+    return !sameTitle || pack.publisher !== first.publisher || !sameCover;
+  });
+  if (inconsistent) {
+    throw new TransferError("The numbered parts must belong to the same WhatsApp collection.");
+  }
+  const stickers = parts.flatMap(({ pack }) => pack.stickers)
+    .map((sticker, index) => ({ ...sticker, name: `Sticker ${index + 1}` }));
+  return createPack({ title, publisher: first.publisher, cover: first.cover, stickers });
 }
 
 async function creator(files: Map<string, Buffer>, name: string, selection: string): Promise<Pack> {
@@ -273,6 +428,7 @@ async function readMobile(path: string): Promise<Pack> {
       throw new TransferError("Mobile pack stickers must be 512×512 WebP files.");
     }
     if (info.animated !== pack.animated) throw new TransferError("A mobile sticker does not match the pack's animation flag.");
+    validateMobileWebp(data, pack.animated);
     stickers.push(createSticker({ name: `Sticker ${stickers.length + 1}`, format: "webp", data, emojis: emojiList(entry.emojis, 3) }));
   }
   return createPack({ title: text(pack.title), publisher: text(pack.publisher, ""), stickers, source: `mobile:${id}`, cover });
@@ -309,22 +465,17 @@ export async function readArchive(reference: string, options: { chatExport?: boo
     if (extension.toLowerCase() === ".stickerfiesta") return await readMobile(path);
     const whatsapp = extension.toLowerCase() === ".wastickers";
     const data = await readLimited(path, options.chatExport ? 0x7fffffff : MAX_PACK_BYTES, "The ZIP file exceeds the archive size limit.");
-    const files = extractZip(data, { ...options, whatsapp });
+    const { files, chatOnly, whatsappBundle } = extractZip(data, { ...options, whatsapp, detectChat: true });
     if (files.has("pack.json")) return await portable(files);
-    if (whatsapp || (files.has("title.txt") && files.has("author.txt"))) {
-      const names = ordered([...files.keys()].filter((name) => !name.includes("/") && extname(name).toLowerCase() === ".webp"));
-      const cover = await staticCover(files.get("cover.png") ?? null);
-      return createPack({
-        title: UTF8.decode(member(files, "title.txt")).trim(),
-        publisher: UTF8.decode(member(files, "author.txt")).trim(),
-        stickers: await stickersFrom(files, names), cover,
-      });
-    }
+    if (whatsappBundle) return await whatsAppBundle(files);
+    if (whatsapp || (files.has("title.txt") && files.has("author.txt"))) return await whatsAppArchive(files);
     const manifests = [...files.keys()].filter((name) => ["contents.json", "sticker_packs.wasticker"].includes(posix.basename(name)));
     if (manifests.length > 1) throw new TransferError("The archive contains more than one creator manifest.");
     if (manifests.length) return await creator(files, manifests[0], selection);
-    const names = ordered([...files.keys()].filter(options.chatExport ? (name) => CHAT_STICKER.test(posix.basename(name)) : wanted));
-    if (!names.length && options.chatExport) throw new TransferError("The chat export contains no recognizable WhatsApp sticker attachments.");
+    const xcodeManifests = [...files.keys()].filter((name) => XCODE_PACK_MANIFEST.test(name));
+    if (xcodeManifests.length) return await xcodePack(files, xcodeManifests, selection);
+    const names = ordered([...files.keys()].filter(wanted));
+    if (!names.length && chatOnly) throw new TransferError("The chat export contains no recognizable WhatsApp sticker attachments.");
     return createPack({ title: stem, stickers: await stickersFrom(files, names) });
   } catch (error) {
     if (error instanceof TransferError) throw error;
@@ -337,7 +488,7 @@ export async function readLineArchive(reference: string): Promise<Pack> {
   if (extname(path).toLowerCase() !== ".zip" || !(await stat(path).catch(() => null))?.isFile()) return readArchive(reference);
   try {
     const data = await readLimited(path, MAX_PACK_BYTES, "The ZIP file exceeds 128 MiB.");
-    const files = extractZip(data);
+    const { files } = extractZip(data);
     if (files.has("main.png") && files.has("tab.png") && !files.has("pack.json")) {
       const names = ordered([...files.keys()].filter((name) => /^[0-9]{2}\.png$/.test(name)));
       if (!names.length) throw new TransferError("The LINE ZIP does not contain numbered sticker artwork.");
@@ -361,6 +512,33 @@ export function manifestData(pack: Pack, files: readonly [string, string][], cov
     })),
     ...(cover ? { cover } : {}),
   }, null, 2) + "\n";
+}
+
+export async function* streamZipFiles(files: ReadonlyMap<string, string | FileHandle>): AsyncGenerator<Uint8Array> {
+  const pending: Uint8Array[] = [];
+  const zip = new Zip((error, chunk) => {
+    if (error) throw error;
+    if (chunk.length) pending.push(chunk);
+  });
+  try {
+    for (const [name, source] of files) {
+      // Sticker exports are already compressed. Feed one part at a time so ZIP
+      // output can be drained after each input chunk.
+      const entry = new ZipPassThrough(name);
+      zip.add(entry);
+      const read = typeof source === "string" ? createReadStream(source) : source.createReadStream({ autoClose: false });
+      for await (const chunk of read) {
+        entry.push(chunk as Buffer);
+        yield* pending.splice(0);
+      }
+      entry.push(new Uint8Array(0), true);
+      yield* pending.splice(0);
+    }
+    zip.end();
+    yield* pending.splice(0);
+  } finally {
+    zip.terminate();
+  }
 }
 
 export async function writePortableZip(pack: Pack, directory: string): Promise<void> {
