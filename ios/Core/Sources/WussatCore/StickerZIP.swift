@@ -6,6 +6,7 @@ import WussatZlib
 struct StickerZIP {
     struct Entry {
         let name: String
+        fileprivate let nameBytes: Range<Int>
         fileprivate let flags: Int
         fileprivate let method: Int
         fileprivate let checksum: UInt32
@@ -72,13 +73,17 @@ struct StickerZIP {
                     throw invalidArchive
                 }
             }
-            entries.append(Entry(name: String(decoding: nameBytes, as: UTF8.self), flags: flags,
+            entries.append(Entry(name: String(decoding: nameBytes, as: UTF8.self), nameBytes: nameStart..<nameEnd, flags: flags,
                                  method: method, checksum: checksum, uncompressedSize: uncompressedSize,
                                  payload: dataStart..<(dataStart + compressedSize)))
             cursor = next
         }
         guard cursor == end else { throw invalidArchive }
         return entries
+    }
+
+    func hasUTF8Name(_ entry: Entry) -> Bool {
+        entry.name.utf8.elementsEqual(bytes[entry.nameBytes])
     }
 
     private func endOfDirectory() throws -> Int {

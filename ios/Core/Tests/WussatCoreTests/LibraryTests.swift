@@ -526,6 +526,119 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(recovered.effectiveProvider, "whatsapp")
     }
 
+    func testImportsCreatorArchivesLocallyInManifestOrder() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        let first = try XCTUnwrap(Data(base64Encoded: fileSticker))
+        let second = try XCTUnwrap(Data(base64Encoded: "UklGRi4AAABXRUJQVlA4TCEAAAAv/8F/EAdQsihyAQMCgWR/7xmK6H/Gf/7zn//85z//+T8A"))
+        let cover = try XCTUnwrap(Data(base64Encoded: fileCover))
+        let manifest = try creatorManifest([
+            ["image_file": "art/10.webp", "emojis": ["😀", "👍"]],
+            ["image_file": "2.webp"],
+            ["image_file": "art/10.webp", "emojis": ["🔥"]]
+        ], tray: "tray.png")
+
+        for (extensionName, manifestName, assetFolder) in [
+            ("zip", "contents.json", "creator/pack-id/"),
+            ("wastickers", "sticker_packs.wasticker", "creator/")
+        ] {
+            let url = root.appendingPathComponent("Shared.\(extensionName)")
+            try makeWasArchive([
+                stored(assetFolder + "2.webp", second), stored("creator/" + manifestName, manifest),
+                stored(assetFolder + "art/10.webp", first), stored(assetFolder + "tray.png", cover),
+                stored("unrelated.webp", second),
+            ]).write(to: url)
+            let collection = try await library.importFile(url)
+            XCTAssertEqual(collection.title, "Creator pack")
+            XCTAssertEqual(collection.effectiveProvider, "whatsapp")
+            let assets = try await library.stickerSources(in: collection.id)
+            XCTAssertEqual(try assets.stickers.map { try Data(contentsOf: $0.url) }, [first, second, first])
+            XCTAssertEqual(assets.stickers.map(\.emojis), [["😀", "👍"], ["🙂"], ["🔥"]])
+            let pack = try XCTUnwrap(collection.parts.first)
+            let payload = try await library.payload(for: pack, in: collection.id)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+            XCTAssertEqual(json["publisher"] as? String, "Artist")
+            let importedCover = try await library.cover(for: pack, in: collection.id)
+            XCTAssertEqual(importedCover, cover)
+        }
+    }
+
+    func testUnrecognizedAndMultiPackCreatorManifestsKeepOriginalBytesForConversion() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        let image = try XCTUnwrap(Data(base64Encoded: fileSticker))
+        let multiple = try creatorManifest([["image_file": "1.webp"]], packCount: 2)
+        for manifest in [multiple, Data("{}".utf8)] {
+            let archive = makeWasArchive([stored("1.webp", image), stored("contents.json", manifest)])
+            for extensionName in ["zip", "wastickers"] {
+                let url = root.appendingPathComponent("Multiple.\(extensionName)")
+                try archive.write(to: url)
+                guard case .needsConversion(let snapshot) = try await library.importLocalFile(url) else {
+                    return XCTFail("The archive does not describe exactly one creator pack.")
+                }
+                XCTAssertEqual(try Data(contentsOf: snapshot.fileURL), archive)
+            }
+        }
+        let collections = try await library.collections()
+        XCTAssertTrue(collections.isEmpty)
+    }
+
+    func testRejectsInvalidCreatorManifestAssetsAndCountsLocally() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        let image = try XCTUnwrap(Data(base64Encoded: fileSticker))
+        let cover = try XCTUnwrap(Data(base64Encoded: fileCover))
+        let validManifest = try creatorManifest([["image_file": "é.webp"]])
+        let sticker = stored("creator/é.webp", image)
+        var oversized = sticker
+        oversized.uncompressedSize = 2 * 1024 * 1024 + 1
+        var overBudget = stored("unrelated.dat", Data())
+        overBudget.uncompressedSize = StickerPackFile.maxFileSize
+        let invalid: [(Data, [WasZIPEntry])] = [
+            (Data(#"{"sticker_packs": false}"#.utf8), [sticker]),
+            (try creatorManifest([]), [sticker]),
+            (try creatorManifest([["image_file": "../é.webp"]]), [stored("é.webp", image)]),
+            (try creatorManifest([["image_file": "./é.webp"]]), [sticker]),
+            (try creatorManifest([["image_file": "art//é.webp"]]), [stored("creator/art/é.webp", image)]),
+            (try creatorManifest([["image_file": "art\né.webp"]]), [stored("creator/art\né.webp", image)]),
+            (try creatorManifest([["image_file": "É.webp"]]), [sticker]),
+            (try creatorManifest([["image_file": "e\u{301}.webp"]]), [sticker]),
+            (try creatorManifest([["image_file": "é.webp"]], tray: "missing.png"), [sticker]),
+            (try creatorManifest(Array(repeating: ["image_file": "é.webp"], count: 501)), [sticker]),
+            (validManifest, []),
+            (validManifest, [sticker, sticker]),
+            (validManifest, [sticker, stored("creator/./é.webp", image)]),
+            (validManifest, [sticker, stored("creator/art/./\u{301}é.webp", image)]),
+            (validManifest, [sticker, stored("creator/e\u{301}.webp", image)]),
+            (validManifest, [sticker, stored("creator/pack-id/é.webp", image)]),
+            (try creatorManifest([["image_file": "é.webp"], ["image_file": "pack-id/é.webp"]]),
+                [stored("creator/pack-id/é.webp", image)]),
+            (validManifest, [sticker, stored("creator/sticker_packs.wasticker", validManifest)]),
+            (validManifest, [oversized]),
+            (validManifest, [sticker, overBudget]),
+            (try creatorManifest([["image_file": "é.webp", "emojis": ["😀", "😀", "😀", "😀"]]]), [sticker]),
+        ]
+        for extensionName in ["zip", "wastickers"] {
+            let url = root.appendingPathComponent("Invalid.\(extensionName)")
+            for (index, fixture) in invalid.enumerated() {
+                let (manifest, entries) = fixture
+                try makeWasArchive([
+                    stored("creator/contents.json", manifest),
+                    stored("cover.png", cover), stored("decoy.webp", image),
+                ] + entries).write(to: url)
+                do {
+                    _ = try await library.importLocalFile(url)
+                    XCTFail("Invalid creator archive \(index) must fail locally.")
+                } catch WussatError.failure {}
+            }
+        }
+        let collections = try await library.collections()
+        XCTAssertTrue(collections.isEmpty)
+    }
+
     func testRestoresACombinedWhatsAppZipLocallyInPartOrder() async throws {
         let root = temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -711,6 +824,14 @@ final class LibraryTests: XCTestCase {
         } catch WussatError.failure {}
         let collections = try await library.collections()
         XCTAssertTrue(collections.isEmpty)
+    }
+
+    private func creatorManifest(_ stickers: [[String: Any]], tray: String? = nil, packCount: Int = 1) throws -> Data {
+        var pack: [String: Any] = [
+            "identifier": "pack-id", "name": "Creator pack", "publisher": "Artist", "stickers": stickers
+        ]
+        pack["tray_image_file"] = tray
+        return try JSONSerialization.data(withJSONObject: ["sticker_packs": Array(repeating: pack, count: packCount)])
     }
 
     private func stored(_ name: String, _ contents: Data) -> WasZIPEntry {

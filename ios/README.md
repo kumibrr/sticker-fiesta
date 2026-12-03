@@ -11,7 +11,7 @@ Sticker Fiesta tracks Telegram sticker sets and imports sticker pack files on an
 
 ## Import a pack file
 
-Open a pack from Files with Sticker Fiesta, or tap **Import file** in the app. Sticker Fiesta backups, `.wastickers` files, and complete numbered WhatsApp ZIPs work offline. Select the combined ZIP intact to restore one collection. Sticker Fiesta also recognizes a combined ZIP saved with a `.wastickers` extension. If a file needs conversion, enter a Sticker Fiesta server address when prompted. Saving the address keeps the file selected. Review the filename, file size, and server address, then choose **Upload and import** to send the full file.
+Open a pack from Files with Sticker Fiesta, or tap **Import file** in the app. Sticker Fiesta backups, `.wastickers` files, and complete numbered WhatsApp ZIPs work offline. Open the combined ZIP intact to restore one collection. A creator ZIP with one pack and its `contents.json` or `sticker_packs.wasticker` manifest also works offline. If a file needs conversion, enter a Sticker Fiesta server address when prompted. Saving the address keeps the file selected. Review the filename, file size, and server address, then choose **Upload and import** to send the full file.
 
 Use **Send to… → Export a file → Save Sticker Fiesta backup** to save one `.stickerfiesta` file for the whole collection in Files. With a server connected, the same screen lists conversion formats. A multipart WhatsApp export offers a combined ZIP and each `.wastickers` archive.
 

@@ -6,6 +6,7 @@ import android.util.JsonReader;
 import android.util.JsonToken;
 import android.util.JsonWriter;
 
+import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.File;
 import java.io.FilterInputStream;
@@ -50,6 +51,10 @@ final class PackFile {
 
     private record WastickersPart(Path archive, String title, String author, byte[] cover,
                                   List<ZipEntry> stickers, boolean animated) {}
+    private record CreatorSticker(String path, String emoji) {}
+    private record CreatorAsset(ZipEntry entry, String emoji) {}
+    private record CreatorPack(String identifier, String title, String publisher, String cover,
+                               List<CreatorSticker> stickers) {}
 
     private static final class ArchiveBudget {
         private long remaining = MAX_FILE_BYTES;
@@ -76,7 +81,11 @@ final class PackFile {
         private final boolean chatExport;
 
         ArchiveWithoutMetadata(boolean chatExport) {
-            super("The ZIP file does not have .wastickers metadata.");
+            this("The ZIP file does not have .wastickers metadata.", chatExport);
+        }
+
+        private ArchiveWithoutMetadata(String message, boolean chatExport) {
+            super(message);
             this.chatExport = chatExport;
         }
 
@@ -163,12 +172,185 @@ final class PackFile {
                     throw new InvalidWhatsAppBundle(invalid);
                 }
             }
+            var manifests = files.stream().filter(entry -> isCreatorManifest(entry.getName())).collect(Collectors.toList());
+            if (!manifests.isEmpty()) {
+                try {
+                    if (manifests.size() != 1) throw new IOException("The ZIP contains more than one WhatsApp creator manifest.");
+                    PackStore.Source creator = importCreatorArchive(context, zip, files, manifests.get(0), staging);
+                    if (creator != null) return creator;
+                } catch (ArchiveWithoutMetadata unsupported) {
+                    throw unsupported;
+                } catch (IllegalStateException invalid) {
+                    throw new InvalidWhatsAppBundle(new IOException("The WhatsApp creator manifest is invalid.", invalid));
+                } catch (IOException invalid) {
+                    throw new InvalidWhatsAppBundle(invalid);
+                }
+            }
             if (requireMetadata) requireWastickersMetadata(zip);
             var part = readWastickersPart(archive, zip, new ArchiveBudget());
             return publishWastickers(context, staging, part.title(), List.of(part));
         } finally {
             cleanupStaging(staging);
         }
+    }
+
+    private static boolean isCreatorManifest(String path) {
+        int separator = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+        String basename = path.substring(separator + 1);
+        return basename.equals("contents.json") || basename.equals("sticker_packs.wasticker");
+    }
+
+    private static PackStore.Source importCreatorArchive(Context context, ZipFile zip, List<? extends ZipEntry> files,
+                                                         ZipEntry manifest, File staging) throws IOException {
+        var budget = new ArchiveBudget();
+        accountWastickersEntry(manifest, budget);
+        CreatorPack pack = readCreatorManifest(readWastickersEntry(zip, manifest));
+        if (pack == null) return null;
+        var members = new HashMap<String, ZipEntry>();
+        for (ZipEntry file : files) {
+            String path = safeCreatorPath(file.getName());
+            if (members.putIfAbsent(path, file) != null) {
+                throw new IOException("The WhatsApp creator archive repeats an entry name.");
+            }
+        }
+
+        String manifestPath = manifest.getName();
+        String directory = manifestPath.substring(0, manifestPath.lastIndexOf('/') + 1);
+        String assetDirectory = pack.identifier().isEmpty() ? directory : directory + pack.identifier() + "/";
+        var assets = new ArrayList<CreatorAsset>();
+        var references = new HashMap<ZipEntry, String>();
+        boolean animated = false;
+        byte[] header = new byte[AnimatedWebp.EXTENDED_HEADER_SIZE];
+        for (CreatorSticker sticker : pack.stickers()) {
+            ZipEntry entry = creatorAsset(members, directory, assetDirectory, sticker.path());
+            String previous = references.putIfAbsent(entry, sticker.path());
+            if (previous != null && !previous.equals(sticker.path())) {
+                throw new IOException("The WhatsApp creator manifest uses different paths for the same sticker file.");
+            }
+            assets.add(new CreatorAsset(entry, sticker.emoji()));
+            accountWastickersEntry(entry, budget);
+            if (!animated) animated = isAnimatedSticker(zip, entry, header);
+        }
+
+        byte[] cover = null;
+        if (!pack.cover().isEmpty()) {
+            ZipEntry entry = creatorAsset(members, directory, assetDirectory, pack.cover());
+            accountWastickersEntry(entry, budget);
+            cover = readWastickersEntry(zip, entry);
+        }
+
+        var stickers = new ArrayList<Sticker>();
+        var identity = new ArrayList<>(List.of("whatsapp-creator", pack.identifier(), pack.title(), pack.publisher()));
+        for (CreatorAsset asset : assets) {
+            Sticker sticker = stageWhatsAppSticker(zip, asset.entry(), staging, animated, asset.emoji());
+            stickers.add(sticker);
+            identity.add(sticker.hash());
+        }
+        File first = new File(staging, stickerFilename(stickers.get(0).hash()));
+        String tray = stageWhatsAppCover(staging, cover, first);
+        String name = "file_" + PackRules.digest(identity.toArray(new String[0]));
+        return publish(context, staging, new Content(name, pack.title(), pack.publisher(), animated, tray, stickers), "whatsapp");
+    }
+
+    private static ZipEntry creatorAsset(Map<String, ZipEntry> members, String directory, String assetDirectory,
+                                         String path) throws IOException {
+        ZipEntry besideManifest = members.get(directory + path);
+        // The official Android sample places assets in a folder named after the pack identifier.
+        ZipEntry inPackFolder = directory.equals(assetDirectory) ? null : members.get(assetDirectory + path);
+        if (besideManifest != null && inPackFolder != null) {
+            throw new IOException("More than one ZIP entry matches the creator asset " + path + ".");
+        }
+        ZipEntry entry = besideManifest != null ? besideManifest : inPackFolder;
+        if (entry == null) throw new IOException("The WhatsApp creator archive is missing " + path + ".");
+        return entry;
+    }
+
+    private static String safeCreatorPath(String path) throws IOException {
+        if (path.contains("\\") || path.contains(":") || !validText(path, 65_535, false)) {
+            throw new IOException("The WhatsApp creator archive contains an unsafe filename.");
+        }
+        for (String segment : path.split("/", -1)) {
+            if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) {
+                throw new IOException("The WhatsApp creator archive contains an unsafe filename.");
+            }
+        }
+        return path;
+    }
+
+    private static CreatorPack readCreatorManifest(byte[] bytes) throws IOException {
+        try (var json = new JsonReader(new InputStreamReader(new ByteArrayInputStream(bytes), StandardCharsets.UTF_8.newDecoder()))) {
+            CreatorPack pack = null;
+            var fields = new HashSet<String>();
+            json.beginObject();
+            while (json.hasNext()) {
+                if (!uniqueField(json, fields).equals("sticker_packs")) {
+                    json.skipValue();
+                    continue;
+                }
+                json.beginArray();
+                if (!json.hasNext()) throw new IOException("The WhatsApp creator manifest does not contain any packs.");
+                pack = readCreatorPack(json);
+                if (json.hasNext()) {
+                    throw new ArchiveWithoutMetadata("The WhatsApp creator ZIP contains more than one pack.", false);
+                }
+                json.endArray();
+            }
+            json.endObject();
+            if (json.peek() != JsonToken.END_DOCUMENT) throw new IOException("The WhatsApp creator manifest is invalid.");
+            return pack;
+        }
+    }
+
+    private static CreatorPack readCreatorPack(JsonReader json) throws IOException {
+        String identifier = "";
+        String title = "";
+        String publisher = "";
+        String cover = "";
+        List<CreatorSticker> stickers = Collections.emptyList();
+        var fields = new HashSet<String>();
+        json.beginObject();
+        while (json.hasNext()) {
+            switch (uniqueField(json, fields)) {
+                case "identifier" -> identifier = readText(json, 128, "pack identifier", true);
+                case "name" -> title = readText(json, 128, "pack name", false).trim();
+                case "publisher" -> publisher = readText(json, 128, "pack publisher", true).trim();
+                case "tray_image_file" -> cover = readString(json);
+                case "stickers" -> stickers = readCreatorStickers(json);
+                default -> json.skipValue();
+            }
+        }
+        json.endObject();
+        if (title.isEmpty() || stickers.isEmpty()) throw new IOException("The WhatsApp creator pack needs a name and stickers.");
+        if (!identifier.isEmpty() && safeCreatorPath(identifier).contains("/")) {
+            throw new IOException("The WhatsApp creator pack has an invalid identifier.");
+        }
+        if (!cover.isEmpty()) safeCreatorPath(cover);
+        if (publisher.isEmpty()) publisher = PackStore.DEFAULT_PUBLISHER;
+        return new CreatorPack(identifier, PackRules.displayName(title, ""), PackRules.displayName(publisher, ""),
+                cover, stickers);
+    }
+
+    private static List<CreatorSticker> readCreatorStickers(JsonReader json) throws IOException {
+        var stickers = new ArrayList<CreatorSticker>();
+        json.beginArray();
+        while (json.hasNext()) {
+            if (stickers.size() == MAX_STICKERS) throw new IOException("A pack can contain up to 500 stickers.");
+            String path = "";
+            String emoji = "🙂";
+            var fields = new HashSet<String>();
+            json.beginObject();
+            while (json.hasNext()) {
+                switch (uniqueField(json, fields)) {
+                    case "image_file" -> path = readString(json);
+                    case "emojis" -> emoji = readEmojis(json);
+                    default -> json.skipValue();
+                }
+            }
+            json.endObject();
+            stickers.add(new CreatorSticker(safeCreatorPath(path), emoji));
+        }
+        json.endArray();
+        return stickers;
     }
 
     private static PackStore.Source importWastickersBundle(Context context, ZipFile zip, List<? extends ZipEntry> files,
@@ -255,11 +437,7 @@ final class PackFile {
             if (!lower.endsWith(".webp") && !lower.endsWith(".png")
                     && !"title.txt".equals(lower) && !"author.txt".equals(lower)) continue;
             if (!names.add(lower)) throw new IOException("The .wastickers file repeats an entry name.");
-            long size = entry.getSize();
-            if (size < 0 || size > WASTICKERS_ENTRY_LIMIT) {
-                throw new IOException("The .wastickers archive or one of its entries is too large.");
-            }
-            budget.consume(size);
+            accountWastickersEntry(entry, budget);
             if ("title.txt".equals(lower)) {
                 title = new String(readWastickersEntry(zip, entry), StandardCharsets.UTF_8).trim();
             } else if ("author.txt".equals(lower)) {
@@ -269,12 +447,7 @@ final class PackFile {
             } else {
                 if (rawStickers.size() >= MAX_STICKERS) throw new IOException("The .wastickers pack has too many stickers.");
                 rawStickers.add(entry);
-                if (!animated && size >= header.length) {
-                    try (var input = new DataInputStream(zip.getInputStream(entry))) {
-                        input.readFully(header);
-                    }
-                    animated = AnimatedWebp.isAnimated(header);
-                }
+                if (!animated) animated = isAnimatedSticker(zip, entry, header);
             }
         }
         if (rawStickers.isEmpty()) throw new IOException("This .wastickers file does not contain any stickers.");
@@ -296,39 +469,62 @@ final class PackFile {
         for (WastickersPart part : parts) {
             try (var zip = new ZipFile(part.archive().toFile())) {
                 for (ZipEntry entry : part.stickers()) {
-                    File tmp = File.createTempFile("wa-stk-", ".webp", staging);
-                    StickerMedia.convert(readWastickersEntry(zip, entry), entry.getName(), tmp, animated);
-                    String hash = PackRules.digest(Files.readAllBytes(tmp.toPath()));
-                    File dest = new File(staging, stickerFilename(hash));
-                    if (!dest.exists()) {
-                        Files.move(tmp.toPath(), dest.toPath());
-                    } else {
-                        tmp.delete();
-                    }
-                    if (firstSticker == null) firstSticker = dest;
-                    stickers.add(new Sticker(hash, "🙂", animated));
-                    identityParts.add(hash);
+                    Sticker sticker = stageWhatsAppSticker(zip, entry, staging, animated, "🙂");
+                    if (firstSticker == null) firstSticker = new File(staging, stickerFilename(sticker.hash()));
+                    stickers.add(sticker);
+                    identityParts.add(sticker.hash());
                 }
             }
         }
 
-        byte[] cover = first.cover();
-        String tray;
-        if (cover != null && cover.length <= COVER_LIMIT && decodesImage(cover, "image/png", StickerMedia.TRAY_SIZE)) {
-            tray = "tray-" + PackRules.digest(cover) + ".png";
-            Files.write(new File(staging, tray).toPath(), cover);
-        } else {
-            File tmpTray = File.createTempFile("wa-tray-", ".png", staging);
-            StickerMedia.tray(firstSticker, tmpTray);
-            byte[] trayBytes = Files.readAllBytes(tmpTray.toPath());
-            tray = "tray-" + PackRules.digest(trayBytes) + ".png";
-            Files.move(tmpTray.toPath(), new File(staging, tray).toPath());
-        }
-
+        String tray = stageWhatsAppCover(staging, first.cover(), firstSticker);
         String name = "file_" + PackRules.digest(identityParts.toArray(new String[0]));
         Content content = new Content(name, PackRules.displayName(title, ""), PackRules.displayName(first.author(), ""),
                 animated, tray, stickers);
         return publish(context, staging, content, "whatsapp");
+    }
+
+    private static void accountWastickersEntry(ZipEntry entry, ArchiveBudget budget) throws IOException {
+        long size = entry.getSize();
+        if (size < 0 || size > WASTICKERS_ENTRY_LIMIT) {
+            throw new IOException("The .wastickers archive or one of its entries is too large.");
+        }
+        budget.consume(size);
+    }
+
+    private static boolean isAnimatedSticker(ZipFile zip, ZipEntry entry, byte[] header) throws IOException {
+        if (entry.getSize() < header.length) return false;
+        try (var input = new DataInputStream(zip.getInputStream(entry))) {
+            input.readFully(header);
+        }
+        return AnimatedWebp.isAnimated(header);
+    }
+
+    private static Sticker stageWhatsAppSticker(ZipFile zip, ZipEntry entry, File staging, boolean animated,
+                                                String emoji) throws IOException {
+        File temporary = File.createTempFile("wa-stk-", ".webp", staging);
+        StickerMedia.convert(readWastickersEntry(zip, entry), entry.getName(), temporary, animated);
+        String hash = PackRules.digest(Files.readAllBytes(temporary.toPath()));
+        File destination = new File(staging, stickerFilename(hash));
+        if (destination.exists()) {
+            temporary.delete();
+        } else {
+            Files.move(temporary.toPath(), destination.toPath());
+        }
+        return new Sticker(hash, emoji, animated);
+    }
+
+    private static String stageWhatsAppCover(File staging, byte[] cover, File firstSticker) throws IOException {
+        if (cover != null && cover.length <= COVER_LIMIT && decodesImage(cover, "image/png", StickerMedia.TRAY_SIZE)) {
+            String tray = "tray-" + PackRules.digest(cover) + ".png";
+            Files.write(new File(staging, tray).toPath(), cover);
+            return tray;
+        }
+        File temporary = File.createTempFile("wa-tray-", ".png", staging);
+        StickerMedia.tray(firstSticker, temporary);
+        String tray = "tray-" + PackRules.digest(Files.readAllBytes(temporary.toPath())) + ".png";
+        Files.move(temporary.toPath(), new File(staging, tray).toPath());
+        return tray;
     }
 
     private static byte[] readWastickersEntry(ZipFile zip, ZipEntry entry) throws IOException {

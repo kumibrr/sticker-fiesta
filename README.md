@@ -119,7 +119,7 @@ Tap a pack’s artwork or choose **View stickers** from its menu to browse all t
 
 Use **Send to… → Export a file → Save Sticker Fiesta backup** to save one `.stickerfiesta` file for the whole collection. Open it with **Import file** on another device to restore the stickers and their order.
 
-`.stickerfiesta`, `.wastickers`, and Sticker Fiesta’s combined WhatsApp ZIPs import offline. Open a combined ZIP intact to restore its numbered parts as one collection. When a different file needs server conversion, Sticker Fiesta shows the filename, file size, and destination before you tap **Upload and import**.
+`.stickerfiesta`, `.wastickers`, and Sticker Fiesta’s combined WhatsApp ZIPs import offline. You can also open a creator ZIP containing one WhatsApp pack and its `contents.json` or `sticker_packs.wasticker` manifest. The app preserves the manifest’s sticker order and keeps the pack together in the library. When a different file needs server conversion, Sticker Fiesta shows the filename, file size, and destination before you tap **Upload and import**.
 
 If you share more links or files into Sticker Fiesta while another import is in progress, it processes them in the order received.
 

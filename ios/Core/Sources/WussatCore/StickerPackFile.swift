@@ -92,7 +92,7 @@ struct StickerPackFile: Decodable {
         id.utf8.count == 64 && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
-    private static func validText(_ value: String, limit: Int, allowEmpty: Bool = false) -> Bool {
+    static func validText(_ value: String, limit: Int, allowEmpty: Bool = false) -> Bool {
         let scalars = value.unicodeScalars
         return scalars.count <= limit && (allowEmpty || !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             && scalars.allSatisfy { $0.value >= 32 && $0.value != 127 }

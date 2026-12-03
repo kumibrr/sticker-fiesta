@@ -232,7 +232,7 @@ public actor StickerLibrary {
         let staging = root.appendingPathComponent(".wastickers-import-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: staging) }
-        var stickers: [URL] = []
+        var stickers: [(file: URL, emojis: [String])] = []
         for index in 0..<archive.stickerCount {
             try Task.checkCancellation()
             let original = try archive.sticker(at: index)
@@ -256,21 +256,21 @@ public actor StickerLibrary {
             }
             let file = staging.appendingPathComponent("\(index).webp")
             try output.write(to: file)
-            stickers.append(file)
+            stickers.append((file, archive.emojis(at: index)))
         }
         let cover: Data
         if let original = archive.cover, StickerPackFile.validCover(original) {
             cover = original
         } else {
-            cover = try await processor.tray(from: Data(contentsOf: stickers[0]))
+            cover = try await processor.tray(from: Data(contentsOf: stickers[0].file))
         }
         guard StickerPackFile.validCover(cover) else {
             throw WussatError.failure("The pack cover could not be prepared for WhatsApp.")
         }
         try Task.checkCancellation()
         return try publish(id: "file_" + Self.sha256Hex(data), title: archive.title, publisher: archive.publisher,
-                           animated: animated, cover: cover, stickers: stickers, provider: "whatsapp") { file in
-            try StickerPackFile.Sticker(data: Data(contentsOf: file), emojis: [])
+                           animated: animated, cover: cover, stickers: stickers, provider: "whatsapp") { sticker in
+            try StickerPackFile.Sticker(data: Data(contentsOf: sticker.file), emojis: sticker.emojis)
         }
     }
 

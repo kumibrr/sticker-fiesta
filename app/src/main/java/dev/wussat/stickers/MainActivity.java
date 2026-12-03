@@ -1118,7 +1118,7 @@ public final class MainActivity extends AppCompatActivity {
         LinearLayout form = column();
         form.setPadding(dp(24), dp(10), dp(24), dp(4));
         form.addView(styledText(
-                "Paste a public WhatsApp pack link, or open a .wastickers file or a complete numbered ZIP.",
+                "Paste a public WhatsApp pack link or pick a WhatsApp pack archive.",
                 14, muted, false));
 
         TextInputLayout inputLayout = new TextInputLayout(this);

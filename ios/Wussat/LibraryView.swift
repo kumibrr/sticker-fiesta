@@ -532,7 +532,7 @@ private enum PackImportSource: String, CaseIterable {
         case .telegram:
             ("Telegram", "t.me/addstickers/pack_name", "Sticker Fiesta checks tracked sets for updates.", true)
         case .whatsapp:
-            ("WhatsApp", "https://wa.me/stickerpack/…", "Use a public pack link, a .wastickers file, or a complete numbered ZIP.", true)
+            ("WhatsApp", "https://wa.me/stickerpack/…", "Paste a public pack link or pick a WhatsApp pack archive.", true)
         case .signal:
             ("Signal", "https://signal.art/addstickers/#pack_id=…", "Copy the share link from a Signal sticker pack.", true)
         case .discord:

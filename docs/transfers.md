@@ -53,6 +53,8 @@ For LINE, Viber, KakaoTalk, WeChat, Messages, Teams, Snapchat, Instagram, TikTok
 
 For an Apple Messages pack you own, ZIP its Xcode `.stickerpack` folder and upload the ZIP as **Sticker file or archive**, or use `--from imessage`. Sticker Fiesta follows the catalog order and preserves accessibility labels and supported raster animations. Use PNG, APNG, GIF, or JPEG artwork in the catalog. For a ZIP with multiple Xcode packs, use `archive.zip#PACK_NAME` in the CLI. A manifest with multiple WhatsApp creator packs uses `archive.zip#PACK_ID`.
 
+To open one WhatsApp creator pack offline on Android or iPhone, include its `contents.json` or `sticker_packs.wasticker` manifest and the artwork in the ZIP. In Sticker Fiesta, select it from **Import file**. The app uses the manifest order and splits packs over 30 when preparing the WhatsApp handoff.
+
 A ZIP opened as a generic file is recognized as a WhatsApp chat export when it contains `_chat.txt`, an English `WhatsApp Chat …` transcript, or a localized transcript whose name contains WhatsApp alongside standard Android attachment filenames. Sticker Fiesta imports only sticker attachments from these archives. For an export with renamed or missing transcripts, choose **WhatsApp chat export ZIP** or use `--from whatsapp`.
 
 ## Receivers

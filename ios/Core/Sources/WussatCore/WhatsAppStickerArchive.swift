@@ -7,6 +7,7 @@ struct WhatsAppStickerArchive {
     private struct Sticker {
         let data: Data
         let entry: StickerZIP.Entry
+        let emojis: [String]
 
         func read() throws -> Data {
             try data.withUnsafeBytes { bytes in
@@ -25,6 +26,11 @@ struct WhatsAppStickerArchive {
     private static let maxStickers = 500
     private static let auxiliaryNames: Set<String> = ["title.txt", "author.txt", "cover.png", "tray.png"]
     private static let invalidArchive = WussatError.failure("The .wastickers archive is invalid.")
+    private static let creatorManifestNames: Set<String> = ["contents.json", "sticker_packs.wasticker"]
+    private static let pathSeparator = UInt8(ascii: "/")
+    private static let invalidCreator = WussatError.failure("The WhatsApp creator manifest is invalid.")
+    private static let invalidCreatorPaths = WussatError.failure("The WhatsApp creator ZIP contains invalid or duplicate paths.")
+    private static let oversizedCreator = WussatError.failure("The WhatsApp creator ZIP exceeds the archive size limits.")
 
     private static let partEntryLimit = 16 * 1024 * 1024
     private static let incompleteBundle = WussatError.failure("Keep every numbered WhatsApp part in the ZIP, once each.")
@@ -33,11 +39,22 @@ struct WhatsAppStickerArchive {
     static func parse(_ data: Data, requiresMetadata: Bool) throws -> Self? {
         try data.withUnsafeBytes { bytes in
             let zip = StickerZIP(bytes: bytes, invalidArchive: invalidArchive)
-            let files: [StickerZIP.Entry]
+            let entries: [StickerZIP.Entry]
             do {
-                files = try zip.entries().filter { !$0.name.hasSuffix("/") }
+                entries = try zip.entries()
             } catch where requiresMetadata {
                 return nil
+            }
+            let files = entries.filter { $0.name.utf8.last != pathSeparator }
+            let manifests = files.filter { entry in
+                guard let basename = entry.name.utf8.split(separator: pathSeparator).last else { return false }
+                return creatorManifestNames.contains(String(decoding: basename, as: UTF8.self))
+            }
+            if let manifest = manifests.first {
+                guard manifests.count == 1 else {
+                    throw WussatError.failure("The WhatsApp creator ZIP contains more than one manifest.")
+                }
+                return try readCreator(data, zip: zip, manifest: manifest, entries: entries)
             }
             if !files.isEmpty, files.allSatisfy({ $0.name.lowercased().hasSuffix(".wastickers") }) {
                 return try readBundle(zip, entries: files)
@@ -47,6 +64,132 @@ struct WhatsAppStickerArchive {
                 return name == "title.txt" || name == "author.txt"
             }) else { return nil }
             return try readPart(data, zip: zip, entries: files)
+        }
+    }
+
+    private struct CreatorManifest: Decodable {
+        struct Pack: Decodable {
+            struct Artwork: Decodable {
+                let imageFile: String
+                let emojis: [String]?
+            }
+
+            let identifier: String?
+            let name: String
+            let publisher: String?
+            let trayImageFile: String?
+            let stickers: [Artwork]
+        }
+
+        private enum CodingKeys: String, CodingKey { case stickerPacks }
+        let pack: Pack?
+
+        init(from decoder: Decoder) throws {
+            let manifest = try decoder.container(keyedBy: CodingKeys.self)
+            guard manifest.contains(.stickerPacks) else {
+                pack = nil
+                return
+            }
+            var packs = try manifest.nestedUnkeyedContainer(forKey: .stickerPacks)
+            guard !packs.isAtEnd else { throw invalidCreator }
+            pack = packs.count == 1 ? try packs.decode(Pack.self) : nil
+        }
+    }
+
+    private static func readCreator(_ data: Data, zip: StickerZIP, manifest: StickerZIP.Entry,
+                                    entries: [StickerZIP.Entry]) throws -> Self? {
+        let metadata = try zip.extract(manifest, limit: entryLimit)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let decoded = try? decoder.decode(CreatorManifest.self, from: metadata) else { throw invalidCreator }
+        guard let pack = decoded.pack else { return nil }
+        guard StickerPackFile.validText(pack.name, limit: 256),
+              StickerPackFile.validText(pack.publisher ?? "", limit: 256, allowEmpty: true),
+              !pack.stickers.isEmpty else { throw invalidCreator }
+        guard pack.stickers.count <= maxStickers else {
+            throw WussatError.failure("A pack can contain up to 500 stickers.")
+        }
+
+        var files: [String: StickerZIP.Entry] = [:]
+        var paths: Set<String> = []
+        var expandedBytes = 0
+        for entry in entries {
+            try Task.checkCancellation()
+            let directory = entry.name.utf8.last == pathSeparator
+            let path = directory ? String(decoding: entry.name.utf8.dropLast(), as: UTF8.self) : entry.name
+            guard zip.hasUTF8Name(entry), isCreatorPath(path), paths.insert(path).inserted else {
+                throw invalidCreatorPaths
+            }
+            guard entry.fits(limit: StickerPackFile.maxFileSize - expandedBytes) else { throw oversizedCreator }
+            expandedBytes += entry.uncompressedSize
+            if !directory {
+                guard files.count < maxStickers + 16 else { throw oversizedCreator }
+                files[path] = entry
+            }
+        }
+
+        let identifier = pack.identifier ?? ""
+        guard identifier.isEmpty || (isCreatorPath(identifier) && !identifier.utf8.contains(pathSeparator)) else {
+            throw invalidCreator
+        }
+        let manifestPath = manifest.name.utf8
+        let folder = manifestPath.lastIndex(of: pathSeparator).map {
+            String(decoding: manifestPath[...$0], as: UTF8.self)
+        } ?? ""
+
+        func exactFile(_ path: String) -> StickerZIP.Entry? {
+            // Swift String equality ignores Unicode normalization differences.
+            guard let entry = files[path], entry.name.utf8.elementsEqual(path.utf8) else { return nil }
+            return entry
+        }
+
+        var resolvedPaths: [String: String] = [:]
+        func asset(_ path: String) throws -> StickerZIP.Entry {
+            guard isCreatorPath(path) else { throw invalidCreatorPaths }
+            let direct = exactFile(folder + path)
+            let inPack = identifier.isEmpty ? nil : exactFile(folder + identifier + "/" + path)
+            guard direct == nil || inPack == nil else {
+                throw WussatError.failure("The WhatsApp creator ZIP contains ambiguous asset paths.")
+            }
+            guard let entry = direct ?? inPack else {
+                throw WussatError.failure("The WhatsApp creator ZIP is missing an asset listed in its manifest.")
+            }
+            if let previous = resolvedPaths.updateValue(path, forKey: entry.name), previous != path {
+                throw invalidCreatorPaths
+            }
+            guard entry.uncompressedSize > 0 else { throw invalidCreator }
+            return entry
+        }
+
+        let cover: Data?
+        if let tray = pack.trayImageFile, !tray.isEmpty {
+            cover = try zip.extract(asset(tray), limit: entryLimit)
+        } else {
+            cover = nil
+        }
+        var total = cover?.count ?? 0
+        var stickers: [Sticker] = []
+        for artwork in pack.stickers {
+            try Task.checkCancellation()
+            let entry = try asset(artwork.imageFile)
+            guard entry.fits(limit: min(entryLimit, StickerPackFile.maxFileSize - total)) else { throw oversizedCreator }
+            let emojis = artwork.emojis ?? []
+            guard emojis.count <= 3, emojis.allSatisfy({ StickerPackFile.validText($0, limit: 32) }) else {
+                throw WussatError.failure("The WhatsApp creator manifest contains invalid emoji metadata.")
+            }
+            total += entry.uncompressedSize
+            stickers.append(Sticker(data: data, entry: entry, emojis: emojis))
+        }
+        return Self(title: pack.name, publisher: pack.publisher, cover: cover, stickers: stickers)
+    }
+
+    private static func isCreatorPath(_ path: String) -> Bool {
+        guard !path.isEmpty, !path.unicodeScalars.contains(where: {
+            $0.value < 32 || (127...159).contains($0.value) || $0 == "\\" || $0 == ":"
+        }) else { return false }
+        // A combining mark can join a slash into one Character. ZIP still uses the ASCII byte as a separator.
+        return path.utf8.split(separator: pathSeparator, omittingEmptySubsequences: false).allSatisfy {
+            !$0.isEmpty && !$0.elementsEqual([0x2e]) && !$0.elementsEqual([0x2e, 0x2e])
         }
     }
 
@@ -99,7 +242,7 @@ struct WhatsAppStickerArchive {
                 throw invalidArchive
             }
             total += entry.uncompressedSize
-            stickers.append(Sticker(data: data, entry: entry))
+            stickers.append(Sticker(data: data, entry: entry, emojis: []))
         }
         return Self(title: title, publisher: publisher, cover: cover, stickers: stickers)
     }
@@ -176,5 +319,9 @@ struct WhatsAppStickerArchive {
 
     func sticker(at index: Int) throws -> Data {
         try stickers[index].read()
+    }
+
+    func emojis(at index: Int) -> [String] {
+        stickers[index].emojis
     }
 }

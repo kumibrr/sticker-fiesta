@@ -225,6 +225,108 @@ public class PackFileInstrumentedTest {
                 () -> PackFile.importWastickers(context, new ByteArrayInputStream(chatWithoutStickers), true)).chatExport());
     }
 
+    @Test public void importsCreatorManifestAssetsInDeclaredOrder() throws Exception {
+        byte[] blue = Base64.decode(image(512, Bitmap.CompressFormat.WEBP, Color.BLUE), Base64.DEFAULT);
+        byte[] red = Base64.decode(image(512, Bitmap.CompressFormat.WEBP, Color.RED), Base64.DEFAULT);
+        byte[] cover = Base64.decode(image(96, Bitmap.CompressFormat.PNG, Color.GREEN), Base64.DEFAULT);
+        var entries = new LinkedHashMap<String, byte[]>();
+        entries.put("creator/art/01.webp", red);
+        entries.put("creator/art/99.webp", blue);
+        entries.put("creator/cover.png", cover);
+        entries.put("unlisted.webp", red);
+        var pack = creatorPack("art/99.webp", "art/01.webp").put("tray_image_file", "cover.png");
+        pack.getJSONArray("stickers").put(new JSONObject().put("image_file", "art/99.webp")
+                .put("emojis", new JSONArray().put("💙")));
+        byte[] manifest = creatorManifest(pack);
+
+        PackStore.Source saved = null;
+        try {
+            entries.put("creator/contents.json", manifest);
+            saved = PackFile.importWastickers(context, new ByteArrayInputStream(zip(entries)), true);
+            assertEquals("Creator fixture", saved.title());
+            assertEquals(3, saved.stickerCount());
+            var part = saved.packs().get(0);
+            assertEquals("Creator publisher", part.publisher());
+            assertEquals("🥁,🎶", part.stickers().get(0).emoji());
+            assertArrayEquals(blue, Files.readAllBytes(store.asset(saved.name(), part.stickers().get(0).file()).toPath()));
+            assertArrayEquals(red, Files.readAllBytes(store.asset(saved.name(), part.stickers().get(1).file()).toPath()));
+            assertEquals("💙", part.stickers().get(2).emoji());
+            assertArrayEquals(blue, Files.readAllBytes(store.asset(saved.name(), part.stickers().get(2).file()).toPath()));
+            assertArrayEquals(cover, Files.readAllBytes(store.asset(saved.name(), part.tray()).toPath()));
+
+            entries.remove("creator/contents.json");
+            entries.put("creator/sticker_packs.wasticker", manifest);
+            assertEquals(saved.name(), PackFile.importWastickers(context,
+                    new ByteArrayInputStream(zip(entries)), false).name());
+
+            entries.remove("creator/sticker_packs.wasticker");
+            entries.put("creator/contents.json", manifest);
+            for (String file : new String[]{"art/01.webp", "art/99.webp", "cover.png"}) {
+                entries.put("creator/fixture/" + file, entries.remove("creator/" + file));
+            }
+            assertEquals(saved.name(), PackFile.importWastickers(context,
+                    new ByteArrayInputStream(zip(entries)), true).name());
+        } finally {
+            if (saved != null) store.remove(saved.name());
+        }
+    }
+
+    @Test public void rejectsUnsafeOrMissingCreatorAssetReferencesLocally() throws Exception {
+        var entries = new HashMap<String, byte[]>();
+        entries.put("creator/a.webp", Base64.decode(image(512, Bitmap.CompressFormat.WEBP, Color.BLUE), Base64.DEFAULT));
+        var before = store.list();
+        for (String invalid : new String[]{"missing.webp", "./a.webp", "../a.webp", "A.webp"}) {
+            entries.put("creator/contents.json", creatorManifest(creatorPack("a.webp", invalid)));
+            byte[] archive = zip(entries);
+            assertThrows(PackFile.InvalidWhatsAppBundle.class,
+                    () -> PackFile.importWastickers(context, new ByteArrayInputStream(archive), true));
+        }
+        entries.put("creator/contents.json", creatorManifest(creatorPack("a.webp")));
+        entries.put("creator/fixture/a.webp", entries.get("creator/a.webp"));
+        byte[] ambiguous = zip(entries);
+        assertThrows(PackFile.InvalidWhatsAppBundle.class,
+                () -> PackFile.importWastickers(context, new ByteArrayInputStream(ambiguous), true));
+
+        entries.remove("creator/a.webp");
+        entries.put("creator/contents.json", creatorManifest(creatorPack("a.webp", "fixture/a.webp")));
+        byte[] aliased = zip(entries);
+        assertThrows(PackFile.InvalidWhatsAppBundle.class,
+                () -> PackFile.importWastickers(context, new ByteArrayInputStream(aliased), true));
+
+        entries.put("creator/contents.json", creatorManifest(creatorPack("a.webp")));
+        entries.put("creator/a.webp", entries.remove("creator/fixture/a.webp"));
+        entries.put("creator/b.webp", entries.get("creator/a.webp"));
+        // ZipOutputStream rejects duplicate names, so replace the equal-length names in both ZIP headers.
+        byte[] duplicate = new String(zip(entries), StandardCharsets.ISO_8859_1)
+                .replace("creator/b.webp", "creator/a.webp").getBytes(StandardCharsets.ISO_8859_1);
+        IOException duplicateError = assertThrows(IOException.class,
+                () -> PackFile.importWastickers(context, new ByteArrayInputStream(duplicate), true));
+        assertFalse(duplicateError instanceof PackFile.ArchiveWithoutMetadata);
+        assertEquals(before, store.list());
+    }
+
+    @Test public void defersCreatorArchivesWithSeveralPacksToServerConversion() throws Exception {
+        var pack = creatorPack("a.webp");
+        byte[] archive = zip(Collections.singletonMap("contents.json", creatorManifest(pack, pack)));
+        var error = assertThrows(PackFile.ArchiveWithoutMetadata.class,
+                () -> PackFile.importWastickers(context, new ByteArrayInputStream(archive), true));
+        assertFalse(error.chatExport());
+    }
+
+    private static JSONObject creatorPack(String... filenames) throws Exception {
+        var stickers = new JSONArray();
+        for (String filename : filenames) {
+            stickers.put(new JSONObject().put("image_file", filename).put("emojis", new JSONArray().put("🥁").put("🎶")));
+        }
+        return new JSONObject().put("identifier", "fixture").put("name", "Creator fixture")
+                .put("publisher", "Creator publisher").put("stickers", stickers);
+    }
+
+    private static byte[] creatorManifest(JSONObject... packs) throws Exception {
+        return new JSONObject().put("sticker_packs", new JSONArray(Arrays.asList(packs)))
+                .toString().getBytes(StandardCharsets.UTF_8);
+    }
+
     @Test public void acceptsExplicitWastickersWithoutMetadataAndGenericZipsWithMetadata() throws Exception {
         byte[] webp = Base64.decode(image(512, Bitmap.CompressFormat.WEBP, Color.BLUE), Base64.DEFAULT);
         byte[] plainZip = zip(Collections.singletonMap("01.webp", webp));
