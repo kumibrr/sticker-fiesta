@@ -3,6 +3,7 @@ import { imageInfo } from "../media.ts";
 import { MAX_PACK_BYTES, TransferError } from "../model.ts";
 import type { Pack } from "../model.ts";
 import { preparedArtwork } from "../receivers.ts";
+import { interruptedPublication } from "./publish-error.ts";
 import { isRecord } from "./whatsapp.ts";
 
 export async function writeGiphy(pack: Pack, target: string): Promise<string> {
@@ -30,8 +31,8 @@ export async function writeGiphy(pack: Pack, target: string): Promise<string> {
 
   const ids: string[] = [];
   for (const [index, artwork] of uploads.entries()) {
+    const filename = `sticker-${String(index + 1).padStart(3, "0")}.gif`;
     try {
-      const filename = `sticker-${String(index + 1).padStart(3, "0")}.gif`;
       const { body, contentType } = multipart(fields, { file: { filename, contentType: "image/gif", data: artwork } });
       const reply = await jsonRequest("https://upload.giphy.com/v1/gifs", {
         method: "POST", data: body, headers: { "Content-Type": contentType },
@@ -42,8 +43,9 @@ export async function writeGiphy(pack: Pack, target: string): Promise<string> {
       }
       ids.push(id);
     } catch (error) {
-      if (!(error instanceof TransferError)) throw error;
-      throw new TransferError(`GIPHY confirmed ${ids.length}/${uploads.length} uploads (${ids.join(", ") || "none"}). ${error.message}`);
+      interruptedPublication(error, {
+        provider: "GIPHY", confirmed: ids.length, total: uploads.length, item: filename, destination: "GIPHY account", assetIDs: ids,
+      });
     }
   }
   return "GIPHY upload IDs: " + ids.join(", ");

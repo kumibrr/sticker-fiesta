@@ -6,7 +6,7 @@ import { rasterFormat } from "../media.ts";
 import { createPack, createSticker, MAX_PACK_BYTES, MAX_STICKERS, TransferError, validateText } from "../model.ts";
 import type { Pack, Sticker } from "../model.ts";
 
-const CATALOG_HOSTS = new Set(["wa.me", "api.whatsapp.com", "www.whatsapp.com"]);
+export const WHATSAPP_PACK_LINK = /^(?:(https?):\/\/)?(?:wa\.me|(?:api|www)\.whatsapp\.com)\/stickerpack\/([a-z0-9_-]{1,128})\/?(?:\?[^\s#]*)?$/i;
 const PACK_ID = /^[a-zA-Z0-9_-]{1,128}$/;
 export const MEDIA_TYPES: Record<string, "webp" | "was"> = Object.freeze({
   "image/webp": "webp",
@@ -18,11 +18,15 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function parseWhatsappLink(value: string): string {
-  const match = /^https:\/\/([^/?#]+)\/stickerpack\/([a-zA-Z0-9_-]{1,128})\/?(?:\?[^#]*)?$/.exec(value);
-  if (!match || !CATALOG_HOSTS.has(match[1])) {
+  const match = WHATSAPP_PACK_LINK.exec(value.trim());
+  if (!match || match[1]?.toLowerCase() === "http") {
     throw new TransferError("Enter a WhatsApp https://wa.me/stickerpack/ link.");
   }
   return match[2];
+}
+
+export function isWhatsappCatalogReference(reference: string): boolean {
+  return /^https?:\/\//i.test(reference) || WHATSAPP_PACK_LINK.test(reference);
 }
 
 function catalogItems(metadata: Record<string, unknown>): unknown[] {
@@ -122,9 +126,9 @@ export async function packFromCatalog(metadata: Record<string, unknown>): Promis
   });
 }
 
-export async function readWhatsapp(reference: string): Promise<Pack> {
-  if (/^https?:\/\//i.test(reference)) return packFromCatalog(await catalog(parseWhatsappLink(reference)));
-  return readArchive(reference, { chatExport: true });
+export async function readWhatsapp(reference: string, options: { selection?: string } = {}): Promise<Pack> {
+  if (isWhatsappCatalogReference(reference.trim())) return packFromCatalog(await catalog(parseWhatsappLink(reference)));
+  return readArchive(reference, { ...options, chatExport: true });
 }
 
 function tiffMetadata(exif: Buffer): Record<string, unknown> {

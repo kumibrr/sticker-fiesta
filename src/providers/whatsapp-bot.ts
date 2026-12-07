@@ -3,12 +3,16 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { mkdtemp, open, readdir, rm, stat } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pipeline } from "node:stream/promises";
+import { streamZipFiles, streamZipSize } from "../archives.ts";
 import { HTTPStatusError, jsonRequest, splitHttps } from "../http.ts";
-import { createPack, createSticker, MAX_PACK_BYTES, TransferError, validateText } from "../model.ts";
+import { createPack, createSticker, MAX_PACK_BYTES, STICKER_FIESTA_PACK_MIME, TransferError, validateText } from "../model.ts";
 import type { Pack, Sticker } from "../model.ts";
-import { writeMobile, writeWhatsapp } from "../receivers.ts";
+import { writeWhatsappDownloads } from "../receivers.ts";
+import { findPackLinks } from "../registry.ts";
 import { catalog, identifyPublicPack, isRecord, packFromCatalog, parseWhatsappLink } from "./whatsapp.ts";
 import { downloadBusinessMedia } from "./whatsapp-business.ts";
 import { inboundMessages, listenWebhook, webhookHandler, webhookRespond } from "./whatsapp-webhook.ts";
@@ -19,21 +23,23 @@ const SEND_DELAYS = [5, 30, 120];
 const MAX_COLLECTION_STICKERS = 120;
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
-const DOWNLOAD_ROUTE = /^\/download\/([A-Za-z0-9_-]{43})(?:\/(pack\.stickerfiesta|pack-\d{2}\.wastickers))?$/;
+const DOWNLOAD_ROUTE = /^\/download\/([A-Za-z0-9_-]{43})(?:\/(pack\.stickerfiesta|pack-\d{2}\.wastickers|pack-all\.zip))?$/;
 const BSUID = /^[A-Z]{2}\.[A-Za-z0-9]{1,128}$/;
 const PHONE = /^[0-9]{1,15}$/;
 const GRAPH_ID = /^[0-9]{1,30}$/;
 const FILE_NAME = "pack.stickerfiesta";
+const BUNDLE_NAME = "pack-all.zip";
 const HELP = "Send a public WhatsApp sticker pack link or one sticker. " +
   "To make a pack from multiple stickers, send collect, send the stickers, then send finish. " +
-  "You can name the pack with collect followed by its title. Send cancel to discard a collection.";
+  "You can name the pack with collect followed by its title. " +
+  "Send status to check the count or cancel to discard the collection.";
 
 type Metadata = Record<string, unknown>;
 type Content =
   | { kind: "link"; value: string }
   | { kind: "sticker"; value: Metadata }
   | { kind: "collect"; value: string }
-  | { kind: "finish" | "cancel" | "help" | "bad_title" };
+  | { kind: "finish" | "cancel" | "status" | "help" | "bad_title" | "multiple_links" };
 interface InboundJob { key: string; sender: string; deadline: number; content: Content }
 interface Job {
   key: string;
@@ -47,7 +53,8 @@ interface Job {
   download_expires: number | null;
 }
 interface Collection { title: string; stickers: Metadata[] }
-interface Download { token: string; size: number; expires: number }
+interface Download { token: string; size: number; expires: number; collectionFingerprint?: string }
+type PreparedFinish = Pick<Download, "token" | "size"> & { reply: string };
 interface Settings { phoneNumberId: string; token: string; version: string; origin: string }
 
 class CapacityExceeded extends Error {}
@@ -55,14 +62,35 @@ class CapacityExceeded extends Error {}
 const timestamp = () => Math.floor(Date.now() / 1000);
 const hash = (data: string | Buffer) => createHash("sha256").update(data);
 
+async function downloadFiles(directory: string) {
+  const names = (await readdir(directory)).filter((name) => name === FILE_NAME || /^pack-\d{2}\.wastickers$/.test(name)).sort();
+  const files = new Map<string, number>();
+  let size = 0;
+  for (const name of names) {
+    const info = await stat(join(directory, name));
+    if (!info.isFile() || !info.size) throw new TransferError("The WhatsApp bot download is incomplete.");
+    files.set(name, info.size);
+    size += info.size;
+  }
+  return { files, size };
+}
+
+function downloadHeaders(response: ServerResponse, filename: string, size?: number): void {
+  response.writeHead(200, {
+    "Content-Type": filename === FILE_NAME ? STICKER_FIESTA_PACK_MIME : "application/zip",
+    ...(size === undefined ? {} : { "Content-Length": size }),
+    "Content-Disposition": `attachment; filename="${filename}"`,
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+  });
+}
+
 function textContent(body: unknown): Content | null {
   if (typeof body !== "string" || body.length > 4096) return null;
   const value = body.trim();
-  try {
-    return { kind: "link", value: parseWhatsappLink(value) };
-  } catch {
-    const command = /^\/?(collect|finish|cancel|help)(?:\s+(.+))?$/i.exec(value);
-    if (!command) return null;
+  const command = /^\/?(collect|finish|cancel|status|help)(?:\s+(.+))?$/i.exec(value);
+  if (command) {
     const kind = command[1].toLowerCase();
     if (kind === "collect") {
       try {
@@ -73,7 +101,17 @@ function textContent(body: unknown): Content | null {
       }
     }
     if (command[2] !== undefined) return null;
-    if (kind === "finish" || kind === "cancel" || kind === "help") return { kind };
+    if (kind === "finish" || kind === "cancel" || kind === "status" || kind === "help") return { kind };
+    return null;
+  }
+
+  const links = findPackLinks(value);
+  const publicLink = links.find(([source]) => source === "whatsapp");
+  if (!publicLink) return null;
+  try {
+    const packId = parseWhatsappLink(publicLink[1]);
+    return links.length === 1 ? { kind: "link", value: packId } : { kind: "multiple_links" };
+  } catch {
     return null;
   }
 }
@@ -133,6 +171,7 @@ class Store {
     try {
       this.db.exec(`
         PRAGMA secure_delete = ON;
+        PRAGMA foreign_keys = ON;
         PRAGMA busy_timeout = 750;
         CREATE TABLE IF NOT EXISTS settings (phone_number_id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS jobs (
@@ -146,6 +185,11 @@ class Store {
         );
         CREATE TABLE IF NOT EXISTS downloads (
           token TEXT PRIMARY KEY, size INTEGER NOT NULL, expires INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS collection_downloads (
+          sender TEXT PRIMARY KEY REFERENCES collections(sender) ON DELETE CASCADE,
+          token TEXT NOT NULL REFERENCES downloads(token) ON DELETE CASCADE,
+          fingerprint TEXT NOT NULL, reply TEXT NOT NULL
         );
       `);
       const stored = this.db.prepare("SELECT phone_number_id FROM settings").get();
@@ -219,10 +263,20 @@ class Store {
     return row ? { title: String(row.title), stickers: JSON.parse(String(row.stickers)) } : null;
   }
 
-  prepare(job: Job, reply: string | null, options: { collection?: Collection; close?: boolean; download?: Download } = {}): void {
+  preparedFinish(sender: string, fingerprint: string, now: number): PreparedFinish | undefined {
+    return this.db.prepare(`
+      SELECT downloads.token, downloads.size, prepared.reply
+      FROM collection_downloads AS prepared JOIN downloads ON prepared.token = downloads.token
+      WHERE prepared.sender = ? AND prepared.fingerprint = ? AND downloads.expires > ?
+    `).get(sender, fingerprint, now) as PreparedFinish | undefined;
+  }
+
+  prepare(job: Job, reply: string | null,
+    options: { collection?: Collection; close?: boolean; download?: Download | string } = {}): void {
     const now = timestamp();
     this.transaction(() => {
       const { collection, close, download } = options;
+      const token = typeof download === "string" ? download : download?.token ?? null;
       if (collection) {
         const count = this.db.prepare("SELECT COUNT(*) AS count FROM collections WHERE expires > ? AND sender != ?").get(now, job.sender);
         if (Number(count?.count) >= 1000) throw new CapacityExceeded();
@@ -230,13 +284,22 @@ class Store {
           INSERT INTO collections VALUES (?, ?, ?, ?) ON CONFLICT(sender)
           DO UPDATE SET title = excluded.title, stickers = excluded.stickers, expires = excluded.expires
         `).run(job.sender, collection.title, JSON.stringify(collection.stickers), now + DAY);
+        this.db.prepare("DELETE FROM collection_downloads WHERE sender = ?").run(job.sender);
       }
       if (close && !download) this.db.prepare("DELETE FROM collections WHERE sender = ?").run(job.sender);
       if (reply === null) return this.complete("key = ?", job.key);
-      if (download) this.db.prepare("INSERT INTO downloads VALUES (?, ?, ?)").run(download.token, download.size, download.expires);
+      if (download && typeof download !== "string") {
+        this.db.prepare("INSERT INTO downloads VALUES (?, ?, ?)").run(download.token, download.size, download.expires);
+        if (download.collectionFingerprint) {
+          this.db.prepare(`
+            INSERT INTO collection_downloads VALUES (?, ?, ?, ?) ON CONFLICT(sender)
+            DO UPDATE SET token = excluded.token, fingerprint = excluded.fingerprint, reply = excluded.reply
+          `).run(job.sender, download.token, download.collectionFingerprint, reply);
+        }
+      }
       this.db.prepare(`
         UPDATE jobs SET stage = 'ready', reply = ?, content = ?, attempts = 0, next_try = ?, download = ? WHERE key = ?
-      `).run(reply, close && download ? "finish" : null, now, download?.token ?? null, job.key);
+      `).run(reply, close && token ? "finish" : null, now, token, job.key);
     });
   }
 
@@ -355,14 +418,28 @@ class Bot {
           if (this.store.collection(job.sender, now)) {
             return this.store.prepare(job, "A collection is already open. Send stickers, finish, or cancel.");
           }
-          return this.store.prepare(job, `Send up to ${MAX_COLLECTION_STICKERS} stickers, then send finish. Send cancel to discard them.`,
+          return this.store.prepare(job, `Send up to ${MAX_COLLECTION_STICKERS} stickers, then send finish. ` +
+            "Send status to check the count or cancel to discard the collection.",
             { collection: { title: content.value, stickers: [] } });
+        case "status": {
+          const collection = this.store.collection(job.sender, now);
+          if (!collection) return this.store.prepare(job, "No collection is open. Send collect to start one.");
+          const count = collection.stickers.length;
+          const next = count ? "Send finish when you're ready." : "Send stickers, then send finish.";
+          return this.store.prepare(job,
+            `“${collection.title}” · ${count} ${count === 1 ? "sticker" : "stickers"} received. ${next}`);
+        }
         case "finish": {
           const collection = this.store.collection(job.sender, now);
           if (!collection?.stickers.length) {
             return this.store.prepare(job, "Send collect to start a collection, then send stickers before finish.");
           }
-          return await this.publish(job, await this.loadCollection(collection), { close: true });
+          const fingerprint = hash(JSON.stringify([this.settings.origin, collection.title, collection.stickers])).digest("hex");
+          const prior = this.store.preparedFinish(job.sender, fingerprint, now);
+          if (prior && await this.canReuseDownload(prior)) {
+            return this.store.prepare(job, prior.reply, { close: true, download: prior.token });
+          }
+          return await this.publish(job, await this.loadCollection(collection), { collectionFingerprint: fingerprint });
         }
         case "cancel":
           return this.store.prepare(job, "Collection cleared.", { close: true });
@@ -370,6 +447,8 @@ class Bot {
           return this.store.prepare(job, HELP);
         case "bad_title":
           return this.store.prepare(job, "Use collect followed by a pack title up to 128 characters.");
+        case "multiple_links":
+          return this.store.prepare(job, "Send one public WhatsApp pack link at a time.");
       }
     } catch (error) {
       if (error instanceof CapacityExceeded) {
@@ -385,32 +464,42 @@ class Bot {
     }
   }
 
-  async publish(job: Job, pack: Pack, options: { close?: boolean; fallback?: boolean } = {}): Promise<void> {
+  async canReuseDownload(download: PreparedFinish): Promise<boolean> {
+    if (!TOKEN.test(download.token)) return false;
+    try {
+      const { files, size } = await downloadFiles(join(this.store.downloads, download.token));
+      return files.has(FILE_NAME) && size === download.size;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" || error instanceof TransferError) return false;
+      throw error;
+    }
+  }
+
+  async publish(job: Job, pack: Pack, options: { collectionFingerprint?: string; fallback?: boolean } = {}): Promise<void> {
     const publicPack = pack.source.startsWith("https://wa.me/stickerpack/");
     const identity = hash(publicPack ? `whatsapp\0${pack.source}` : `whatsapp-business\0${pack.title}\0`);
     if (!publicPack) for (const sticker of pack.stickers) identity.update(hash(sticker.data).digest());
     const work = await mkdtemp(join(this.store.directory, "render-"));
     try {
-      await writeMobile(pack, work, { identity: identity.digest("hex") });
-      await writeWhatsapp(pack, work);
-      const files = (await readdir(work)).filter((name) => name === FILE_NAME || /^pack-\d{2}\.wastickers$/.test(name)).sort();
-      let size = 0;
-      for (const file of files) size += (await stat(join(work, file))).size;
-      if (!files.includes(FILE_NAME)) throw new TransferError("The WhatsApp bot could not prepare the mobile download.");
+      await writeWhatsappDownloads(pack, work, identity.digest("hex"));
+      const { files, size } = await downloadFiles(work);
+      if (!files.has(FILE_NAME)) throw new TransferError("The WhatsApp bot could not prepare the mobile download.");
       if (!this.store.available(size)) throw new CapacityExceeded();
       const now = timestamp();
       if (now >= job.deadline) return this.store.done(job);
       const token = randomBytes(32).toString("base64url");
       const destination = join(this.store.downloads, token);
       const base = `${this.settings.origin}/download/${token}`;
-      const legacyLinks = files.filter((file) => file !== FILE_NAME).map((file) => `${base}/${file}`);
+      const parts = [...files.keys()].filter((file) => file !== FILE_NAME);
       const fallback = options.fallback ? "I could access only this sticker. Send a public pack link for the full pack, " +
         "or use collect to make a pack from several stickers.\n" : "";
       const reply = `${fallback}Open this download in Sticker Fiesta. The links expire one hour after creation.\n${base}/${FILE_NAME}` +
-        (legacyLinks.length ? "\nSticker Maker downloads:\n" + legacyLinks.join("\n") : "");
+        (parts.length > 1 ? `\nDownload all ${parts.length} parts for Sticker Maker. Unzip the file, then open each part.\n${base}/${BUNDLE_NAME}`
+          : parts.length ? `\nSticker Maker download:\n${base}/${parts[0]}` : "");
       renameSync(work, destination);
       try {
-        this.store.prepare(job, reply, { close: options.close, download: { token, size, expires: now + DOWNLOAD_TTL } });
+        this.store.prepare(job, reply, { close: Boolean(options.collectionFingerprint),
+          download: { token, size, expires: now + DOWNLOAD_TTL, collectionFingerprint: options.collectionFingerprint } });
       } catch (error) {
         await rm(destination, { recursive: true, force: true });
         throw error;
@@ -457,24 +546,21 @@ class Bot {
     if (!match || (request.method !== "GET" && request.method !== "HEAD")) return webhookRespond(response, 404);
     const [, token, filename = FILE_NAME] = match;
     try {
-      if (!this.store.db.prepare("SELECT 1 FROM downloads WHERE token = ? AND expires > ?").get(token, timestamp())) {
+      const saved = this.store.db.prepare("SELECT size FROM downloads WHERE token = ? AND expires > ?").get(token, timestamp());
+      if (!saved) {
         return webhookRespond(response, 404);
       }
       const path = join(this.store.downloads, token);
+      if (filename === BUNDLE_NAME) {
+        return await this.downloadBundle(request, response, path, Number(saved.size));
+      }
       // Python bot inboxes stored the mobile download as a single token-named file.
       const legacy = filename === FILE_NAME && (await stat(path)).isFile();
       const handle = await open(legacy ? path : join(path, filename), "r");
       try {
         const file = await handle.stat();
         if (!file.isFile()) return webhookRespond(response, 404);
-        response.writeHead(200, {
-          "Content-Type": filename === FILE_NAME ? "application/vnd.stickerfiesta.pack+json" : "application/zip",
-          "Content-Length": file.size,
-          "Content-Disposition": `attachment; filename="${filename}"`,
-          "Cache-Control": "no-store",
-          "Referrer-Policy": "no-referrer",
-          "X-Content-Type-Options": "nosniff",
-        });
+        downloadHeaders(response, filename, file.size);
         if (request.method === "HEAD") {
           response.end();
         } else {
@@ -490,7 +576,33 @@ class Bot {
       }
     } catch (error) {
       if (response.headersSent) response.destroy();
-      else webhookRespond(response, (error as NodeJS.ErrnoException).code === "ENOENT" ? 404 : 503);
+      else webhookRespond(response, ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "") ||
+        error instanceof TransferError ? 404 : 503);
+    }
+  }
+
+  private async downloadBundle(request: IncomingMessage, response: ServerResponse, path: string, expectedSize: number): Promise<void> {
+    const { files, size } = await downloadFiles(path);
+    const hasCollection = files.delete(FILE_NAME);
+    const parts = [...files.keys()];
+    if (size !== expectedSize || !hasCollection || parts.length < 2 ||
+        parts.some((file, index) => file !== `pack-${String(index + 1).padStart(2, "0")}.wastickers`)) {
+      return webhookRespond(response, 404);
+    }
+    const bundleSize = streamZipSize(files);
+    if (request.method === "HEAD") {
+      downloadHeaders(response, BUNDLE_NAME, bundleSize);
+      response.end();
+      return;
+    }
+    const opened = new Map<string, FileHandle>();
+    try {
+      // Pin the parts before sending headers so expiry cleanup cannot interrupt a download in progress.
+      for (const part of parts) opened.set(part, await open(join(path, part), "r"));
+      downloadHeaders(response, BUNDLE_NAME, bundleSize);
+      await pipeline(streamZipFiles(opened), response);
+    } finally {
+      await Promise.all([...opened.values()].map((file) => file.close()));
     }
   }
 }
@@ -503,7 +615,7 @@ function publicOrigin(value: string): string {
   throw new TransferError("Set --public-base-url or WHATSAPP_PUBLIC_BASE_URL to a public HTTPS origin.");
 }
 
-export async function serveWhatsappBot(inbox: string, port: number, publicBaseUrl?: string): Promise<number> {
+export async function serveWhatsappBot(inbox: string, port: number, publicBaseUrl?: string, host?: string): Promise<number> {
   const verifyToken = process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN;
   const secret = process.env.WHATSAPP_APP_SECRET;
   const token = process.env.WHATSAPP_ACCESS_TOKEN?.trim() ?? "";
@@ -547,7 +659,7 @@ export async function serveWhatsappBot(inbox: string, port: number, publicBaseUr
     })();
   }, 250);
   try {
-    return await listenWebhook(server, port);
+    return await listenWebhook(server, port, host);
   } finally {
     stopping = true;
     clearInterval(timer);

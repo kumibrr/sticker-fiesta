@@ -15,6 +15,7 @@
 		AD44066687264EF39634AC03 /* ImportActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD44066687264EF39634AC05 /* ImportActivityAttributes.swift */; };
 		B1AE3F3B7C704CA1AA130001 /* StickerFiestaMessages.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B1AE3F3B7C704CA1AA130003 /* StickerFiestaMessages.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		B1AE3F3B7C704CA1AA130002 /* WussatCore in Frameworks */ = {isa = PBXBuildFile; productRef = B1AE3F3B7C704CA1AA13000D /* WussatCore */; };
+		FBED7EF5D989410AAEC91802 /* PrivacyPolicy.html in Resources */ = {isa = PBXBuildFile; fileRef = FBED7EF5D989410AAEC91801 /* PrivacyPolicy.html */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -55,6 +56,7 @@
 		AD44066687264EF39634AC05 /* ImportActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportActivityAttributes.swift; sourceTree = "<group>"; };
 		B1AE3F3B7C704CA1AA130003 /* StickerFiestaMessages.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = StickerFiestaMessages.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B1AE3F3B7C704CA1AA130004 /* MessagesAppGroup.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MessagesAppGroup.entitlements; sourceTree = "<group>"; };
+		FBED7EF5D989410AAEC91801 /* PrivacyPolicy.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = PrivacyPolicy.html; path = ../assets/privacy/PrivacyPolicy.html; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -144,6 +146,7 @@
 				AD44066687264EF39634AC09 /* WussatImportWidget */,
 				B1AE3F3B7C704CA1AA130007 /* WussatMessages */,
 				AD44066687264EF39634AC0A /* Shared */,
+				FBED7EF5D989410AAEC91801 /* PrivacyPolicy.html */,
 				B5A5AEF375884F19A9DD7C94 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -306,6 +309,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FBED7EF5D989410AAEC91802 /* PrivacyPolicy.html in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -91,8 +91,9 @@ function unpackFrames(data: Buffer, width: number, height: number): RenderedFram
   }));
 }
 
-async function renderWebm(data: Buffer, rejectLong: boolean): Promise<RenderedAnimation> {
-  const limit = rejectLong ? 201 : 200;
+async function renderWebm(data: Buffer, rejectLong: boolean, firstFrameOnly: boolean): Promise<RenderedAnimation> {
+  const maximum = rejectLong ? 201 : 200;
+  const limit = firstFrameOnly ? 1 : maximum;
   const raw = await ffmpeg(data, [
     "-threads", "1", "-f", "matroska", "-protocol_whitelist", "pipe", "-c:v", "libvpx-vp9",
     "-i", "pipe:0", "-map", "0:v:0", "-an", "-frames:v", String(limit),
@@ -130,7 +131,7 @@ function lottiePlayer() {
   return lottie;
 }
 
-function renderLottie(data: Buffer, rejectLong: boolean): RenderedAnimation {
+function renderLottie(data: Buffer, rejectLong: boolean, maxFrames = Infinity): RenderedAnimation {
   if (data.length > MAX_DRAWING_BYTES) throw new TransferError("The Lottie drawing exceeds 2 MiB.");
   const spec = JSON.parse(data.toString("utf8"));
   const { w, h, fr, ip, op, assets = [] } = spec;
@@ -155,7 +156,8 @@ function renderLottie(data: Buffer, rejectLong: boolean): RenderedAnimation {
   });
   try {
     if (!animation.isLoaded) throw new TransferError("The Lottie drawing could not be loaded.");
-    const frames = Array.from({ length: Math.ceil(Math.min(10, count / fr) * 20) }, (_, index) => {
+    const length = Math.min(maxFrames, Math.ceil(Math.min(10, count / fr) * 20));
+    const frames = Array.from({ length }, (_, index) => {
       animation.goToAndStop(Math.min(count - 1, Math.round(index * fr / 20)), true);
       const rgba = Buffer.from(context.getImageData(0, 0, 512, 512).data);
       return { width: 512, height: 512, rgba };
@@ -166,12 +168,13 @@ function renderLottie(data: Buffer, rejectLong: boolean): RenderedAnimation {
   }
 }
 
-async function renderRaster(data: Buffer): Promise<RenderedAnimation> {
+async function renderRaster(data: Buffer, firstFrameOnly: boolean): Promise<RenderedAnimation> {
   const { format, width, height, pages } = await imageInfo(data);
   if (pages > 240 || width * height * pages > MAX_PIXELS) {
     throw new TransferError("The sticker has too many animation pixels.");
   }
   if (format === "apng") {
+    const frameCount = firstFrameOnly ? 1 : pages;
     const durations: number[] = [];
     for (const { kind, payload } of pngChunks(data)) {
       if (kind === "fcTL") {
@@ -188,29 +191,32 @@ async function renderRaster(data: Buffer): Promise<RenderedAnimation> {
       await writeFile(path, data);
       const raw = await ffmpeg(null, [
         "-threads", "1", "-protocol_whitelist", "file", "-f", "apng", "-i", path,
-        "-map", "0:v:0", "-fps_mode", "passthrough", "-frames:v", String(pages),
+        "-map", "0:v:0", "-fps_mode", "passthrough", "-frames:v", String(frameCount),
         "-threads", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1",
-      ], width * height * 4 * pages);
+      ], width * height * 4 * frameCount);
       const frames = unpackFrames(raw, width, height);
-      if (frames.length !== pages) throw new TransferError("Invalid APNG frame count.");
-      return { frames, durations };
+      if (frames.length !== frameCount) throw new TransferError("Invalid APNG frame count.");
+      return { frames, durations: durations.slice(0, frameCount) };
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
   }
-  const input = sharp(data, { animated: true, limitInputPixels: MAX_PIXELS });
+  const input = sharp(data, { animated: !firstFrameOnly, limitInputPixels: MAX_PIXELS });
   const { delay } = await input.metadata();
   const raw = await input.toColourspace("srgb").ensureAlpha().raw().toBuffer();
   const frames = unpackFrames(raw, width, height);
   return { frames, durations: frames.map((_, index) => Math.max(1, delay?.[index] || 100)) };
 }
 
-export async function renderFrames(sticker: Sticker, options: { rejectLong?: boolean } = {}): Promise<RenderedAnimation> {
-  const rejectLong = options.rejectLong ?? true;
+export async function renderFrames(
+  sticker: Sticker, { rejectLong = true, firstFrameOnly = false }: { rejectLong?: boolean; firstFrameOnly?: boolean } = {},
+): Promise<RenderedAnimation> {
   try {
-    if (sticker.format === "webm") return await renderWebm(sticker.data, rejectLong);
-    if (sticker.format === "tgs") return renderLottie(gunzipSync(sticker.data, { maxOutputLength: MAX_DRAWING_BYTES }), rejectLong);
-    if (sticker.format === "lottie") return renderLottie(sticker.data, rejectLong);
+    // First-frame rendering is for thumbnails and cover art.
+    const vectorLimit = firstFrameOnly ? 1 : undefined;
+    if (sticker.format === "webm") return await renderWebm(sticker.data, rejectLong, firstFrameOnly);
+    if (sticker.format === "tgs") return renderLottie(gunzipSync(sticker.data, { maxOutputLength: MAX_DRAWING_BYTES }), rejectLong, vectorLimit);
+    if (sticker.format === "lottie") return renderLottie(sticker.data, rejectLong, vectorLimit);
     if (sticker.format === "was") {
       let found = false;
       const name = "animation/animation.json";
@@ -225,9 +231,9 @@ export async function renderFrames(sticker: Sticker, options: { rejectLong?: boo
         },
       });
       if (!Object.hasOwn(files, name)) throw new TransferError("The WAS sticker is missing its Lottie drawing.");
-      return renderLottie(Buffer.from(files[name]), rejectLong);
+      return renderLottie(Buffer.from(files[name]), rejectLong, vectorLimit);
     }
-    return await renderRaster(sticker.data);
+    return await renderRaster(sticker.data, firstFrameOnly);
   } catch (error) {
     throw new TransferError(`Could not render ${sticker.name}: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -299,7 +305,7 @@ async function encodeApng(frames: Buffer[], durations: number[], size: Size, loo
 
 async function encodeFitted(
   frames: Buffer[], durations: number[], format: "PNG" | "GIF" | "WEBP",
-  size: Size, { loop = 0, quality }: { loop?: number; quality?: number },
+  size: Size, { loop = 0, quality, effort }: { loop?: number; quality?: number; effort?: number },
 ): Promise<Buffer> {
   if (format === "PNG") {
     return frames.length === 1 ? staticPng(frames[0], size) : encodeApng(frames, durations, size, loop);
@@ -307,7 +313,7 @@ async function encodeFitted(
   const [width, height] = size;
   const input = sharp(Buffer.concat(frames), { raw: { width, height: height * frames.length, pageHeight: height, channels: 4 } });
   const timing = frames.length > 1 ? { loop, delay: durations } : {};
-  return format === "GIF" ? input.gif(timing).toBuffer() : input.webp({ ...timing, quality }).toBuffer();
+  return format === "GIF" ? input.gif(timing).toBuffer() : input.webp({ ...timing, quality, effort }).toBuffer();
 }
 
 function checkTiming(frames: RenderedFrame[], durations: number[]) {
@@ -378,26 +384,150 @@ export async function promoteStillWebp(data: Buffer): Promise<Buffer> {
   ]));
 }
 
+const WHATSAPP_STATIC_LIMIT = 100_000;
+
+interface WebpChunk { type: string; start: number; length: number }
+
+function webpChunks(data: Buffer, start: number, end: number): WebpChunk[] | null {
+  const chunks: WebpChunk[] = [];
+  for (let offset = start; offset < end;) {
+    if (offset + 8 > end) return null;
+    const type = data.toString("latin1", offset, offset + 4);
+    const length = data.readUInt32LE(offset + 4);
+    const payload = offset + 8;
+    const next = payload + length + length % 2;
+    if (next > end || (length % 2 !== 0 && data[next - 1] !== 0)) return null;
+    chunks.push({ type, start: payload, length });
+    offset = next;
+  }
+  return chunks;
+}
+
+function webpContainer(data: Buffer): WebpChunk[] | null {
+  if (data.length < 20 || data.toString("latin1", 0, 4) !== "RIFF" ||
+      data.toString("latin1", 8, 12) !== "WEBP" || data.readUInt32LE(4) !== data.length - 8) return null;
+  return webpChunks(data, 12, data.length);
+}
+
+function isWebpImage({ type, length }: WebpChunk): boolean {
+  return length > 0 && (type === "VP8 " || type === "VP8L");
+}
+
+function validWhatsAppAnimation(data: Buffer, chunks: WebpChunk[]): boolean {
+  const [canvas, ...body] = chunks;
+  if (canvas?.type !== "VP8X" || canvas.length !== 10 || !(data[canvas.start] & 0x02) ||
+      data.readUIntLE(canvas.start + 4, 3) !== 511 || data.readUIntLE(canvas.start + 7, 3) !== 511) return false;
+  let hasAnimation = false;
+  let frames = 0;
+  let duration = 0;
+  for (const { type, start, length } of body) {
+    if (type === "ANIM") {
+      if (hasAnimation || length !== 6) return false;
+      hasAnimation = true;
+    } else if (type === "ANMF") {
+      if (!hasAnimation || length < 24) return false;
+      const readFrame = (offset: number) => data.readUIntLE(start + offset, 3);
+      if (2 * readFrame(0) + readFrame(6) >= 512 || 2 * readFrame(3) + readFrame(9) >= 512) return false;
+      const delay = readFrame(12);
+      if (delay < 8 || delay > 10_000 - duration) return false;
+      const frameChunks = webpChunks(data, start + 16, start + length);
+      if (!frameChunks || frameChunks.filter(isWebpImage).length !== 1) return false;
+      duration += delay;
+      frames++;
+    }
+  }
+  return frames >= 2;
+}
+
+export function validateMobileWebp(data: Buffer, animated: boolean) {
+  const chunks = webpContainer(data);
+  if (!chunks || !chunks.length) throw new TransferError("A mobile sticker has an invalid WebP container.");
+  if (animated) {
+    if (!validWhatsAppAnimation(data, chunks)) {
+      throw new TransferError("A mobile sticker has invalid WebP animation timing or frame data.");
+    }
+  } else if (chunks.filter(isWebpImage).length !== 1 || chunks.some(({ type }) => type === "ANIM" || type === "ANMF")) {
+    throw new TransferError("A mobile sticker has an invalid static WebP container.");
+  }
+}
+
+function isImageOnlyStillWebp(data: Buffer): boolean {
+  const chunks = webpContainer(data);
+  if (!chunks) return false;
+  let extendedAlpha = false;
+  for (const { type, start, length } of chunks) {
+    if (length === 0) return false;
+    if (type === "VP8X") {
+      if (length !== 10 || (data.readUInt32LE(start) & ~0x10) !== 0) return false;
+      extendedAlpha = data[start] === 0x10;
+    }
+  }
+  const layout = chunks.map(({ type }) => type).join("/");
+  return layout === "VP8 " || layout === "VP8L" || layout === "VP8X/VP8L" ||
+    layout === (extendedAlpha ? "VP8X/ALPH/VP8 " : "VP8X/VP8 ");
+}
+
 async function staticWebp(frame: RenderedFrame, size: Size, name: string) {
   const rgba = await fitted(frame, size);
   for (const quality of [90, 75, 60, 45, 30, 15]) {
     const data = await encodeFitted([rgba], [100], "WEBP", size, { quality });
-    if (data.length <= 100_000) return { data, animated: false };
+    if (data.length <= WHATSAPP_STATIC_LIMIT) return { data, animated: false };
   }
   throw new TransferError(`${name} does not fit WhatsApp's 100 KB limit.`);
+}
+
+const WHATSAPP_ANIMATION_LIMIT = 500_000;
+const WHATSAPP_ANIMATION_STRIDES = [1, 2, 3, 5, 8, 12, 20, 32];
+
+function sampleAnimation(frames: Buffer[], durations: number[], stride: number) {
+  const sampled = frames.filter((_, index) => index % stride === 0);
+  const timing = sampled.map((_, index) => durations.slice(index * stride, (index + 1) * stride).reduce((a, b) => a + b, 0));
+  return { sampled, timing };
+}
+
+async function encodeWasForWhatsApp(frames: Buffer[], durations: number[], size: Size): Promise<Buffer | null> {
+  let minimumStride = 1;
+  for (const stride of WHATSAPP_ANIMATION_STRIDES) {
+    if (stride < minimumStride) continue;
+    const { sampled, timing } = sampleAnimation(frames, durations, stride);
+    if (sampled.length < 2) break;
+    const encode = (quality: number) => encodeFitted(sampled, timing, "WEBP", size, { quality, effort: 2 });
+    const fullQuality = await encode(82);
+    if (fullQuality.length <= WHATSAPP_ANIMATION_LIMIT) return fullQuality;
+    const smallest = await encode(14);
+    if (smallest.length > WHATSAPP_ANIMATION_LIMIT) {
+      // Fewer frames can bring complex catalog animations under the cap without repeating every quality trial.
+      minimumStride = Math.ceil(stride * smallest.length / WHATSAPP_ANIMATION_LIMIT);
+      continue;
+    }
+
+    const medium = await encode(48);
+    if (medium.length <= WHATSAPP_ANIMATION_LIMIT) {
+      const higher = await encode(65);
+      return higher.length <= WHATSAPP_ANIMATION_LIMIT ? higher : medium;
+    }
+    const lower = await encode(30);
+    return lower.length <= WHATSAPP_ANIMATION_LIMIT ? lower : smallest;
+  }
+  return null;
 }
 
 export async function whatsappWebp(sticker: Sticker): Promise<{ data: Buffer; animated: boolean }> {
   const { frames, durations } = await renderFrames(sticker);
   const size: Size = [512, 512];
+  if (frames.length === 1 && sticker.format === "webp" && sticker.data.length <= WHATSAPP_STATIC_LIMIT &&
+      frames[0].width === size[0] && frames[0].height === size[1] && isImageOnlyStillWebp(sticker.data)) {
+    return { data: sticker.data, animated: false };
+  }
   const normalized = durations.map((duration) => Math.max(8, duration));
   if (frames.length > 1 && normalized.reduce((a, b) => a + b, 0) > 10_000) {
     throw new TransferError(`${sticker.name} exceeds WhatsApp's 10-second animation limit.`);
   }
-  if (frames.length > 1 && sticker.format === "webp" && sticker.data.length <= 500_000 &&
+  if (frames.length > 1 && sticker.format === "webp" && sticker.data.length <= WHATSAPP_ANIMATION_LIMIT &&
       frames[0].width === 512 && frames[0].height === 512 &&
       durations.every((duration, index) => duration === normalized[index])) {
-    return { data: sticker.data, animated: true };
+    const chunks = webpContainer(sticker.data);
+    if (chunks && validWhatsAppAnimation(sticker.data, chunks)) return { data: sticker.data, animated: true };
   }
   if (frames.every((frame) => frame.rgba.equals(frames[0].rgba))) {
     return staticWebp(frames[0], size, sticker.name);
@@ -405,13 +535,16 @@ export async function whatsappWebp(sticker: Sticker): Promise<{ data: Buffer; an
 
   const resized: Buffer[] = [];
   for (const frame of frames) resized.push(await fitted(frame, size));
-  for (const stride of [1, 2, 3, 5, 8, 12, 20, 32]) {
-    const selected = resized.filter((_, index) => index % stride === 0);
-    if (selected.length < 2) break;
-    const timing = selected.map((_, index) => normalized.slice(index * stride, (index + 1) * stride).reduce((a, b) => a + b, 0));
+  if (sticker.format === "was") {
+    const data = await encodeWasForWhatsApp(resized, normalized, size);
+    if (data && (await imageInfo(data)).animated) return { data, animated: true };
+  }
+  for (const stride of WHATSAPP_ANIMATION_STRIDES) {
+    const { sampled, timing } = sampleAnimation(resized, normalized, stride);
+    if (sampled.length < 2) break;
     for (const quality of [82, 65, 48, 30, 14]) {
-      const data = await encodeFitted(selected, timing, "WEBP", size, { quality });
-      if (data.length > 500_000) continue;
+      const data = await encodeFitted(sampled, timing, "WEBP", size, { quality });
+      if (data.length > WHATSAPP_ANIMATION_LIMIT) continue;
       if ((await imageInfo(data)).animated) return { data, animated: true };
       if (stride === 1) return staticWebp(frames[0], size, sticker.name);
     }
@@ -456,8 +589,13 @@ export function splitPack<T>(stickers: readonly T[]): T[][] {
 }
 
 export async function packCover(stickerWebp: Buffer): Promise<Buffer> {
-  const { frames } = await renderRaster(stickerWebp);
-  const frame = frames.find(({ rgba }) => rgba.some((value, index) => index % 4 === 3 && value > 0)) ?? frames[0];
+  const isVisible = ({ rgba }: RenderedFrame) => rgba.some((value, index) => index % 4 === 3 && value > 0);
+  const { frames: [first] } = await renderRaster(stickerWebp, true);
+  let frame = first;
+  if (!isVisible(first)) {
+    const { frames } = await renderRaster(stickerWebp, false);
+    frame = frames.find(isVisible) ?? first;
+  }
   return encodeFrames([frame], [100], "PNG", [96, 96]);
 }
 

@@ -28,7 +28,7 @@ async function rejectSidecars(database: string): Promise<void> {
   }
 }
 
-function selectedRows(db: DatabaseSync, id: string) {
+function verifySnapshotSchema(db: DatabaseSync): void {
   for (const [table, expected] of Object.entries(REQUIRED_COLUMNS)) {
     const schema = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)?.sql;
     const columns = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name));
@@ -37,6 +37,50 @@ function selectedRows(db: DatabaseSync, id: string) {
       throw new TransferError("Unsupported WhatsApp Sticker.sqlite schema.");
     }
   }
+}
+
+async function withSnapshot<T>(path: string, read: (db: DatabaseSync) => T): Promise<T> {
+  try {
+    const database = await realpath(resolve(expandHome(validateText(path, "database path", { maximum: 4096 }))));
+    if (!(await stat(database)).isFile()) throw new TransferError("Select a WhatsApp Sticker.sqlite file.");
+    await rejectSidecars(database);
+    const uri = pathToFileURL(database);
+    uri.search = "?mode=ro&immutable=1";
+    const db = new DatabaseSync(uri, { readOnly: true });
+    try {
+      db.exec("PRAGMA trusted_schema = OFF; BEGIN");
+      verifySnapshotSchema(db);
+      return read(db);
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    if (error instanceof TransferError) throw error;
+    throw new TransferError("Could not read the selected WhatsApp desktop snapshot.");
+  }
+}
+
+export async function listWhatsappDesktopPacks(database: string) {
+  return withSnapshot(database, (db) => db.prepare(`
+    WITH membership AS (
+      SELECT ZSTICKERPACK, COUNT(*) AS sticker_rows FROM ${STICKER_TABLE} GROUP BY ZSTICKERPACK
+    ), inventory AS (
+      SELECT Z_PK, ZSTICKERPACKID AS pack_id, ZNAME AS title, COALESCE(ZPUBLISHER, '') AS publisher,
+        ZSTICKERCOUNT AS sticker_count, COUNT(*) OVER (PARTITION BY ZSTICKERPACKID COLLATE BINARY) AS duplicates
+      FROM ${PACK_TABLE}
+    )
+    SELECT pack_id, title, publisher, sticker_count, COALESCE(sticker_rows, 0) AS sticker_rows
+    FROM inventory LEFT JOIN membership ON ZSTICKERPACK = Z_PK
+    WHERE duplicates = 1 AND typeof(Z_PK) = 'integer'
+      AND typeof(pack_id) = 'text' AND trim(pack_id) <> ''
+      AND typeof(title) = 'text' AND trim(title) <> ''
+      AND typeof(publisher) = 'text'
+      AND typeof(sticker_count) = 'integer' AND sticker_count BETWEEN 1 AND ?
+    ORDER BY title COLLATE NOCASE, pack_id COLLATE BINARY
+  `).all(MAX_STICKERS));
+}
+
+function selectedRows(db: DatabaseSync, id: string) {
   const packQuery = db.prepare(`
     SELECT Z_PK, ZNAME, ZPUBLISHER, ZSTICKERCOUNT, ZTRAYIMAGEFILEPATH, ZTRAYFILELENGTH,
       typeof(Z_PK) AS pk_type, typeof(ZTRAYFILELENGTH) AS length_type
@@ -110,24 +154,22 @@ export async function readWhatsappDesktop(reference: string): Promise<Pack> {
     if (!isRecord(configuration) || !["database", "assets", "pack_id"].every((field) => Object.hasOwn(configuration, field))) {
       throw new TransferError("The WhatsApp desktop pack JSON file needs database, assets and pack_id fields.");
     }
-    const database = await realpath(resolve(dirname(path), expandHome(validateText(configuration.database, "database path", { maximum: 4096 }))));
-    const assets = await realpath(resolve(dirname(path), expandHome(validateText(configuration.assets, "assets path", { maximum: 4096 }))));
-    if (!(await stat(database)).isFile() || !(await stat(assets)).isDirectory()) {
-      throw new TransferError("The WhatsApp database file or assets folder is missing.");
-    }
-    const id = validateText(configuration.pack_id, "WhatsApp pack ID");
-    await rejectSidecars(database);
-    const uri = pathToFileURL(database);
-    uri.search = "?mode=ro&immutable=1";
-    const db = new DatabaseSync(uri, { readOnly: true });
-    const { pack, entries } = (() => {
-      try {
-        db.exec("PRAGMA trusted_schema = OFF; BEGIN");
-        return selectedRows(db, id);
-      } finally {
-        db.close();
-      }
-    })();
+    const directory = dirname(path);
+    const database = resolve(directory, expandHome(validateText(configuration.database, "database path", { maximum: 4096 })));
+    const assets = resolve(directory, expandHome(validateText(configuration.assets, "assets path", { maximum: 4096 })));
+    return await readWhatsappDesktopPack(database, assets, validateText(configuration.pack_id, "WhatsApp pack ID"));
+  } catch (error) {
+    if (error instanceof TransferError) throw error;
+    throw new TransferError("Could not read the selected WhatsApp desktop snapshot.");
+  }
+}
+
+export async function readWhatsappDesktopPack(database: string, assetsDirectory: string, packId: string): Promise<Pack> {
+  try {
+    const id = validateText(packId, "WhatsApp pack ID");
+    const assets = await realpath(resolve(expandHome(validateText(assetsDirectory, "assets path", { maximum: 4096 }))));
+    if (!(await stat(assets)).isDirectory()) throw new TransferError("Select a WhatsApp sticker assets folder.");
+    const { pack, entries } = await withSnapshot(database, (db) => selectedRows(db, id));
     const cover = pack.ZTRAYIMAGEFILEPATH == null || pack.ZTRAYIMAGEFILEPATH === "" ? null :
       await localAsset(assets, pack.ZTRAYIMAGEFILEPATH, pack.ZTRAYFILELENGTH, pack.length_type, true);
     let total = cover?.length ?? 0;

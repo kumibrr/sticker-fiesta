@@ -148,20 +148,28 @@ export function createWebhookServer(inbox: string, token: string, secret: string
   return server;
 }
 
-export function listenWebhook(server: http.Server, port: number): Promise<number> {
+export function listenWebhook(server: http.Server, port: number, host = "127.0.0.1"): Promise<number> {
   return new Promise((resolve, reject) => {
     let exitCode = 0;
     const interrupt = () => {
       exitCode = 130;
       server.close();
     };
-    const cleanup = () => process.removeListener("SIGINT", interrupt);
+    const terminate = () => { server.close(); };
+    const cleanup = () => {
+      process.removeListener("SIGINT", interrupt);
+      process.removeListener("SIGTERM", terminate);
+    };
     server.once("error", (error) => { cleanup(); reject(error); });
     server.once("close", () => { cleanup(); resolve(exitCode); });
-    server.listen(port, "127.0.0.1", () => {
+    server.listen(port, host, () => {
       process.once("SIGINT", interrupt);
+      process.once("SIGTERM", terminate);
       const address = server.address();
-      if (address && typeof address === "object") console.log(`Listening on http://127.0.0.1:${address.port}/webhook`);
+      if (address && typeof address === "object") {
+        const listeningHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
+        console.log(`Listening on http://${listeningHost}:${address.port}/webhook`);
+      }
     });
   });
 }

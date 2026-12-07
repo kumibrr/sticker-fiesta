@@ -35,6 +35,27 @@ public struct WhatsAppCatalogPack: Sendable {
     }
 }
 
+public struct WhatsAppCatalogRetry: LocalizedError, Sendable {
+    public let packID: String
+
+    public init?(packID: String, causedBy error: any Error) {
+        guard WhatsAppPackClient.isValidPackID(packID),
+              let transport = error as? WussatError,
+              case let .transport(_, code) = transport else { return nil }
+        switch code {
+        case .notConnectedToInternet, .timedOut, .networkConnectionLost,
+             .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost:
+            self.packID = packID
+        default:
+            return nil
+        }
+    }
+
+    public var errorDescription: String? {
+        "Couldn’t load the WhatsApp pack. Check your connection and try again."
+    }
+}
+
 public enum WhatsAppPackClient {
     private static let catalogHosts: Set<String> = ["wa.me", "api.whatsapp.com", "www.whatsapp.com"]
     private static let session: URLSession = {
@@ -45,31 +66,28 @@ public enum WhatsAppPackClient {
     }()
 
     public static func isWhatsAppLink(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
+        catalogPackID(raw.trimmingCharacters(in: .whitespacesAndNewlines)) != nil
+    }
+
+    private static func catalogPackID(_ raw: String) -> String? {
+        let parsed = URL(string: raw)
+        let candidate = parsed?.scheme == nil ? URL(string: "https://\(raw)") : parsed
+        guard let url = candidate,
               url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil, url.port == nil,
               let host = url.host?.lowercased(),
               catalogHosts.contains(host) else {
-            return false
+            return nil
         }
         let parts = url.pathComponents.filter { $0 != "/" }
-        return parts.count == 2 && parts[0] == "stickerpack" && isValidPackID(parts[1])
+        guard parts.count == 2 && parts[0] == "stickerpack" && isValidPackID(parts[1]) else { return nil }
+        return parts[1]
     }
 
     public static func parsePackID(_ raw: String) throws -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let url = URL(string: trimmed),
-           url.scheme?.lowercased() == "https",
-           let host = url.host?.lowercased(),
-           catalogHosts.contains(host) {
-            let parts = url.pathComponents.filter { $0 != "/" }
-            if parts.count == 2 && parts[0] == "stickerpack" && isValidPackID(parts[1]) {
-                return parts[1]
-            }
-        }
-        if isValidPackID(trimmed) {
-            return trimmed
-        }
+        let reference = try SharedPackLink.reference(from: raw, for: "whatsapp")
+        if let id = catalogPackID(reference) { return id }
+        if isValidPackID(reference) { return reference }
         throw WussatError.failure("Enter a WhatsApp https://wa.me/stickerpack/ link.")
     }
 
@@ -221,7 +239,9 @@ public enum WhatsAppPackClient {
             (data, response) = try await session.data(from: url)
         } catch {
             try Task.checkCancellation()
-            throw WussatError.failure("Could not reach WhatsApp to fetch the sticker pack.")
+            let message = "Could not reach WhatsApp to fetch the sticker pack."
+            if let network = error as? URLError { throw WussatError.transport(message, network.code) }
+            throw WussatError.failure(message)
         }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw WussatError.failure("WhatsApp could not serve that public sticker pack.")

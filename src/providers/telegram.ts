@@ -298,7 +298,7 @@ async function managedTarget(pack: Pack, target: string) {
 }
 
 export async function writeTelegram(pack: Pack, target: string): Promise<string> {
-  const { token, owner, prepared, common, url, title } = await managedTarget(pack, target);
+  const { token, owner, name, prepared, common, url, title } = await managedTarget(pack, target);
   const inputs = [];
   for (const [index, sticker] of pack.stickers.entries()) {
     inputs.push((await stage(token, owner, sticker, prepared[index])).input);
@@ -323,6 +323,21 @@ export async function writeTelegram(pack: Pack, target: string): Promise<string>
         `The result for '${pack.stickers[index].name}' is unconfirmed. Check the set before retrying. ${error.message}`,
       );
     }
+  }
+  // Telegram can acknowledge a duplicate addition without changing the set.
+  let publishedCount: number;
+  try {
+    const result = await telegramCall(token, "getStickerSet", { query: { name } });
+    if (!record(result) || result.sticker_type !== "regular" || !Array.isArray(result.stickers)) {
+      throw new TransferError("Telegram did not return a regular sticker set.");
+    }
+    publishedCount = result.stickers.length;
+  } catch (error) {
+    if (!(error instanceof TransferError)) throw error;
+    throw new TransferError(`Telegram could not verify the sticker count for ${url}. Open the set before retrying. ${error.message}`);
+  }
+  if (publishedCount !== inputs.length) {
+    throw new TransferError(`Telegram reports a sticker count of ${publishedCount} for ${url}. Expected ${inputs.length}. Open the set before retrying.`);
   }
   return url;
 }

@@ -9,13 +9,56 @@ import CommonCrypto
 #endif
 
 final class WhatsAppPackClientTests: XCTestCase {
+    func testKeepsOnlyTheValidatedPackIDForNetworkRetries() throws {
+        let link = "Try this set: <https://wa.me/stickerpack/Fiesta_01>."
+        let packID = try WhatsAppPackClient.parsePackID(link)
+        for code in [URLError.Code.notConnectedToInternet, .timedOut, .networkConnectionLost, .cannotFindHost] {
+            let retry = try XCTUnwrap(WhatsAppCatalogRetry(
+                packID: packID, causedBy: WussatError.transport("Network request failed.", code)
+            ))
+            XCTAssertEqual(retry.packID, "Fiesta_01")
+            XCTAssertEqual(retry.localizedDescription, "Couldn’t load the WhatsApp pack. Check your connection and try again.")
+        }
+        XCTAssertNil(WhatsAppCatalogRetry(
+            packID: link, causedBy: WussatError.transport("Network request failed.", .timedOut)
+        ))
+    }
+
+    func testDoesNotOfferRetryForInvalidResponsesCertificatesOrCancellation() {
+        let failures: [Error] = [
+            WussatError.failure("WhatsApp could not serve that public sticker pack."),
+            WussatError.transport("Invalid certificate.", .serverCertificateUntrusted),
+            WussatError.transport("Cancelled.", .cancelled),
+            CancellationError()
+        ]
+        for failure in failures {
+            XCTAssertNil(WhatsAppCatalogRetry(packID: "Example", causedBy: failure))
+        }
+    }
+
     func testParsesWhatsAppCatalogLinks() throws {
         XCTAssertTrue(WhatsAppPackClient.isWhatsAppLink("https://wa.me/stickerpack/CuppyPack_01"))
         XCTAssertTrue(WhatsAppPackClient.isWhatsAppLink("https://api.whatsapp.com/stickerpack/abc-123/?foo=bar"))
         XCTAssertFalse(WhatsAppPackClient.isWhatsAppLink("https://t.me/addstickers/HotCherry"))
         XCTAssertEqual(try WhatsAppPackClient.parsePackID("https://wa.me/stickerpack/CuppyPack_01"), "CuppyPack_01")
         XCTAssertEqual(try WhatsAppPackClient.parsePackID("https://www.whatsapp.com/stickerpack/abc-123/"), "abc-123")
+        XCTAssertEqual(try WhatsAppPackClient.parsePackID("WA.ME/stickerpack/CuppyPack_01"), "CuppyPack_01")
+        XCTAssertFalse(WhatsAppPackClient.isWhatsAppLink("http://wa.me/stickerpack/Example"))
         XCTAssertEqual(try WhatsAppPackClient.parsePackID("DirectPackId"), "DirectPackId")
+    }
+
+    func testExtractsPublicPackLinksFromSharedMessages() throws {
+        let link = "https://wa.me/stickerpack/Example"
+        XCTAssertEqual(try WhatsAppPackClient.parsePackID("Try these stickers: <\(link)>"), "Example")
+        XCTAssertEqual(try WhatsAppPackClient.parsePackID("A pack for you\n\(link)."), "Example")
+        XCTAssertEqual(try WhatsAppPackClient.parsePackID("A pack for you\nwa.me/stickerpack/Example."), "Example")
+        XCTAssertThrowsError(try WhatsAppPackClient.parsePackID("https://wa.me.example/stickerpack/Example"))
+        XCTAssertThrowsError(try WhatsAppPackClient.parsePackID("https://example.test/?ref=\(link)"))
+        XCTAssertThrowsError(try WhatsAppPackClient.parsePackID("https://example.test/?ref=wa.me/stickerpack/Example"))
+        XCTAssertThrowsError(try WhatsAppPackClient.parsePackID("\(link) or https://wa.me/stickerpack/Second"))
+        XCTAssertThrowsError(try WhatsAppPackClient.parsePackID("\(link) or https://t.me/addstickers/Second")) { error in
+            XCTAssertEqual(error.localizedDescription, "Enter one sticker pack link at a time.")
+        }
     }
 
     func testUnwrapsStoredWASAnimation() throws {

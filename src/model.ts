@@ -3,6 +3,7 @@
 export const MAX_ASSET_BYTES = 16 * 1024 * 1024;
 export const MAX_PACK_BYTES = 128 * 1024 * 1024;
 export const MAX_STICKERS = 500;
+export const STICKER_FIESTA_PACK_MIME = "application/vnd.stickerfiesta.pack+json";
 
 export const FORMATS = new Set([
   "png",

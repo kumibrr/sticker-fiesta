@@ -4,8 +4,9 @@ import { open } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
-import { TransferError } from "./model.ts";
+import { createPack, TransferError } from "./model.ts";
 import { serveWhatsappBot } from "./providers/whatsapp-bot.ts";
+import { listWhatsappDesktopPacks, readWhatsappDesktopPack } from "./providers/whatsapp-desktop.ts";
 import { serveWebhook } from "./providers/whatsapp-webhook.ts";
 import { executeTransfer, PROVIDERS, readPack } from "./registry.ts";
 import { onShutdown, serveTelegramBot } from "./telegram-bot.ts";
@@ -19,20 +20,27 @@ Usage: node src/cli.ts <command> [options]
   providers
   transfer --from SOURCE (--ref REFERENCE | --ref-file FILE) --to RECEIVER
            [--target TARGET] [--title TITLE] [--watch MINUTES] [--cycles COUNT]
+  whatsapp-desktop-packs --database FILE
+  transfer --from whatsapp-desktop --database FILE --assets DIRECTORY --pack-id ID
+           --to RECEIVER [--target TARGET] [--title TITLE]
   web [--data DIRECTORY] [--host HOST] [--port PORT] [--sync-interval MINUTES]
   telegram-bot [--data DIRECTORY] [--allowed-users IDS] [--check-interval MINUTES]
   serve [--data DIRECTORY] [--host HOST] [--port PORT] [--allowed-users IDS] [--sync-interval MINUTES]
-  whatsapp-bot --inbox DIRECTORY [--port PORT] [--public-base-url URL]
+  whatsapp-bot --inbox DIRECTORY [--host HOST] [--port PORT] [--public-base-url URL]
   capture-whatsapp --inbox DIRECTORY [--port PORT]`;
 
 const option = { type: "string" } as const;
 const commands = {
   providers: {},
-  transfer: { from: option, ref: option, "ref-file": option, to: option, target: option, title: option, watch: option, cycles: option },
+  transfer: {
+    from: option, ref: option, "ref-file": option, to: option, target: option, title: option, watch: option, cycles: option,
+    database: option, assets: option, "pack-id": option,
+  },
+  "whatsapp-desktop-packs": { database: option },
   web: { data: option, host: option, port: option, "sync-interval": option },
   "telegram-bot": { data: option, "allowed-users": option, "check-interval": option },
   serve: { data: option, host: option, port: option, "allowed-users": option, "sync-interval": option },
-  "whatsapp-bot": { inbox: option, port: option, "public-base-url": option },
+  "whatsapp-bot": { inbox: option, host: option, port: option, "public-base-url": option },
   "capture-whatsapp": { inbox: option, port: option },
 };
 
@@ -69,12 +77,27 @@ async function readReferenceFile(filename: string): Promise<string> {
 
 type Values = Record<string, string | undefined>;
 
+function desktopSelection(values: Values, source: string) {
+  const { database, assets, "pack-id": packId, ref, "ref-file": refFile } = values;
+  if ([database, assets, packId].every((value) => value === undefined)) return null;
+  if (source !== "whatsapp-desktop" || !database || !assets || !packId) {
+    throw new TransferError("Use --database, --assets and --pack-id together with --from whatsapp-desktop.");
+  }
+  if (ref !== undefined || refFile !== undefined) {
+    throw new TransferError("Use either a snapshot descriptor or --database, --assets and --pack-id.");
+  }
+  return { database, assets, packId };
+}
+
 async function runTransfer(values: Values): Promise<number> {
   const { from: source, to: receiver, target = "", title = "", ref, "ref-file": refFile } = values;
   if (!source || !PROVIDERS[source] || source === "mobile") throw new TransferError("Choose a supported source with --from.");
   const destination = receiver ? PROVIDERS[receiver] : undefined;
   if (!receiver || !(destination?.write || destination?.publish)) throw new TransferError("Choose a supported receiver with --to.");
-  if ((ref === undefined) === (refFile === undefined)) throw new TransferError("Use exactly one of --ref and --ref-file.");
+  const snapshot = desktopSelection(values, source);
+  if (!snapshot && (ref === undefined) === (refFile === undefined)) {
+    throw new TransferError("Use exactly one of --ref and --ref-file.");
+  }
   const watch = values.watch === undefined ? undefined : interval(values.watch);
   const cycles = values.cycles === undefined ? undefined
     : boundedNumber(values.cycles, "Enter a positive number of cycles.", 1, Infinity, true);
@@ -88,9 +111,12 @@ async function runTransfer(values: Values): Promise<number> {
     for (let cycle = 1; !controller.signal.aborted; cycle += 1) {
       let failed = false;
       try {
-        const reference = refFile === undefined ? ref! : await readReferenceFile(refFile);
-        const pack = await readPack(source, reference, { title });
-        const [delivery, result] = await executeTransfer(pack, source, reference, receiver, {
+        const reference = snapshot ? snapshot.packId : refFile === undefined ? ref! : await readReferenceFile(refFile);
+        const pack = snapshot
+          ? await readWhatsappDesktopPack(snapshot.database, snapshot.assets, snapshot.packId)
+          : await readPack(source, reference, { title });
+        const titledPack = snapshot && title.trim() ? createPack({ ...pack, title: title.trim() }) : pack;
+        const [delivery, result] = await executeTransfer(titledPack, source, reference, receiver, {
           outputDir: expandHome(destination.publish ? "exports/transfers" : target || "exports/transfers"), target,
         });
         if (delivery) {
@@ -133,6 +159,11 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     }
     return 0;
   }
+  if (command === "whatsapp-desktop-packs") {
+    if (!values.database) throw new TransferError("Provide --database FILE for the WhatsApp snapshot.");
+    console.log(JSON.stringify(await listWhatsappDesktopPacks(values.database), null, 2));
+    return 0;
+  }
   if (command === "transfer") return runTransfer(values);
   const data = expandHome(values.data ?? "exports/fiesta-data");
   const allowedUsersRaw = values["allowed-users"];
@@ -146,7 +177,9 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   if (isWebhook) {
     if (!values.inbox) throw new TransferError("Provide --inbox DIRECTORY.");
     const inbox = expandHome(values.inbox);
-    return command === "whatsapp-bot" ? serveWhatsappBot(inbox, port, values["public-base-url"]) : serveWebhook(inbox, port);
+    return command === "whatsapp-bot"
+      ? serveWhatsappBot(inbox, port, values["public-base-url"], values.host)
+      : serveWebhook(inbox, port);
   }
   return serveWebApp(data, {
     port,

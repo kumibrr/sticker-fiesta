@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="unreadable_saved_packs">Some saved packs couldn’t be opened. Add them again from their original link or file.</string>
+    <string name="gallery_sticker_range">Sticker range</string>
+    <string name="gallery_all_stickers">All stickers</string>
+    <string name="gallery_part">Part %1$d · Stickers %2$d–%3$d</string>
+    <plurals name="library_pack_count">
+        <item quantity="one">%d pack</item>
+        <item quantity="other">%d packs</item>
+    </plurals>
+</resources>

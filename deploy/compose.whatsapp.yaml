@@ -1,0 +1,37 @@
+services:
+  whatsapp:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    env_file: .whatsapp.env
+    command:
+      - node
+      - src/cli.ts
+      - whatsapp-bot
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8766"
+      - --inbox
+      - /var/lib/sticker-fiesta
+      - --public-base-url
+      - https://${STICKER_FIESTA_HOST:?Set STICKER_FIESTA_HOST in deploy/.env}
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 2m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:mode=1777,noexec,nosuid,nodev
+    volumes:
+      - whatsapp-data:/var/lib/sticker-fiesta
+
+  caddy:
+    depends_on:
+      - whatsapp
+    volumes:
+      - ./whatsapp.caddy:/etc/caddy/whatsapp/routes.caddy:ro
+
+volumes:
+  whatsapp-data:

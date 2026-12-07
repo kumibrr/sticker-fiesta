@@ -11,6 +11,7 @@ import android.graphics.ImageDecoder;
 import android.graphics.drawable.AnimatedImageDrawable;
 import android.os.Build;
 
+import androidx.annotation.RequiresApi;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
@@ -21,6 +22,7 @@ import org.junit.runner.RunWith;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 
@@ -116,6 +118,7 @@ public final class StickerMediaInstrumentedTest {
         StickerMedia.convert(source.toByteArray(), asset, sticker, true);
 
         assertTrue(sticker.length() > 0 && sticker.length() <= 500_000);
+        assertTrue(AnimatedWebp.isValid(Files.readAllBytes(sticker.toPath())));
         Bitmap frame = decodeAnimated(sticker);
         try {
             assertEquals(512, frame.getWidth());
@@ -131,17 +134,21 @@ public final class StickerMediaInstrumentedTest {
     }
 
     private Bitmap decodeAnimated(File sticker) throws Exception {
-        Bitmap frame;
-        if (Build.VERSION.SDK_INT >= 28) {
-            ImageDecoder.Source encoded = ImageDecoder.createSource(sticker);
-            assertTrue(ImageDecoder.decodeDrawable(encoded) instanceof AnimatedImageDrawable);
-            frame = ImageDecoder.decodeBitmap(encoded,
-                    (decoder, info, input) -> decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE));
-        } else {
-            frame = BitmapFactory.decodeFile(sticker.getPath());
-        }
+        Bitmap frame = Build.VERSION.SDK_INT >= 28
+                ? Api28.decodeAnimated(sticker)
+                : BitmapFactory.decodeFile(sticker.getPath());
         assertNotNull(frame);
         return frame;
+    }
+
+    @RequiresApi(28)
+    private static final class Api28 {
+        static Bitmap decodeAnimated(File sticker) throws IOException {
+            ImageDecoder.Source encoded = ImageDecoder.createSource(sticker);
+            assertTrue(ImageDecoder.decodeDrawable(encoded) instanceof AnimatedImageDrawable);
+            return ImageDecoder.decodeBitmap(encoded,
+                    (decoder, info, input) -> decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE));
+        }
     }
 
     private byte[] redRectangle() {

@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { zipSync } from "fflate";
-import { manifestData } from "./archives.ts";
+import { createZip, manifestData, WHATSAPP_EMOJI_COMMENT } from "./archives.ts";
 import { encodeFrames, encodeStaticPng, imageInfo, packCover, promoteStillWebp, rasterFormat, renderFrames, splitPack, whatsappWebp } from "./media.ts";
 import type { RenderedAnimation } from "./media.ts";
 import { TransferError } from "./model.ts";
@@ -10,12 +9,14 @@ import type { Pack, Sticker } from "./model.ts";
 
 type Size = [number, number];
 type ZipFiles = Record<string, Uint8Array>;
+type WhatsAppArtwork = { media: Buffer[]; cover: Buffer; animated: boolean };
 
 const number = (value: number, digits: number) => String(value).padStart(digits, "0");
 const text = (value: string) => Buffer.from(value);
 const shorten = (value: string, length: number) => Array.from(value).slice(0, length).join("");
+const PNG_END = Buffer.from("0000000049454e44ae426082", "hex");
 
-async function whatsappAssets(pack: Pack) {
+async function whatsappAssets(pack: Pack, { keepOriginalCover = false } = {}): Promise<WhatsAppArtwork> {
   const cache = new Map<string, { data: Buffer; animated: boolean }>();
   const converted: Array<{ data: Buffer; animated: boolean }> = [];
   for (const sticker of pack.stickers) {
@@ -42,13 +43,25 @@ async function whatsappAssets(pack: Pack) {
       media.push(data);
     }
   }
-  const cover = pack.cover ? await encodeStaticPng(pack.cover, [96, 96], 50_000) : await packCover(media[0]);
+  let cover = pack.cover ? await encodeStaticPng(pack.cover, [96, 96], 50_000) : await packCover(media[0]);
+  if (keepOriginalCover && pack.cover && pack.cover.length <= 50_000 && pack.cover.subarray(-12).equals(PNG_END)) {
+    const info = await imageInfo(pack.cover);
+    // Both apps use cover bytes to decide whether an imported WhatsApp part changed.
+    if (info.format === "png" && info.width === 96 && info.height === 96) cover = pack.cover;
+  }
   return { media, cover, animated };
 }
 
 export async function writeWhatsapp(pack: Pack, directory: string): Promise<void> {
-  const { media, cover } = await whatsappAssets(pack);
-  const parts = splitPack(media);
+  await writeWhatsappParts(pack, directory, await whatsappAssets(pack));
+}
+
+export function whatsappArchiveVariant(pack: Pack): string {
+  return pack.stickers.some(({ emojis }) => emojis.length) ? "emoji-zip-comment-v1" : "";
+}
+
+async function writeWhatsappParts(pack: Pack, directory: string, { media, cover }: WhatsAppArtwork): Promise<void> {
+  const parts = splitPack(media.map((data, index) => ({ data, emojis: pack.stickers[index].emojis.slice(0, 3) })));
   for (const [index, part] of parts.entries()) {
     const suffix = parts.length > 1 ? ` (${index + 1}/${parts.length})` : "";
     const files: ZipFiles = {
@@ -56,13 +69,32 @@ export async function writeWhatsapp(pack: Pack, directory: string): Promise<void
       "author.txt": text(shorten(pack.publisher || "Sticker Fiesta", 128)),
       "cover.png": cover,
     };
-    for (const [position, data] of part.entries()) files[`${number(position + 1, 3)}.webp`] = data;
-    await writeFile(join(directory, `pack-${number(index + 1, 2)}.wastickers`), zipSync(files));
+    const tags: Record<string, readonly string[]> = {};
+    for (const [position, { data, emojis }] of part.entries()) {
+      const name = `${number(position + 1, 3)}.webp`;
+      files[name] = data;
+      if (emojis.length) tags[name] = emojis;
+    }
+    const comment = Object.keys(tags).length ? WHATSAPP_EMOJI_COMMENT + JSON.stringify(tags) : "";
+    await writeFile(join(directory, `pack-${number(index + 1, 2)}.wastickers`), createZip(files, comment));
   }
 }
 
-export async function writeMobile(pack: Pack, directory: string, { identity }: { identity: string }): Promise<void> {
-  const { media, cover, animated } = await whatsappAssets(pack);
+export async function writeMobile(
+  pack: Pack, directory: string, { identity, keepOriginalCover = false }: { identity: string; keepOriginalCover?: boolean },
+): Promise<void> {
+  await writeMobileFile(pack, directory, identity, await whatsappAssets(pack, { keepOriginalCover }));
+}
+
+export async function writeWhatsappDownloads(pack: Pack, directory: string, identity: string): Promise<void> {
+  const artwork = await whatsappAssets(pack);
+  await writeMobileFile(pack, directory, identity, artwork);
+  await writeWhatsappParts(pack, directory, artwork);
+}
+
+async function writeMobileFile(
+  pack: Pack, directory: string, identity: string, { media, cover, animated }: WhatsAppArtwork,
+): Promise<void> {
   if (media.reduce((total, data) => total + data.length, 0) > 95 * 1024 * 1024) {
     throw new TransferError("The mobile pack exceeds the 128 MiB import limit.");
   }
@@ -105,7 +137,7 @@ async function pngAsset(sticker: Sticker, size: Size, maximum: number, options: 
 
 async function coverPng(pack: Pack, size: Size, maximum: number) {
   if (pack.cover) return encodeStaticPng(pack.cover, size, maximum);
-  const { frames } = await renderFrames(pack.stickers[0]);
+  const { frames } = await renderFrames(pack.stickers[0], { firstFrameOnly: true });
   return checkSize(await encodeFrames([frames[0]], [100], "PNG", size), maximum, "The pack cover");
 }
 
@@ -126,7 +158,7 @@ export async function writeSignal(pack: Pack, directory: string): Promise<void> 
     "Drag the files from stickers/ in order. Use the title, author and emoji from pack.json.\n" +
     "Choose cover.png when asked for the pack cover.\n",
   );
-  await writeFile(join(directory, "signal-creator.zip"), zipSync(output));
+  await writeFile(join(directory, "signal-creator.zip"), createZip(output));
 }
 
 async function lineInstructions(pack: Pack, directory: string, profile: "static" | "animated") {
@@ -145,7 +177,7 @@ export async function writeLine(pack: Pack, directory: string): Promise<void> {
   }
   files["main.png"] = await coverPng(pack, [240, 240], 1_000_000);
   files["tab.png"] = await coverPng(pack, [96, 74], 1_000_000);
-  const data = zipSync(files);
+  const data = createZip(files);
   if (data.length >= 60_000_000) throw new TransferError("LINE accepts ZIP uploads under 60 MB.");
   await writeFile(join(directory, "line-static.zip"), data);
   await lineInstructions(pack, directory, "static");
@@ -173,7 +205,7 @@ export async function writeLineAnimated(pack: Pack, directory: string): Promise<
     if (index === 0) files["main.png"] = await lineAnimation(animation, [240, 240], sticker.name);
   }
   files["tab.png"] = await coverPng(pack, [96, 74], 1_000_000);
-  await writeFile(join(directory, "line-animated.zip"), zipSync(files));
+  await writeFile(join(directory, "line-animated.zip"), createZip(files));
   await lineInstructions(pack, directory, "animated");
 }
 
@@ -195,7 +227,7 @@ export async function writeImessage(pack: Pack, directory: string): Promise<void
     "Unzip and add the sticker catalog to an Xcode Sticker Pack App or Messages extension.\n" +
     "Build and sign the Xcode target to use it in Messages.\n",
   );
-  await writeFile(join(directory, "imessage-assets.zip"), zipSync(files));
+  await writeFile(join(directory, "imessage-assets.zip"), createZip(files));
 }
 
 interface AssetProfile {
@@ -223,6 +255,10 @@ const ASSET_PROFILES: Record<string, AssetProfile> = {
 function assetProfile(receiver: string): AssetProfile {
   if (!Object.hasOwn(ASSET_PROFILES, receiver)) throw new TransferError(`Unsupported artwork receiver: ${receiver}.`);
   return ASSET_PROFILES[receiver];
+}
+
+export function artworkInstructions(receiver: string): string {
+  return assetProfile(receiver).instructions;
 }
 
 export async function preparedArtwork(pack: Pack, receiver: string): Promise<Array<{
@@ -254,5 +290,5 @@ export async function writeAssets(pack: Pack, directory: string, receiver: strin
     "Instructions.txt": text(profile.instructions + "\n"),
   };
   for (const { name, data } of artwork) files[name] = data;
-  await writeFile(join(directory, `${receiver}-artwork.zip`), zipSync(files));
+  await writeFile(join(directory, `${receiver}-artwork.zip`), createZip(files));
 }

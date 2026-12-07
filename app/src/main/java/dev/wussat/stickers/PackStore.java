@@ -26,6 +26,7 @@ final class PackStore {
     static final String DEFAULT_PUBLISHER = "Sticker Fiesta";
 
     record Sticker(String file, String emoji) {}
+    record Snapshot(List<Source> sources, boolean hasUnreadablePacks) {}
     record Pack(String id, String title, String version, boolean animated, String tray,
                 List<Sticker> stickers, String publisher) {
         Pack(String id, String title, String version, boolean animated, String tray,
@@ -49,6 +50,17 @@ final class PackStore {
 
         boolean isFile() {
             return FILE_SOURCE.matcher(name).matches();
+        }
+
+        List<Sticker> originalStickers() {
+            List<Sticker> originals = new ArrayList<>(stickerCount);
+            for (Pack pack : packs) {
+                for (Sticker sticker : pack.stickers()) {
+                    if (originals.size() == stickerCount) return originals;
+                    originals.add(sticker);
+                }
+            }
+            return originals;
         }
 
         String effectiveProvider() {
@@ -86,31 +98,59 @@ final class PackStore {
 
     Source find(String name) {
         synchronized (LOCK) {
-            return read(directory(name));
+            try {
+                return read(directory(name));
+            } catch (IOException | JSONException error) {
+                Log.w("Wussat", "Could not read saved sticker pack metadata", error);
+                return null;
+            }
         }
     }
 
     List<Source> list() {
+        return snapshot().sources();
+    }
+
+    Snapshot snapshot() {
         synchronized (LOCK) {
             List<Source> sources = new ArrayList<>();
+            boolean hasUnreadablePacks = false;
             File[] directories = root.listFiles(file -> file.isDirectory()
                     && SOURCE_DIRECTORY.matcher(file.getName()).matches());
             if (directories != null) {
                 for (File directory : directories) {
-                    Source source = read(directory);
-                    if (source != null) {
-                        sources.add(source);
+                    try {
+                        Source source = read(directory);
+                        if (source != null) sources.add(source);
+                    } catch (IOException | JSONException error) {
+                        hasUnreadablePacks = true;
+                        Log.w("Wussat", "Could not read saved sticker pack metadata", error);
                     }
                 }
             }
             sources.sort(Comparator.comparing(Source::title, String.CASE_INSENSITIVE_ORDER)
                     .thenComparing(Source::name));
-            return sources;
+            return new Snapshot(sources, hasUnreadablePacks);
         }
     }
 
     static Source pending(String name) {
         return new Source(name, name, 0, "", 0, Collections.emptyList());
+    }
+
+    Source prepareTelegramImport(String name) throws IOException {
+        synchronized (LOCK) {
+            Source pending = pending(name);
+            try {
+                Source existing = read(directory(name));
+                if (existing != null) return existing;
+            } catch (JSONException unreadable) {
+                // Keep the damaged index until a successful sync can replace it.
+                return pending;
+            }
+            write(pending);
+            return pending;
+        }
     }
 
     List<Source> tracked() {
@@ -222,35 +262,30 @@ final class PackStore {
         return new File(root, normalized);
     }
 
-    private Source read(File directory) {
+    private Source read(File directory) throws IOException, JSONException {
         File index = new File(directory, "index.json");
         if (!index.isFile() && !new File(directory, "index.json.bak").exists()) {
             return null;
         }
-        try {
-            AtomicFile file = new AtomicFile(index);
-            JSONObject json = new JSONObject(new String(file.readFully(), StandardCharsets.UTF_8));
-            List<Pack> packs = new ArrayList<>();
-            JSONArray packRows = json.getJSONArray("packs");
-            for (int i = 0; i < packRows.length(); i++) {
-                JSONObject pack = packRows.getJSONObject(i);
-                JSONArray stickerRows = pack.getJSONArray("stickers");
-                List<Sticker> stickers = new ArrayList<>();
-                for (int j = 0; j < stickerRows.length(); j++) {
-                    JSONObject sticker = stickerRows.getJSONObject(j);
-                    stickers.add(new Sticker(sticker.getString("file"), sticker.getString("emoji")));
-                }
-                packs.add(new Pack(pack.getString("id"), pack.getString("title"), pack.getString("version"),
-                        pack.getBoolean("animated"), pack.getString("tray"), stickers,
-                        pack.optString("publisher", DEFAULT_PUBLISHER)));
+        AtomicFile file = new AtomicFile(index);
+        JSONObject json = new JSONObject(new String(file.readFully(), StandardCharsets.UTF_8));
+        List<Pack> packs = new ArrayList<>();
+        JSONArray packRows = json.getJSONArray("packs");
+        for (int i = 0; i < packRows.length(); i++) {
+            JSONObject pack = packRows.getJSONObject(i);
+            JSONArray stickerRows = pack.getJSONArray("stickers");
+            List<Sticker> stickers = new ArrayList<>();
+            for (int j = 0; j < stickerRows.length(); j++) {
+                JSONObject sticker = stickerRows.getJSONObject(j);
+                stickers.add(new Sticker(sticker.getString("file"), sticker.getString("emoji")));
             }
-            return new Source(json.getString("name"), json.getString("title"),
-                    json.getLong("checked_at"), json.getString("error"), json.optInt("retired_parts"), packs,
-                    json.optString("provider", ""), json.optInt("sticker_count", -1));
-        } catch (IOException | JSONException error) {
-            Log.w("Wussat", "Could not read saved sticker pack metadata", error);
-            return null;
+            packs.add(new Pack(pack.getString("id"), pack.getString("title"), pack.getString("version"),
+                    pack.getBoolean("animated"), pack.getString("tray"), stickers,
+                    pack.optString("publisher", DEFAULT_PUBLISHER)));
         }
+        return new Source(json.getString("name"), json.getString("title"),
+                json.getLong("checked_at"), json.getString("error"), json.optInt("retired_parts"), packs,
+                json.optString("provider", ""), json.optInt("sticker_count", -1));
     }
 
     private static JSONObject serialize(Source source) throws JSONException {

@@ -7,6 +7,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URI;
@@ -14,25 +15,114 @@ import java.net.URISyntaxException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 final class ServerClient {
     private static final int JSON_LIMIT = 1024 * 1024;
     private static final int STICKER_LIMIT = 2 * 1024 * 1024;
     private static final int PACK_LIMIT = PackFile.MAX_FILE_BYTES;
     private static final int MAX_STICKERS = 200;
+    private static final int PACK_TRANSFER_READ_TIMEOUT_MS = 180_000;
+    private static final int RESPONSE_BODY_TIMEOUT_SECONDS = 45;
+    private static final int PACK_DOWNLOAD_BODY_TIMEOUT_SECONDS = 240;
+    private static final String PUBLISH_UNCONFIRMED =
+            "Publishing could not be confirmed. Check the destination before trying again.";
+
+    private interface BodyWriter {
+        void writeTo(OutputStream output) throws IOException;
+    }
+
+    private record RequestBody(long length, String contentType, BodyWriter writer) {}
 
     record ProviderEntry(String id, String label, String hint, String category,
-                         String description, String targetHint, boolean configured) {}
+                         String description, String targetHint, boolean configured) {
+        boolean isDisplayable() {
+            return id.matches("[a-z0-9][a-z0-9_-]{0,63}") && !label.isEmpty();
+        }
+    }
 
-    record ProvidersCatalog(List<ProviderEntry> sources, List<ProviderEntry> receivers) {}
+    record ProvidersCatalog(List<ProviderEntry> sources, List<ProviderEntry> receivers) {
+        List<ProviderEntry> publishingReceivers() {
+            return receiversMatching(entry -> "publish".equals(entry.category()));
+        }
+
+        List<ProviderEntry> fileExportReceivers() {
+            return receiversMatching(entry -> !"mobile".equals(entry.id())
+                    && ("download".equals(entry.category()) || "whatsapp".equals(entry.category())));
+        }
+
+        private List<ProviderEntry> receiversMatching(Predicate<ProviderEntry> includes) {
+            var seen = new HashSet<String>();
+            return receivers.stream()
+                    .filter(includes)
+                    .filter(entry -> entry.isDisplayable() && seen.add(entry.id()))
+                    .sorted(Comparator.comparing(ProviderEntry::configured).reversed())
+                    .collect(Collectors.toList());
+        }
+    }
+
+    record StickerRange(int first, int last) {}
+
+    static final class ArchiveSelectionRequired extends ResponseException {
+        private final List<PackFile.CreatorPackChoice> choices;
+        private final String uploadToken;
+
+        private ArchiveSelectionRequired(List<PackFile.CreatorPackChoice> choices, String uploadToken) {
+            super("Choose a pack in this archive.");
+            this.choices = Collections.unmodifiableList(choices);
+            this.uploadToken = uploadToken;
+        }
+
+        List<PackFile.CreatorPackChoice> choices() { return choices; }
+    }
+
+    private static final class ArchiveSelectionExpired extends ResponseException {
+        private ArchiveSelectionExpired() { super("The temporary upload is no longer available."); }
+    }
+
+    record ExportFile(String url, String name, int partNumber, int stickerCount, StickerRange range) {
+        String label() {
+            if (partNumber <= 0) return name;
+            String label = "Part " + partNumber;
+            if (range != null) return label + " · Stickers " + range.first() + "–" + range.last();
+            if (stickerCount > 0) return label + " · " + stickerCount + (stickerCount == 1 ? " sticker" : " stickers");
+            return label;
+        }
+    }
 
     record SendResult(String publishResult, String downloadUrl, String downloadName,
-                      String title, int stickerCount) {}
+                      String title, int stickerCount, List<ExportFile> downloads,
+                      String downloadNotice, String handoffInstructions) {
+        boolean hasBundleDownload() {
+            return !downloads.isEmpty() && !downloadUrl.equals(downloads.get(0).url());
+        }
+
+        boolean hasDownloadChoices() {
+            return downloads.size() > 1 || hasBundleDownload();
+        }
+
+        String publicationUrl() {
+            try {
+                URI url = new URI(publishResult);
+                if ("https".equals(url.getScheme()) && url.getHost() != null && url.getRawUserInfo() == null) {
+                    return url.toASCIIString();
+                }
+            } catch (URISyntaxException ignored) {
+                // Provider messages and event IDs are displayed as text.
+            }
+            return "";
+        }
+    }
 
     record AuthenticatedUser(long id, String username, String name) {
         String displayName() {
@@ -87,11 +177,15 @@ final class ServerClient {
             throw new IllegalArgumentException("Enter a valid http:// or https:// server address.");
         }
         host = host.toLowerCase(Locale.ROOT);
-        if ("http".equals(scheme) && !"localhost".equals(host) && !"127.0.0.1".equals(host)
-                && !"10.0.2.2".equals(host)) {
-            throw new IllegalArgumentException("Use https:// for remote servers (http:// is allowed for localhost only).");
+        if ("http".equals(scheme)) {
+            if (!BuildConfig.DEBUG) {
+                throw new IllegalArgumentException("Use https:// for your Sticker Fiesta server.");
+            }
+            if (!"localhost".equals(host) && !"127.0.0.1".equals(host) && !"10.0.2.2".equals(host)) {
+                throw new IllegalArgumentException("Use https:// for remote servers (http:// is allowed for localhost only).");
+            }
         }
-        String path = parsed.getPath() == null ? "" : parsed.getPath();
+        String path = parsed.getRawPath() == null ? "" : parsed.getRawPath();
         while (path.endsWith("/")) {
             path = path.substring(0, path.length() - 1);
         }
@@ -147,6 +241,10 @@ final class ServerClient {
         request("/api/auth/logout", "POST", true, JSON_LIMIT);
     }
 
+    void deleteAccount() throws IOException {
+        request("/api/auth/account", "DELETE", true, JSON_LIMIT);
+    }
+
     TelegramClient.RemoteSet getSet(String slug) throws IOException {
         String name = TelegramClient.packName(slug);
         byte[] bytes = request("/api/telegram/sticker-set/" + name, "GET", true, JSON_LIMIT);
@@ -197,26 +295,24 @@ final class ServerClient {
                             optString(o, "label"),
                             optString(o, "hint"),
                             "source",
-                            "",
+                            optString(o, "description"),
                             "",
                             o.optBoolean("configured", true)));
                 }
             }
             List<ProviderEntry> receivers = new ArrayList<>();
-            JSONArray rcvArr = root.optJSONArray("receivers");
-            if (rcvArr != null) {
-                for (int i = 0; i < rcvArr.length(); i++) {
-                    JSONObject o = rcvArr.getJSONObject(i);
-                    String category = optString(o, "category");
-                    receivers.add(new ProviderEntry(
-                            optString(o, "id"),
-                            optString(o, "label"),
-                            "",
-                            category.isEmpty() ? "download" : category,
-                            optString(o, "description"),
-                            optString(o, "target_hint"),
-                            o.optBoolean("configured", true)));
-                }
+            JSONArray rcvArr = root.getJSONArray("receivers");
+            for (int i = 0; i < rcvArr.length(); i++) {
+                JSONObject o = rcvArr.getJSONObject(i);
+                String category = optString(o, "category");
+                receivers.add(new ProviderEntry(
+                        optString(o, "id"),
+                        optString(o, "label"),
+                        "",
+                        category.isEmpty() ? "download" : category,
+                        optString(o, "description"),
+                        optString(o, "target_hint"),
+                        o.optBoolean("configured", true)));
             }
             return new ProvidersCatalog(Collections.unmodifiableList(sources), Collections.unmodifiableList(receivers));
         } catch (JSONException error) {
@@ -224,7 +320,7 @@ final class ServerClient {
         }
     }
 
-    byte[] fetchMobilePack(String source, String reference, String title) throws IOException {
+    void fetchMobilePack(String source, String reference, String title, OutputStream output) throws IOException {
         byte[] payload;
         try {
             JSONObject body = new JSONObject()
@@ -238,11 +334,44 @@ final class ServerClient {
         } catch (JSONException error) {
             throw new IOException("Could not prepare conversion request.", error);
         }
-        byte[] response = request("/api/convert", "POST", true, JSON_LIMIT, payload, "application/json; charset=utf-8", 90_000);
-        return downloadFirstExportFile(response);
+        byte[] response = request("/api/convert", "POST", true, JSON_LIMIT, payload,
+                "application/json; charset=utf-8", PACK_TRANSFER_READ_TIMEOUT_MS);
+        downloadFirstExportFile(response, output);
     }
 
-    byte[] uploadArchiveForMobile(String filename, byte[] fileBytes, String title, String source) throws IOException {
+    void uploadArchiveForMobile(String filename, Path archive, String title, String source, OutputStream output)
+            throws IOException {
+        uploadArchive(filename, archive, title, source, null, output);
+    }
+
+    void finishArchiveForMobile(String filename, Path archive, String title, String source,
+                                ArchiveSelectionRequired selection, String id, OutputStream output) throws IOException {
+        if (selection.choices.stream().noneMatch(choice -> choice.id().equals(id))) {
+            throw new IOException("The selected pack is not in this archive.");
+        }
+        if (!selection.uploadToken.isEmpty()) {
+            byte[] body;
+            try {
+                body = new JSONObject().put("upload_token", selection.uploadToken).put("selection", id)
+                        .put("receiver", "mobile").put("title", title == null ? "" : title.trim())
+                        .toString().getBytes(StandardCharsets.UTF_8);
+            } catch (JSONException error) {
+                throw new IOException("Could not prepare pack selection.", error);
+            }
+            try {
+                byte[] response = request("/api/upload/select", "POST", true, JSON_LIMIT, body,
+                        "application/json; charset=utf-8", PACK_TRANSFER_READ_TIMEOUT_MS);
+                downloadFirstExportFile(response, output);
+                return;
+            } catch (ArchiveSelectionExpired expired) {
+                // Retry from the file already approved for this server.
+            }
+        }
+        uploadArchive(filename, archive, title, source, id, output);
+    }
+
+    private void uploadArchive(String filename, Path archive, String title, String source, String selectedPack,
+                               OutputStream output) throws IOException {
         String safeName = (filename == null || filename.trim().isEmpty()) ? "upload.zip" : filename.trim();
         StringBuilder path = new StringBuilder("/api/upload?filename=")
                 .append(URLEncoder.encode(safeName, "UTF-8"))
@@ -253,25 +382,41 @@ final class ServerClient {
         if (title != null && !title.trim().isEmpty()) {
             path.append("&title=").append(URLEncoder.encode(title.trim(), "UTF-8"));
         }
-        byte[] response = request(path.toString(), "POST", true, JSON_LIMIT, fileBytes, "application/octet-stream", 90_000);
-        return downloadFirstExportFile(response);
+        if (selectedPack == null) path.append("&hold_for_selection=1");
+        else path.append("&selection=").append(URLEncoder.encode(selectedPack, "UTF-8"));
+        byte[] response = request(path.toString(), "POST", true, JSON_LIMIT, fileBody(archive),
+                PACK_TRANSFER_READ_TIMEOUT_MS, false);
+        downloadFirstExportFile(response, output);
     }
 
-    SendResult sendPackToReceiver(byte[] packBytes, String receiver, String target, String title) throws IOException {
+    SendResult sendPackToReceiver(Path pack, String receiver, String target, String title) throws IOException {
         StringBuilder path = new StringBuilder("/api/upload?filename=pack.stickerfiesta&receiver=")
                 .append(URLEncoder.encode(receiver, "UTF-8"));
-        if (target != null && !target.trim().isEmpty()) {
+        boolean publishing = target != null && !target.trim().isEmpty();
+        if (publishing) {
             path.append("&target=").append(URLEncoder.encode(target.trim(), "UTF-8"));
         }
         if (title != null && !title.trim().isEmpty()) {
             path.append("&title=").append(URLEncoder.encode(title.trim(), "UTF-8"));
         }
-        byte[] response = request(path.toString(), "POST", true, JSON_LIMIT, packBytes, "application/octet-stream", 90_000);
+        byte[] response = request(path.toString(), "POST", true, JSON_LIMIT, fileBody(pack),
+                PACK_TRANSFER_READ_TIMEOUT_MS, publishing);
+        SendResult result;
         try {
-            return parseSendResult(new JSONObject(new String(response, StandardCharsets.UTF_8)), title);
+            result = parseSendResult(new JSONObject(new String(response, StandardCharsets.UTF_8)), title);
         } catch (JSONException error) {
-            throw new IOException("The Sticker Fiesta server returned an unexpected send response.");
+            throw new IOException(publishing ? PUBLISH_UNCONFIRMED : "The Sticker Fiesta server returned an unexpected send response.");
         }
+        if (publishing && result.publishResult().isEmpty()) throw new IOException(PUBLISH_UNCONFIRMED);
+        if (result.publishResult().isEmpty() && result.downloadUrl().isEmpty()) {
+            throw new IOException(result.downloadNotice().isEmpty() ? "The server did not return a file to download."
+                    : "The export files are unavailable. Export the pack again.");
+        }
+        return result;
+    }
+
+    private static RequestBody fileBody(Path file) throws IOException {
+        return new RequestBody(Files.size(file), "application/octet-stream", output -> Files.copy(file, output));
     }
 
     SendResult parseSendResult(JSONObject json, String title) throws JSONException {
@@ -279,23 +424,73 @@ final class ServerClient {
         String packTitle = optString(json, "title");
         if (packTitle.isEmpty()) packTitle = title == null || title.trim().isEmpty() ? "Sticker pack" : title.trim();
         int count = json.optInt("sticker_count", 0);
-        String downloadPath = optString(json, "bundle_url");
-        String downloadName = "";
-        if (downloadPath.isEmpty()) {
-            JSONArray files = json.optJSONArray("files");
-            if (files != null && files.length() > 0) {
-                JSONObject first = files.getJSONObject(0);
-                downloadPath = optString(first, "url");
-                downloadName = optString(first, "download_name");
-                if (downloadName.isEmpty()) downloadName = optString(first, "name");
+        int parts = "whatsapp".equals(optString(json, "receiver")) ? json.optInt("part_count") : 0;
+        JSONArray ranges = json.optJSONArray("part_ranges");
+        boolean hasPartRanges = parts > 1 && ranges != null && ranges.length() == parts;
+        String defaultName = packTitle + ".zip";
+        List<ExportFile> downloads = new ArrayList<>();
+        var seen = new HashSet<String>();
+        JSONArray files = json.optJSONArray("files");
+        if (files != null) {
+            for (int index = 0; index < files.length(); index++) {
+                JSONObject file = files.optJSONObject(index);
+                if (file == null) continue;
+                String url = exportUrl(optString(file, "url"));
+                if (url.isEmpty() || !seen.add(url)) continue;
+                String name = optString(file, "download_name");
+                if (name.isEmpty()) name = optString(file, "name");
+                int partNumber = file.optInt("part_number");
+                int stickerCount = file.optInt("sticker_count");
+                JSONObject range = hasPartRanges && partNumber > 0 ? ranges.optJSONObject(partNumber - 1) : null;
+                downloads.add(new ExportFile(url, name.isEmpty() ? defaultName : name,
+                        partNumber, stickerCount, stickerRange(range, count, stickerCount)));
             }
         }
-        if (downloadName.isEmpty()) downloadName = packTitle + ".zip";
-        String fullUrl = downloadPath.isEmpty() ? "" : (downloadPath.startsWith("http") ? downloadPath : baseUrl + downloadPath);
-        return new SendResult(publishResult, fullUrl, downloadName, packTitle, count);
+        String notice = "";
+        if (files != null && parts > 1 && downloads.size() < parts) {
+            notice = downloads.size() + " of " + parts + " parts are available.";
+        } else if (json.optInt("missing_file_count") > 0) {
+            notice = "Some export files are unavailable.";
+        }
+        String bundle = notice.isEmpty() ? exportUrl(optString(json, "bundle_url")) : "";
+        String downloadUrl = bundle;
+        String downloadName = defaultName;
+        if (downloadUrl.isEmpty() && !downloads.isEmpty()) {
+            downloadUrl = downloads.get(0).url();
+            downloadName = downloads.get(0).name();
+        }
+        String handoff = downloadUrl.isEmpty() ? "" : optString(json, "handoff");
+        if (!bundle.isEmpty() && !handoff.isEmpty() && !hasPartRanges) {
+            handoff = "If you download the combined ZIP, unzip it first. " + handoff;
+        }
+        return new SendResult(publishResult, downloadUrl, downloadName, packTitle, count,
+                Collections.unmodifiableList(downloads), notice, handoff);
     }
 
-    private byte[] downloadFirstExportFile(byte[] convertResponse) throws IOException {
+    private static StickerRange stickerRange(JSONObject range, int total, int count) {
+        if (range == null) return null;
+        int first = range.optInt("first");
+        int last = range.optInt("last");
+        return first > 0 && last >= first && last <= total && last - first + 1 == count
+                ? new StickerRange(first, last) : null;
+    }
+
+    private String exportUrl(String value) {
+        try {
+            URI url = new URI(value);
+            if (url.isAbsolute()) {
+                if (("https".equalsIgnoreCase(url.getScheme()) || "http".equalsIgnoreCase(url.getScheme()))
+                        && url.getHost() != null && url.getRawUserInfo() == null) return url.toASCIIString();
+            } else if (value.startsWith("/") && !value.startsWith("//") && url.getRawAuthority() == null) {
+                return baseUrl + url.toASCIIString();
+            }
+        } catch (URISyntaxException ignored) {
+            // Skip a malformed link while retaining any other valid files.
+        }
+        return "";
+    }
+
+    private void downloadFirstExportFile(byte[] convertResponse, OutputStream output) throws IOException {
         try {
             JSONObject json = new JSONObject(new String(convertResponse, StandardCharsets.UTF_8));
             JSONArray files = json.optJSONArray("files");
@@ -306,7 +501,7 @@ final class ServerClient {
             if (fileUrl.isEmpty() || !fileUrl.startsWith("/")) {
                 throw new IOException("The server returned an invalid pack download path.");
             }
-            return request(fileUrl, "GET", false, PACK_LIMIT, null, null, 60_000);
+            request(fileUrl, "GET", false, PACK_LIMIT, null, 60_000, false, output);
         } catch (JSONException error) {
             throw new IOException("The Sticker Fiesta server returned an unexpected conversion response.");
         }
@@ -318,6 +513,20 @@ final class ServerClient {
 
     private byte[] request(String path, String method, boolean authenticated, int limit,
                            byte[] body, String contentType, int readTimeoutMs) throws IOException {
+        var requestBody = body == null ? null : new RequestBody(body.length, contentType, output -> output.write(body));
+        return request(path, method, authenticated, limit, requestBody, readTimeoutMs, false);
+    }
+
+    private byte[] request(String path, String method, boolean authenticated, int limit,
+                           RequestBody body, int readTimeoutMs, boolean publishing) throws IOException {
+        var output = new ByteArrayOutputStream();
+        request(path, method, authenticated, limit, body, readTimeoutMs, publishing, output);
+        return output.toByteArray();
+    }
+
+    private void request(String path, String method, boolean authenticated, int limit,
+                         RequestBody body, int readTimeoutMs, boolean publishing,
+                         OutputStream output) throws IOException {
         HttpURLConnection connection = null;
         try {
             connection = (HttpURLConnection) new URL(baseUrl + path).openConnection();
@@ -332,12 +541,12 @@ final class ServerClient {
             if ("POST".equals(method)) {
                 connection.setDoOutput(true);
                 if (body != null) {
-                    if (contentType != null) {
-                        connection.setRequestProperty("Content-Type", contentType);
+                    if (body.contentType() != null) {
+                        connection.setRequestProperty("Content-Type", body.contentType());
                     }
-                    connection.setFixedLengthStreamingMode(body.length);
+                    connection.setFixedLengthStreamingMode(body.length());
                     try (var out = connection.getOutputStream()) {
-                        out.write(body);
+                        body.writer().writeTo(out);
                     }
                 } else {
                     connection.setFixedLengthStreamingMode(0);
@@ -348,25 +557,43 @@ final class ServerClient {
             if (status == HttpURLConnection.HTTP_UNAUTHORIZED) {
                 throw new ResponseException("Your Telegram session expired. Sign in with Telegram in Settings.");
             }
+            if (publishing && status >= 500) throw new ResponseException(PUBLISH_UNCONFIRMED);
             if (status != HttpURLConnection.HTTP_OK) {
-                String serverMessage = readErrorMessage(connection);
-                throw new ResponseException(serverMessage != null
-                        ? serverMessage
+                boolean archiveChoices = status == 422 && path.startsWith("/api/upload?");
+                JSONObject error = readErrorBody(connection, archiveChoices ? JSON_LIMIT : 16 * 1024);
+                if (error != null) {
+                    if (archiveChoices) {
+                        var selection = parseArchiveSelection(error);
+                        if (selection != null) throw selection;
+                    }
+                    if (status == 404 && path.equals("/api/upload/select") && Boolean.TRUE.equals(error.opt("upload_expired"))) {
+                        throw new ArchiveSelectionExpired();
+                    }
+                    String serverMessage = optString(error, "error");
+                    if (!serverMessage.isEmpty()) throw new ResponseException(serverMessage);
+                }
+                throw new ResponseException(publishing ? PUBLISH_UNCONFIRMED
                         : "The Sticker Fiesta server could not complete the request (" + status + ").");
             }
             long advertisedLength = connection.getContentLengthLong();
             if (advertisedLength > limit) {
-                throw new ResponseException("The server returned a response that was too large.");
+                throw new ResponseException(publishing ? PUBLISH_UNCONFIRMED : "The server returned a response that was too large.");
             }
             try (InputStream input = connection.getInputStream()) {
-                return readBounded(input, limit);
+                int bodyTimeout = limit == PACK_LIMIT ? PACK_DOWNLOAD_BODY_TIMEOUT_SECONDS : RESPONSE_BODY_TIMEOUT_SECONDS;
+                int received = copyBounded(input, output, limit, bodyTimeout);
+                if (limit == PACK_LIMIT && advertisedLength >= 0 && received != advertisedLength) {
+                    throw new ResponseException("The pack download was incomplete. Try again.");
+                }
             }
         } catch (ResponseException knownError) {
             throw knownError;
         } catch (SocketTimeoutException timeout) {
-            throw new IOException("Timed out contacting the Sticker Fiesta server. Try again.");
+            throw new IOException(publishing ? PUBLISH_UNCONFIRMED
+                    : "Timed out contacting the Sticker Fiesta server. Try again.", timeout);
         } catch (IOException networkError) {
-            throw new IOException("Could not reach the Sticker Fiesta server. Check your connection and try again.");
+            throw new IOException(publishing ? PUBLISH_UNCONFIRMED
+                    : "Could not reach the Sticker Fiesta server. Check your connection and try again.", networkError);
         } finally {
             if (connection != null) {
                 connection.disconnect();
@@ -374,13 +601,27 @@ final class ServerClient {
         }
     }
 
-    private static String readErrorMessage(HttpURLConnection connection) {
+    private static ArchiveSelectionRequired parseArchiveSelection(JSONObject error) {
+        JSONArray entries = error.optJSONArray("pack_choices");
+        if (entries == null || entries.length() == 0) return null;
+        var choices = new ArrayList<PackFile.CreatorPackChoice>();
+        var seen = new HashSet<String>();
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject item = entries.optJSONObject(i);
+            if (item == null || !(item.opt("id") instanceof String id) || id.isEmpty() || !seen.add(id)) return null;
+            String label = optString(item, "label");
+            if (label.isEmpty()) return null;
+            choices.add(new PackFile.CreatorPackChoice(id, label, item.optInt("sticker_count", 0)));
+        }
+        return new ArchiveSelectionRequired(choices, optString(error, "upload_token"));
+    }
+
+    private static JSONObject readErrorBody(HttpURLConnection connection, int limit) {
         try (InputStream errorStream = connection.getErrorStream()) {
             if (errorStream == null) return null;
-            byte[] body = readBounded(errorStream, 16 * 1024);
-            JSONObject json = new JSONObject(new String(body, StandardCharsets.UTF_8));
-            String message = optString(json, "error");
-            return message.isEmpty() ? null : message;
+            var output = new ByteArrayOutputStream();
+            copyBounded(errorStream, output, limit, RESPONSE_BODY_TIMEOUT_SECONDS);
+            return new JSONObject(output.toString("UTF-8"));
         } catch (IOException | JSONException ignored) {
             return null;
         }
@@ -398,28 +639,37 @@ final class ServerClient {
         return string;
     }
 
-    private static byte[] readBounded(InputStream input, int limit) throws IOException {
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
+    private static int copyBounded(InputStream input, OutputStream output, int limit, int timeoutSeconds)
+            throws IOException {
         byte[] buffer = new byte[8192];
+        long timeoutNanos = TimeUnit.SECONDS.toNanos(timeoutSeconds);
         long start = System.nanoTime();
-        int read;
-        while ((read = input.read(buffer)) != -1) {
-            if (read > limit - output.size()) {
+        int total = 0;
+        while (true) {
+            int read = input.read(buffer);
+            if (System.nanoTime() - start > timeoutNanos) throw new SocketTimeoutException();
+            if (read == -1) return total;
+            if (read > limit - total) {
                 throw new ResponseException("The server returned a response that was too large.");
             }
-            if (System.nanoTime() - start > TimeUnit.SECONDS.toNanos(45)) {
-                throw new SocketTimeoutException();
+            try {
+                output.write(buffer, 0, read);
+            } catch (IOException storageError) {
+                throw new ResponseException("Could not save the downloaded pack on this device.", storageError);
             }
-            output.write(buffer, 0, read);
+            total += read;
         }
-        return output.toByteArray();
     }
 
-    private static final class ResponseException extends IOException {
+    private static class ResponseException extends IOException {
         private static final long serialVersionUID = 1L;
 
         ResponseException(String message) {
             super(message);
+        }
+
+        ResponseException(String message, IOException cause) {
+            super(message, cause);
         }
     }
 }

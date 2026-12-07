@@ -4,10 +4,53 @@ plugins {
 
 def previewInstall = providers.gradleProperty('stickerFiestaPreview').map { it.toBoolean() }.getOrElse(false)
 def serverUrl = providers.gradleProperty('stickerFiestaServerUrl').getOrElse('')
+def signingVariables = [
+    storeFile: 'STICKER_FIESTA_ANDROID_KEYSTORE',
+    storePassword: 'STICKER_FIESTA_ANDROID_STORE_PASSWORD',
+    keyAlias: 'STICKER_FIESTA_ANDROID_KEY_ALIAS',
+    keyPassword: 'STICKER_FIESTA_ANDROID_KEY_PASSWORD',
+]
+def releaseSigning = signingVariables.collectEntries { setting, variable ->
+    [(setting): providers.environmentVariable(variable).orNull]
+}
+def signRelease = releaseSigning.values().any { it != null }
+if (signRelease) {
+    def missing = signingVariables.findAll { setting, variable -> !releaseSigning[setting] }.values()
+    if (!missing.isEmpty()) {
+        throw new GradleException("Incomplete Android release signing. Set: ${missing.join(', ')}.")
+    }
+    if (!file(releaseSigning.storeFile).isFile()) {
+        throw new GradleException("STICKER_FIESTA_ANDROID_KEYSTORE must point to a readable keystore file.")
+    }
+}
+
+// Android Studio supplies these properties for Generate Signed Bundle / APK.
+def hasStudioSigning = ['store.file', 'store.password', 'key.alias', 'key.password'].every { field ->
+    providers.gradleProperty("android.injected.signing.${field}").getOrElse('')
+}
+def allowUnsignedRelease = providers.gradleProperty('stickerFiestaUnsignedRelease')
+        .map { it.toBoolean() }.getOrElse(false)
+def releasePackagingAllowed = signRelease || hasStudioSigning || allowUnsignedRelease
+def requireReleaseSigning = tasks.register('requireReleaseSigning') {
+    doLast {
+        if (!releasePackagingAllowed) {
+            throw new GradleException(
+                    'Android release signing is required. Set the STICKER_FIESTA_ANDROID signing variables ' +
+                    'listed in README.md or use -PstickerFiestaUnsignedRelease=true for a local build check.')
+        }
+    }
+}
+tasks.configureEach {
+    if (name == 'packageRelease' || name == 'packageReleaseBundle') {
+        dependsOn(requireReleaseSigning)
+    }
+}
 
 android {
     namespace 'dev.wussat.stickers'
-    compileSdk 35
+    compileSdk 36
+
+    sourceSets.main.assets.srcDir rootProject.file('assets/privacy')
 
     buildFeatures {
         buildConfig true
@@ -16,12 +59,23 @@ android {
     defaultConfig {
         applicationId 'dev.wussat.stickers'
         minSdk 26
-        targetSdk 35
+        targetSdk 36
         versionCode 2
         versionName '1.0.1'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         manifestPlaceholders = [appLabel: 'Sticker Fiesta']
         buildConfigField 'String', 'SERVER_URL', "\"${serverUrl.replace('\\', '\\\\').replace('"', '\\"')}\""
+    }
+
+    signingConfigs {
+        if (signRelease) {
+            release {
+                storeFile file(releaseSigning.storeFile)
+                storePassword releaseSigning.storePassword
+                keyAlias releaseSigning.keyAlias
+                keyPassword releaseSigning.keyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -30,6 +84,9 @@ android {
                 applicationIdSuffix '.preview'
                 manifestPlaceholders = [appLabel: 'Sticker Fiesta Preview']
             }
+        }
+        release {
+            if (signRelease) signingConfig signingConfigs.release
         }
     }
 

@@ -10,7 +10,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.net.HttpURLConnection;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -27,7 +31,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -40,11 +43,13 @@ import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import javax.net.ssl.SSLException;
 
 final class WhatsAppPackClient {
-    private static final Set<String> CATALOG_HOSTS = Set.of("wa.me", "api.whatsapp.com", "www.whatsapp.com");
+    static final String CATALOG_RETRY_MESSAGE = "Couldn’t load the WhatsApp pack. Check your connection and try again.";
     private static final Pattern LINK_PATTERN = Pattern.compile(
-            "^https://([^/?#]+)/stickerpack/([a-zA-Z0-9_-]{1,128})/?(?:\\?[^#]*)?$");
+            "^(?:https://)?(?:wa\\.me|(?:api|www)\\.whatsapp\\.com)/stickerpack/([a-z0-9_-]{1,128})/?(?:\\?[^#\\s]*)?$",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern ID_PATTERN = Pattern.compile("^[a-zA-Z0-9_-]{1,128}$");
     private static final int JSON_LIMIT = 2 * 1024 * 1024;
     private static final int MEDIA_LIMIT = 4 * 1024 * 1024;
@@ -53,18 +58,19 @@ final class WhatsAppPackClient {
     private WhatsAppPackClient() {}
 
     static boolean isWhatsAppLink(String raw) {
-        if (raw == null) return false;
-        String trimmed = raw.trim();
-        Matcher matcher = LINK_PATTERN.matcher(trimmed);
-        return matcher.matches() && CATALOG_HOSTS.contains(matcher.group(1));
+        return raw != null && LINK_PATTERN.matcher(raw.trim()).matches();
+    }
+
+    static String sharedCatalogLink(String text) {
+        return SharedPackLink.find(text, WhatsAppPackClient::isWhatsAppLink);
     }
 
     static String parsePackId(String raw) throws IOException {
         if (raw == null) throw new IOException("Enter a WhatsApp https://wa.me/stickerpack/ link.");
         String trimmed = raw.trim();
         Matcher matcher = LINK_PATTERN.matcher(trimmed);
-        if (matcher.matches() && CATALOG_HOSTS.contains(matcher.group(1))) {
-            return matcher.group(2);
+        if (matcher.matches()) {
+            return matcher.group(1);
         }
         if (ID_PATTERN.matcher(trimmed).matches()) {
             return trimmed;
@@ -73,7 +79,77 @@ final class WhatsAppPackClient {
     }
 
     static PackStore.Source importCatalogLink(Context context, String rawLink) throws IOException {
-        String packId = parsePackId(rawLink);
+        return importCatalogLink(context, rawLink, WhatsAppPackClient::fetchCatalogPack);
+    }
+
+    @FunctionalInterface
+    interface CatalogFetcher {
+        CatalogPack fetch(String packId) throws IOException;
+    }
+
+    static PackStore.Source importCatalogLink(Context context, String rawLink, CatalogFetcher fetcher) throws IOException {
+        String sharedLink = sharedCatalogLink(rawLink);
+        String packId = parsePackId(sharedLink == null ? rawLink : sharedLink);
+        CatalogPack catalog;
+        try {
+            catalog = fetcher.fetch(packId);
+        } catch (IOException catalogError) {
+            String serverUrl = SyncEngine.lastServerUrl(context);
+            if (serverUrl.isEmpty() || Thread.currentThread().isInterrupted()) {
+                throw catalogFetchFailure(packId, catalogError);
+            }
+            ServerClient client = SyncEngine.clientForServer(context, serverUrl);
+            return PackFile.importDownloadedPack(context, "whatsapp", packId, output -> {
+                try {
+                    client.fetchMobilePack("whatsapp", catalogURL(packId), "", output);
+                } catch (IOException serverError) {
+                    throw catalogFetchFailure(packId, serverError);
+                }
+            });
+        }
+        return saveCatalogPack(context, packId, catalog);
+    }
+
+    static IOException catalogFetchFailure(String packId, IOException failure) {
+        if (Thread.currentThread().isInterrupted()) return failure;
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SSLException) return failure;
+            if (cause instanceof SocketTimeoutException || cause instanceof SocketException
+                    || cause instanceof UnknownHostException) {
+                return new CatalogConnectionException(packId, failure);
+            }
+            if (cause instanceof InterruptedIOException) return failure;
+        }
+        return failure;
+    }
+
+    static final class CatalogConnectionException extends IOException {
+        final String packId;
+
+        private CatalogConnectionException(String packId, IOException cause) {
+            super(CATALOG_RETRY_MESSAGE, cause);
+            this.packId = packId;
+        }
+    }
+
+    private static String catalogURL(String packId) {
+        return "https://wa.me/stickerpack/" + packId;
+    }
+
+    private static String catalogIdentity(String packId) {
+        return "whatsapp\0" + catalogURL(packId);
+    }
+
+    static String catalogSourceName(String packId) {
+        return "file_" + PackRules.digest(catalogIdentity(packId).getBytes(StandardCharsets.UTF_8));
+    }
+
+    static String catalogSourceName(PackStore store, String packId) {
+        String legacy = "file_" + PackRules.digest(catalogIdentity(packId));
+        return store.find(legacy) != null ? legacy : catalogSourceName(packId);
+    }
+
+    private static CatalogPack fetchCatalogPack(String packId) throws IOException {
         JSONObject metadata = fetchCatalogMetadata(packId);
         String title = metadata.optString("name", "").trim();
         if (title.isEmpty()) title = "WhatsApp Pack";
@@ -87,16 +163,28 @@ final class WhatsAppPackClient {
 
         List<DecryptedSticker> decrypted = new ArrayList<>(items.length());
         boolean animated = false;
+        long totalBytes = 0;
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.optJSONObject(i);
             if (item == null) throw new IOException("WhatsApp returned an invalid sticker entry.");
             DecryptedSticker sticker = downloadAndDecrypt(item);
+            totalBytes += sticker.bytes().length;
+            if (totalBytes > PackFile.MAX_FILE_BYTES) {
+                throw new IOException("The WhatsApp pack exceeds 128 MiB.");
+            }
             if ("was".equals(sticker.format()) || AnimatedWebp.isAnimated(sticker.bytes())) {
                 animated = true;
             }
             decrypted.add(sticker);
         }
+        return new CatalogPack(title, publisher, animated, decrypted);
+    }
 
+    private static PackStore.Source saveCatalogPack(Context context, String packId, CatalogPack catalog) throws IOException {
+        String title = catalog.title();
+        String publisher = catalog.publisher();
+        boolean animated = catalog.animated();
+        List<DecryptedSticker> decrypted = catalog.stickers();
         File staging = Files.createTempDirectory(context.getCacheDir().toPath(), "wa-catalog-").toFile();
         try {
             List<PreparedSticker> prepared = new ArrayList<>(decrypted.size());
@@ -128,16 +216,15 @@ final class WhatsAppPackClient {
             String tray = "tray-" + PackRules.digest(trayBytes) + ".png";
             Files.move(tmpTray.toPath(), new File(staging, tray).toPath());
 
-            String identity = "whatsapp\0https://wa.me/stickerpack/" + packId;
-            String sourceName = "file_" + PackRules.digest(identity);
             PackStore store = new PackStore(context);
+            String sourceName = catalogSourceName(store, packId);
             PackStore.Source previous = store.find(sourceName);
             List<PackStore.Pack> oldPacks = previous == null ? Collections.emptyList() : previous.packs();
 
             List<PackStore.Pack> packs = new ArrayList<>();
             Map<String, File> assets = new LinkedHashMap<>();
             assets.put(tray, new File(staging, tray));
-            List<List<PreparedSticker>> groups = PackRules.split(prepared);
+            List<List<PreparedSticker>> groups = PackRules.split(prepared, oldPacks);
             for (List<PreparedSticker> group : groups) {
                 int number = packs.size() + 1;
                 String id = sourceName + (animated ? "-animated-" : "-static-") + number;
@@ -175,6 +262,7 @@ final class WhatsAppPackClient {
         }
     }
 
+    record CatalogPack(String title, String publisher, boolean animated, List<DecryptedSticker> stickers) {}
     private record DecryptedSticker(byte[] bytes, String format, String emoji) {}
     private record PreparedSticker(String hash, String emoji) {}
 

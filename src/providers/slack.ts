@@ -4,6 +4,7 @@ import { rasterFormat } from "../media.ts";
 import { createPack, createSticker, MAX_PACK_BYTES, MAX_STICKERS, TransferError } from "../model.ts";
 import type { Pack, Sticker } from "../model.ts";
 import { preparedArtwork } from "../receivers.ts";
+import { interruptedPublication } from "./publish-error.ts";
 import { isRecord } from "./whatsapp.ts";
 
 const NAME = /^[a-zA-Z0-9_+\-]{1,100}$/;
@@ -80,7 +81,7 @@ export async function writeSlack(pack: Pack, target: string): Promise<string> {
   const uploads: { name: string; url: string }[] = [];
   for await (const { sticker, name, data: artwork } of await preparedArtwork(pack, "slack")) {
     const url = base + name;
-    const hosted = await httpRequest(url, { limit: 128_000 });
+    const hosted = await httpRequest(url, { limit: 128_000, publicNetwork: true });
     if (!hosted.equals(artwork)) {
       throw new TransferError(`Hosted Slack artwork for ${sticker.name} does not match the prepared file.`);
     }
@@ -90,8 +91,9 @@ export async function writeSlack(pack: Pack, target: string): Promise<string> {
     try {
       await addEmoji(token, name, url);
     } catch (error) {
-      if (!(error instanceof TransferError)) throw error;
-      throw new TransferError(`Slack confirmed ${index}/${uploads.length} uploads. ${error.message}`);
+      interruptedPublication(error, {
+        provider: "Slack", confirmed: index, total: uploads.length, item: name, destination: "Slack organization",
+      });
     }
   }
   return `Published ${uploads.length} custom emoji to Slack with prefix ${prefix}.`;

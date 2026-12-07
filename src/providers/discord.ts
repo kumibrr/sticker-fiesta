@@ -1,5 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
 import sharp from "sharp";
-import { httpRequest, jsonRequest, multipart } from "../http.ts";
+import { HTTPStatusError, httpRequest, jsonRequest, multipart } from "../http.ts";
 import type { MultipartFile } from "../http.ts";
 import { encodeFrames, imageInfo, renderFrames } from "../media.ts";
 import { createPack, createSticker, MAX_PACK_BYTES, MAX_STICKERS, TransferError } from "../model.ts";
@@ -12,9 +13,43 @@ const SNOWFLAKE = "[1-9][0-9]{0,19}";
 const ID = new RegExp(`^${SNOWFLAKE}$`);
 const REFERENCE = new RegExp(`^(${SNOWFLAKE})(?:/(${SNOWFLAKE}(?:,${SNOWFLAKE})*))?$`);
 const FORMATS = new Map<number, StickerFormat>([[1, "png"], [2, "apng"], [3, "lottie"], [4, "gif"]]);
+const SERVER_PATH = `(?:(?:ptb|canary)\\.)?discord\\.com/channels/(${SNOWFLAKE})(?:/${SNOWFLAKE}){0,2}/?`;
+export const DISCORD_SERVER_LINK = new RegExp(`^(?:https://)?${SERVER_PATH}$`, "i");
+const DISCORD_SHARED_LINKS = new RegExp(
+  `(?:^|[\\s<\\[({"'“‘])(https://${SERVER_PATH})(?=[.!;:,]*(?:$|[\\s>\\])}"'”’]))`, "gi",
+);
 const UPLOAD_LIMIT = 512 * 1024;
 const CANVAS = 320;
 const CAPACITIES = new Map([[0, 5], [1, 15], [2, 30], [3, 60]]);
+const activeGuildUploads = new Set<string>();
+const awaitingInventory = new Map<string, symbol>();
+const INVENTORY_GRACE_MS = 120_000;
+const PUBLISH_RETRY_BUDGET_MS = 10_000;
+const REJECTED_UPLOAD_STATUSES = new Set([400, 401, 403, 404, 409, 413, 415, 422, 429]);
+
+export function normalizeDiscordReference(reference: string): string {
+  const value = reference.trim();
+  const exact = DISCORD_SERVER_LINK.exec(value);
+  if (exact) return exact[1];
+  const [first, second] = value.matchAll(DISCORD_SHARED_LINKS);
+  if (second) throw new TransferError("Use one Discord server link at a time.");
+  return first?.[2] ?? value;
+}
+
+export function parseDiscordReference(reference: string) {
+  const value = normalizeDiscordReference(reference);
+  const match = REFERENCE.exec(value);
+  if (!match) {
+    throw new TransferError("Use a Discord server link, server ID, or SERVER_ID/STICKER_ID[,STICKER_ID].");
+  }
+  return { reference: value, guildId: match[1], selection: match[2] };
+}
+
+export function parseDiscordDestination(target: string): string {
+  const guildId = normalizeDiscordReference(target);
+  if (!ID.test(guildId)) throw new TransferError("Use a Discord server link or server ID as the destination.");
+  return guildId;
+}
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -49,6 +84,11 @@ async function guildAndStickers(guildId: string, auth: Record<string, string>) {
   return { guild: guild as Guild, entries };
 }
 
+function downloadArtwork(entry: Entry, format: StickerFormat): Promise<Buffer> {
+  const url = format === "gif" ? `${MEDIA}/${entry.id}.gif` : `${CDN}/${entry.id}.${format === "lottie" ? "json" : "png"}`;
+  return httpRequest(url, { limit: UPLOAD_LIMIT });
+}
+
 const EMOJI_NAMES = new Map([
   ["GRINNING FACE", "😀"], ["SMILING FACE WITH OPEN MOUTH", "😃"],
   ["SMILING FACE WITH OPEN MOUTH AND SMILING EYES", "😄"], ["SMILING FACE WITH SMILING EYES", "😊"],
@@ -72,9 +112,7 @@ function emojiTags(tags: unknown): string[] {
 }
 
 export async function readDiscord(reference: string): Promise<Pack> {
-  const match = REFERENCE.exec(reference.trim());
-  if (!match) throw new TransferError("Use the numeric Discord server ID or SERVER_ID/STICKER_ID[,STICKER_ID].");
-  const [, guildId, selection] = match;
+  const { guildId, selection } = parseDiscordReference(reference);
   const result = await guildAndStickers(guildId, headers());
   let { entries } = result;
   if (selection) {
@@ -92,8 +130,7 @@ export async function readDiscord(reference: string): Promise<Pack> {
   for (const entry of entries) {
     const format = typeof entry.format_type === "number" ? FORMATS.get(entry.format_type) : undefined;
     if (!format) throw new TransferError(`Discord sticker '${entry.name}' has an unsupported file format.`);
-    const url = format === "gif" ? `${MEDIA}/${entry.id}.gif` : `${CDN}/${entry.id}.${format === "lottie" ? "json" : "png"}`;
-    const data = await httpRequest(url, { limit: UPLOAD_LIMIT });
+    const data = await downloadArtwork(entry, format);
     size += data.length;
     if (size > MAX_PACK_BYTES) throw new TransferError("The collection exceeds 128 MiB.");
     const description = entry.description || "";
@@ -208,9 +245,11 @@ function truncate(value: string, length: number): string {
   return [...value].slice(0, length).join("");
 }
 
-async function prepare(pack: Pack) {
+type Upload = { fields: { name: string; description: string; tags: string }; file: MultipartFile };
+
+async function prepare(pack: Pack): Promise<Upload[]> {
   const names = new Set<string>();
-  const uploads: { fields: Record<string, string>; file: MultipartFile }[] = [];
+  const uploads: Upload[] = [];
   for (const [index, sticker] of pack.stickers.entries()) {
     let base = truncate(sticker.name, 30).trim();
     if ([...base].length < 2) base = `Sticker ${index + 1}`;
@@ -227,51 +266,168 @@ async function prepare(pack: Pack) {
   return uploads;
 }
 
+async function matchingSticker(entry: Entry, { fields, file }: Upload): Promise<boolean> {
+  if (entry.available === false || entry.name !== fields.name ||
+      (entry.description === null ? "" : entry.description) !== fields.description || entry.tags !== fields.tags) {
+    return false;
+  }
+  const format = typeof entry.format_type === "number" ? FORMATS.get(entry.format_type) : undefined;
+  const expectedType = format === "gif" ? "image/gif" : format === "lottie" ? "application/json" : "image/png";
+  if (!format || expectedType !== file.contentType) return false;
+
+  const remote = await downloadArtwork(entry, format);
+  const local = Buffer.from(file.data);
+  if (remote.equals(local)) return true;
+  if (format !== "png") return false;
+
+  // The CDN can use different PNG compression. Compare the decoded pixels of stills.
+  try {
+    for (const data of [local, remote]) {
+      const info = await imageInfo(data);
+      if (info.format !== "png" || info.animated || info.width !== CANVAS || info.height !== CANVAS) return false;
+    }
+    const pixels = (data: Buffer) => sharp(data, { limitInputPixels: CANVAS * CANVAS }).ensureAlpha().raw().toBuffer();
+    const [existingPixels, uploadPixels] = await Promise.all([pixels(remote), pixels(local)]);
+    return existingPixels.equals(uploadPixels);
+  } catch {
+    return false;
+  }
+}
+
+function inventoryKey(guildId: string, name: string): string {
+  return `${guildId}\0${fold(name)}`;
+}
+
+function waitForInventory(key: string) {
+  const marker = Symbol();
+  awaitingInventory.set(key, marker);
+  setTimeout(() => {
+    if (awaitingInventory.get(key) === marker) awaitingInventory.delete(key);
+  }, INVENTORY_GRACE_MS).unref();
+}
+
+function discordRetryAfter(error: unknown): number | null {
+  if (!(error instanceof HTTPStatusError) || error.status !== 429) return null;
+  try {
+    const body: unknown = JSON.parse(error.body.toString("utf8"));
+    const seconds = record(body) ? body.retry_after : undefined;
+    if (typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0) {
+      return Math.max(error.retryAfter ?? 0, seconds);
+    }
+  } catch {
+    // A rate-limit response can have a Retry-After header alone.
+  }
+  return error.retryAfter;
+}
+
+function stickerUploader(guildId: string, auth: Record<string, string>) {
+  let remainingWaitMs = PUBLISH_RETRY_BUDGET_MS;
+  return async (body: Buffer, contentType: string) => {
+    const send = () => jsonRequest(`${API}/guilds/${guildId}/stickers`, {
+      method: "POST", headers: { ...auth, "Content-Type": contentType }, data: body,
+    });
+    try {
+      return await send();
+    } catch (error) {
+      const seconds = discordRetryAfter(error);
+      if (seconds === null) throw error;
+      const waitMs = Math.ceil(seconds * 1000);
+      if (waitMs > remainingWaitMs) throw error;
+      remainingWaitMs -= waitMs;
+      await delay(waitMs);
+      return await send();
+    }
+  };
+}
+
 export async function writeDiscord(pack: Pack, target: string): Promise<string> {
-  const guildId = target.trim();
-  if (!ID.test(guildId)) throw new TransferError("Use the numeric Discord server ID as the destination.");
+  const guildId = parseDiscordDestination(target);
+  if (activeGuildUploads.has(guildId)) {
+    throw new TransferError("Another sticker upload is running for this Discord server. Try again after it finishes.");
+  }
+  activeGuildUploads.add(guildId);
+  try {
+    return await publishDiscord(pack, guildId);
+  } finally {
+    activeGuildUploads.delete(guildId);
+  }
+}
+
+async function publishDiscord(pack: Pack, guildId: string): Promise<string> {
   const auth = headers();
   const uploads = await prepare(pack);
   const { guild, entries } = await guildAndStickers(guildId, auth);
-  const existing = new Set(entries.map((entry) => fold(entry.name)));
-  const conflicts = uploads.map(({ fields }) => fields.name).filter((name) => existing.has(fold(name)));
-  if (conflicts.length) {
-    throw new TransferError(`Discord guild ${guildId} already has matching sticker names (${conflicts.join(", ")}).`);
+  const pending: Upload[] = [];
+  const confirmed: string[] = [];
+  const conflicts: string[] = [];
+  for (const upload of uploads) {
+    const name = upload.fields.name;
+    const key = inventoryKey(guildId, name);
+    const matches = entries.filter((entry) => fold(entry.name) === fold(name));
+    if (!matches.length) {
+      if (awaitingInventory.has(key)) {
+        throw new TransferError(`The previous upload for '${name}' is still unconfirmed in Discord's sticker list. Check the server and try again shortly.`);
+      }
+      pending.push(upload);
+    } else if (matches.length === 1 && await matchingSticker(matches[0], upload)) {
+      awaitingInventory.delete(key);
+      confirmed.push(name);
+    } else {
+      conflicts.push(name);
+    }
   }
+  if (conflicts.length) {
+    throw new TransferError(`Discord guild ${guildId} already has matching sticker names with unverified artwork or metadata (${conflicts.join(", ")}).`);
+  }
+  const resultURL = `https://discord.com/channels/${guildId}`;
+  if (!pending.length) return resultURL;
+
   const features = "features" in guild ? guild.features : [];
   const tier = "premium_tier" in guild ? guild.premium_tier : 0;
   if (!Array.isArray(features) || typeof tier !== "number" || !Number.isInteger(tier)) {
     throw new TransferError("Discord did not return valid guild features or boost tier.");
   }
-  if (uploads.some(({ file }) => file.filename.endsWith(".json")) &&
+  if (pending.some(({ file }) => file.filename.endsWith(".json")) &&
       !features.includes("VERIFIED") && !features.includes("PARTNERED")) {
     throw new TransferError("Discord permits Lottie sticker uploads only for Verified or Partnered servers.");
   }
   const capacity = CAPACITIES.get(tier);
   if (capacity !== undefined && !features.includes("MORE_STICKERS")) {
     const slots = Math.max(0, capacity - entries.length);
-    if (uploads.length > slots) {
-      throw new TransferError(`Discord guild ${guildId} has ${slots} sticker slots free for ${uploads.length} stickers.`);
+    if (pending.length > slots) {
+      throw new TransferError(`Discord guild ${guildId} has ${slots} sticker slots free for ${pending.length} stickers.`);
     }
   }
 
-  const created: string[] = [];
-  for (const { fields, file } of uploads) {
+  const uploadSticker = stickerUploader(guildId, auth);
+  for (const { fields, file } of pending) {
     const { body, contentType } = multipart(fields, { file });
     const { name } = fields;
+    const key = inventoryKey(guildId, name);
     try {
-      const result = await jsonRequest(`${API}/guilds/${guildId}/stickers`, {
-        method: "POST", headers: { ...auth, "Content-Type": contentType }, data: body,
-      });
+      const result = await uploadSticker(body, contentType);
       if (!record(result) || !result.id) throw new TransferError("Discord did not confirm the created sticker.");
     } catch (error) {
+      const progress = `Discord guild ${guildId} confirmed ${confirmed.length}/${uploads.length} stickers (${confirmed.join(", ") || "none"}).`;
+      if (error instanceof HTTPStatusError && REJECTED_UPLOAD_STATUSES.has(error.status)) {
+        if (error.status === 429) {
+          const wait = discordRetryAfter(error);
+          const seconds = wait === null ? null : Math.max(1, Math.ceil(wait));
+          const guidance = seconds === null ? "Try again later."
+            : `Try again in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`;
+          throw new TransferError(`${progress} Discord rate-limited the upload for '${name}'. ${guidance}`);
+        }
+        throw new TransferError(`${progress} Discord rejected the upload for '${name}'. ${error.message}`);
+      }
+      waitForInventory(key);
       if (!(error instanceof TransferError)) throw error;
       throw new TransferError(
-        `Discord guild ${guildId} confirmed ${created.length}/${uploads.length} stickers (${created.join(", ") || "none"}). ` +
+        progress + " " +
         `The result for '${name}' is unconfirmed. Check the guild before retrying. ${error.message}`,
       );
     }
-    created.push(name);
+    waitForInventory(key);
+    confirmed.push(name);
   }
-  return `https://discord.com/channels/${guildId}`;
+  return resultURL;
 }

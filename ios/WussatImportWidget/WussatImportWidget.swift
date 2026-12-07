@@ -12,7 +12,7 @@ struct WussatImportWidget: Widget {
                         .foregroundStyle(.green)
                     Text(context.state.title)
                         .font(.headline)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
 
                 ImportProgressView(state: context.state)
@@ -121,6 +121,6 @@ private extension ImportActivityAttributes.ContentState {
     }
 
     var stickerSummary: LocalizedStringKey {
-        "\(importedStickers) of \(totalStickers) stickers imported"
+        "\(importedStickers) of \(totalStickers) stickers added"
     }
 }

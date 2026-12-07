@@ -2,6 +2,7 @@
 
 import crypto from "node:crypto";
 import { MAX_ASSET_BYTES, TransferError } from "./model.ts";
+import { checkPublicLiteral, fetchPublicHttps } from "./public-https.ts";
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const MAX_REDIRECTS = 5;
@@ -42,25 +43,28 @@ export interface RequestOptions {
   payload?: unknown;
   limit?: number;
   timeoutMs?: number;
+  signal?: AbortSignal;
   followRedirects?: boolean;
   redirectHosts?: ReadonlySet<string>;
+  publicNetwork?: boolean;
 }
 
 export type FetchImpl = (url: string, init: RequestInit) => Promise<Response>;
 
-let activeFetch: FetchImpl = (url, init) => fetch(url, init);
+let testFetch: FetchImpl | null = null;
 
 export function setFetchForTesting(impl: FetchImpl | null): void {
-  activeFetch = impl ?? ((url, init) => fetch(url, init));
+  testFetch = impl;
 }
 
 function parseRetryAfter(value: string | null): number | null {
   if (!value) return null;
   const trimmed = value.trim();
-  if (/^\d+$/.test(trimmed)) {
-    return Number.parseInt(trimmed, 10);
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) ? seconds : null;
   }
-  const parsed = Date.parse(trimmed);
+  const parsed = /^[A-Za-z]{3}/.test(trimmed) ? Date.parse(trimmed) : NaN;
   if (Number.isFinite(parsed)) {
     return Math.max(0, Math.ceil((parsed - Date.now()) / 1000));
   }
@@ -106,8 +110,10 @@ export async function httpRequest(url: string, options: RequestOptions = {}): Pr
     payload,
     limit = MAX_ASSET_BYTES,
     timeoutMs = DEFAULT_TIMEOUT_MS,
+    signal,
     followRedirects = false,
     redirectHosts,
+    publicNetwork = false,
   } = options;
 
   let current = splitHttps(url);
@@ -132,15 +138,19 @@ export async function httpRequest(url: string, options: RequestOptions = {}): Pr
   }
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    signal?.throwIfAborted();
+    if (publicNetwork) checkPublicLiteral(current);
     const controller = new AbortController();
+    const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await activeFetch(current.toString(), {
+      const requestFetch = testFetch ?? (publicNetwork ? fetchPublicHttps : fetch);
+      const response = await requestFetch(current.toString(), {
         method,
         headers: reqHeaders,
         body,
         redirect: "manual",
-        signal: controller.signal,
+        signal: requestSignal,
       });
 
       const location = response.headers.get("location");
@@ -179,9 +189,10 @@ export async function httpRequest(url: string, options: RequestOptions = {}): Pr
 
       return await readBounded(response, limit);
     } catch (error) {
+      signal?.throwIfAborted();
       if (error instanceof TransferError) throw error;
       if (controller.signal.aborted) throw new TransferError(`The request timed out for ${current.hostname}.`);
-      throw new TransferError(`Could not reach ${current.hostname}. Check your connection and retry.`);
+      throw new TransferError(`Could not complete the request to ${current.hostname}.`);
     } finally {
       clearTimeout(timer);
     }

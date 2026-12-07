@@ -67,6 +67,8 @@ test("Telegram stages all assets before creating a set and adds overflow sequent
   withEnv(t, telegramEnv);
   const actions: string[] = [];
   let uploads = 0;
+  let published = 51;
+  let verificationUnavailable = false;
   mockFetch((url, init) => {
     const action = url.pathname.split("/").at(-1)!;
     actions.push(action);
@@ -74,6 +76,11 @@ test("Telegram stages all assets before creating a set and adds overflow sequent
     if (action === "uploadStickerFile") {
       assert.match(Buffer.from(init.body as Uint8Array).toString(), /animated/);
       return telegram({ file_id: `file-${++uploads}` });
+    }
+    if (action === "getStickerSet") {
+      assert.equal(url.searchParams.get("name"), "Cats_by_testbot");
+      if (verificationUnavailable) return Response.json({ ok: false, description: "Not available" }, { status: 400 });
+      return telegram({ sticker_type: "regular", stickers: Array.from({ length: published }, () => ({})) });
     }
     const payload = JSON.parse(init.body as string);
     if (action === "createNewStickerSet") {
@@ -85,12 +92,25 @@ test("Telegram stages all assets before creating a set and adds overflow sequent
     }
     return telegram(true);
   });
-  assert.equal(await writeTelegram(createPack({ title: "Cats", stickers: Array(51).fill(tgs("Cat", 60)) }),
-    "7/Cats_by_testbot"), "https://t.me/addstickers/Cats_by_testbot");
-  assert.deepEqual(actions, ["getMe", ...Array(51).fill("uploadStickerFile"), "createNewStickerSet", "addStickerToSet"]);
+  const collection = createPack({ title: "Cats", stickers: Array(51).fill(tgs("Cat", 60)) });
+  assert.equal(await writeTelegram(collection, "7/Cats_by_testbot"), "https://t.me/addstickers/Cats_by_testbot");
+  const expected = ["getMe", ...Array(51).fill("uploadStickerFile"), "createNewStickerSet", "addStickerToSet", "getStickerSet"];
+  assert.deepEqual(actions, expected);
   await assert.rejects(writeTelegram(createPack({ title: "Cats", stickers: [tgs("Long", 91)] }),
     "7/Cats_by_testbot"), /valid 512×512 TGS/);
-  assert.equal(actions.length, 54);
+  assert.deepEqual(actions, expected);
+  published = 50;
+  uploads = 0;
+  actions.length = 0;
+  await assert.rejects(writeTelegram(collection, "7/Cats_by_testbot"),
+    /sticker count of 50.*https:\/\/t\.me\/addstickers\/Cats_by_testbot\. Expected 51\..*before retrying/i);
+  assert.deepEqual(actions, expected);
+  verificationUnavailable = true;
+  uploads = 0;
+  actions.length = 0;
+  await assert.rejects(writeTelegram(collection, "7/Cats_by_testbot"),
+    /could not verify.*https:\/\/t\.me\/addstickers\/Cats_by_testbot.*before retrying/i);
+  assert.deepEqual(actions, expected);
 });
 
 test("Telegram publishes APNG artwork labeled as PNG as a video sticker", async (t) => {
@@ -100,6 +120,7 @@ test("Telegram publishes APNG artwork labeled as PNG as a video sticker", async 
   const data = await encodeFrames([red, blue], [100, 100], "PNG", [32, 32]);
   mockFetch((url, init) => {
     if (url.pathname.endsWith("/getMe")) return telegram({ username: "TestBot" });
+    if (url.pathname.endsWith("/getStickerSet")) return telegram({ sticker_type: "regular", stickers: [{}] });
     if (url.pathname.endsWith("/uploadStickerFile")) {
       const body = Buffer.from(init.body as Uint8Array);
       assert.match(body.toString(), /filename="sticker\.webm"\r\nContent-Type: video\/webm/);
@@ -121,6 +142,7 @@ test("Discord reads guild stickers in selection order and normalizes emoji tags"
       assert.equal(new Headers(init.headers).get("authorization"), null);
       return image();
     }
+    assert.match(url.pathname, /\/guilds\/42(?:\/stickers)?$/);
     return Response.json(url.pathname.endsWith("/stickers") ? [
       { id: "11", name: "First", format_type: 1, tags: "😺, 😺, GRINNING FACE" },
       { id: "12", name: "Second", format_type: 2, description: "Cat" },
@@ -129,6 +151,31 @@ test("Discord reads guild stickers in selection order and normalizes emoji tags"
   const result = await readDiscord("42/12,11,12");
   assert.deepEqual(result.stickers.map((sticker) => [sticker.name, sticker.format, sticker.emojis]),
     [["Second", "apng", []], ["First", "png", ["😺", "😀"]]]);
+  const fromChannel = await readDiscord("https://discord.com/channels/42/99");
+  assert.deepEqual(fromChannel.stickers.map((sticker) => sticker.name), ["First", "Second"]);
+  assert.equal(fromChannel.source, "https://discord.com/channels/42");
+  const shared = await readDiscord("Try this channel: <https://discord.com/channels/42/99>.");
+  assert.equal(shared.source, fromChannel.source);
+  const message = await readDiscord("Copied message: <https://ptb.discord.com/channels/42/99/123>.");
+  assert.deepEqual(message, fromChannel);
+  await assert.rejects(readDiscord("https://discord.com/channels/@me/99/123"), /Discord server link/);
+  await assert.rejects(readDiscord("https://discord.com/channels/@me/99"), /Discord server link/);
+  await assert.rejects(readDiscord("https://example.test/discord.com/channels/42/99"), /Discord server link/);
+  await assert.rejects(readDiscord("https://example.test/?ref=https://discord.com/channels/42/99"), /Discord server link/);
+  await assert.rejects(readDiscord("Try https://discord.com/channels/42/99.invalid"), /Discord server link/);
+});
+
+test("Discord rejects multiple server links before importing or publishing", async (t) => {
+  withEnv(t, discordEnv);
+  let requests = 0;
+  mockFetch((url) => {
+    requests++;
+    return Response.json(url.pathname.endsWith("/stickers") ? [] : { name: "Cats" });
+  });
+  const ambiguous = "Use <https://discord.com/channels/42/99> or https://ptb.discord.com/channels/43/98/123.";
+  await assert.rejects(readDiscord(ambiguous), /one Discord server link at a time/i);
+  await assert.rejects(writeDiscord(pack, ambiguous), /one Discord server link at a time/i);
+  assert.equal(requests, 0);
 });
 
 test("Discord checks name conflicts, guild capacity and Lottie eligibility before uploading", async (t) => {
@@ -136,10 +183,12 @@ test("Discord checks name conflicts, guild capacity and Lottie eligibility befor
   let features: string[] = [];
   let entries = [{ id: "11", name: "happy CAT" }];
   let uploads = 0;
+  let forbidden = false;
   mockFetch((url, init) => {
     if (init.method === "POST") {
       uploads += 1;
       assert.match(Buffer.from(init.body as Uint8Array).toString(), /filename="sticker.png"/);
+      if (forbidden) return new Response(null, { status: 403 });
       return Response.json({ id: "999" });
     }
     return Response.json(url.pathname.endsWith("/stickers") ? entries : { name: "Cats", features });
@@ -153,8 +202,141 @@ test("Discord checks name conflicts, guild capacity and Lottie eligibility befor
   await assert.rejects(writeDiscord(animated, "42"), /Verified or Partnered/);
   assert.equal(uploads, 0);
   features = ["MORE_STICKERS"];
+  forbidden = true;
+  await assert.rejects(writeDiscord(pack, "42"), /HTTP 403/);
+  forbidden = false;
   assert.equal(await writeDiscord(pack, "42"), "https://discord.com/channels/42");
+  assert.equal(uploads, 2);
+});
+
+test("Discord resumes a partial upload without duplicating stickers, including a committed request that returned an error", async (t) => {
+  withEnv(t, discordEnv);
+  const trio = createPack({ title: "Cats", stickers: [
+    artwork, createSticker({ ...artwork, name: "Second cat" }), createSticker({ ...artwork, name: "Third cat" }),
+  ] });
+  const entries: { id: string; name: string; description: string | null; tags: string; format_type: number }[] = [
+    { id: "70", name: "Existing One", description: null, tags: "", format_type: 1 },
+    { id: "71", name: "Existing Two", description: null, tags: "", format_type: 1 },
+  ];
+  const assets = new Map<string, Buffer>();
+  const posted: string[] = [];
+  let delayedId = "";
+  mockFetch(async (url, init) => {
+    if (url.host === "cdn.discordapp.com") {
+      assert.equal(new Headers(init.headers).get("authorization"), null);
+      const id = url.pathname.split("/").at(-1)?.replace(/\.png$/, "") ?? "";
+      const asset = assets.get(id);
+      assert.ok(asset);
+      return new Response(new Uint8Array(asset));
+    }
+    if (init.method === "POST") {
+      const body = await new Response(new Uint8Array(init.body as Uint8Array), { headers: init.headers }).formData();
+      const name = String(body.get("name"));
+      const id = String(90 + posted.length);
+      const file = body.get("file");
+      assert.ok(file && typeof file !== "string");
+      const original = Buffer.from(await file.arrayBuffer());
+      const data = posted.length === 0 ? await sharp(original).png({ compressionLevel: 0 }).toBuffer() : original;
+      assets.set(id, data);
+      entries.push({
+        id, name, description: String(body.get("description") ?? "") || null,
+        tags: String(body.get("tags")), format_type: 1,
+      });
+      posted.push(name);
+      if (posted.length === 2) {
+        delayedId = id;
+        return Response.json({ message: "Transient failure" }, { status: 500 });
+      }
+      return Response.json({ id });
+    }
+    return Response.json(url.pathname.endsWith("/stickers") ? entries.filter(({ id }) => id !== delayedId) : { name: "Cats" });
+  });
+  await assert.rejects(writeDiscord(trio, "44"), /confirmed 1\/3/);
+  assert.deepEqual(posted, ["Happy cat", "Second cat"]);
+  await assert.rejects(writeDiscord(trio, "44"), /previous upload for 'Second cat' is still unconfirmed/);
+  assert.deepEqual(posted, ["Happy cat", "Second cat"]);
+  delayedId = "";
+  assert.equal(await writeDiscord(trio, "44"), "https://discord.com/channels/44");
+  assert.deepEqual(posted, ["Happy cat", "Second cat", "Third cat"]);
+  assert.equal(await writeDiscord(trio, "44"), "https://discord.com/channels/44");
+  assert.equal(posted.length, 3);
+
+  const second = entries.find(({ name }) => name === "Second cat");
+  assert.ok(second);
+  assets.set(second.id, await sharp({
+    create: { width: 320, height: 320, channels: 4, background: "#15996d" },
+  }).png().toBuffer());
+  entries.pop();
+  await assert.rejects(writeDiscord(trio, "44"), /matching sticker names.*Second cat/);
+  assert.equal(posted.length, 3);
+});
+
+test("Discord waits for a short rate limit and retries only the rejected sticker", async (t) => {
+  withEnv(t, discordEnv);
+  const trio = createPack({ title: "Cats", stickers: [
+    artwork, createSticker({ ...artwork, name: "Second cat" }), createSticker({ ...artwork, name: "Third cat" }),
+  ] });
+  const uploads: { name: string; time: number }[] = [];
+  mockFetch(async (url, init) => {
+    if (init.method !== "POST") return Response.json(url.pathname.endsWith("/stickers") ? [] : { name: "Cats" });
+    const body = await new Response(new Uint8Array(init.body as Uint8Array), { headers: init.headers }).formData();
+    uploads.push({ name: String(body.get("name")), time: performance.now() });
+    if (uploads.length === 2) {
+      return Response.json({ retry_after: 0.04 }, { status: 429, headers: { "Retry-After": "0.02" } });
+    }
+    return Response.json({ id: String(90 + uploads.length) });
+  });
+  assert.equal(await writeDiscord(trio, "106"), "https://discord.com/channels/106");
+  assert.deepEqual(uploads.map(({ name }) => name), ["Happy cat", "Second cat", "Second cat", "Third cat"]);
+  assert.ok(uploads[2].time - uploads[1].time >= 30);
+});
+
+test("Discord reports long and repeated rate limits without unconfirmed upload state", async (t) => {
+  withEnv(t, discordEnv);
+  let uploads = 0;
+  let wait: string | null = "65";
+  mockFetch((url, init) => {
+    if (init.method !== "POST") return Response.json(url.pathname.endsWith("/stickers") ? [] : { name: "Cats" });
+    uploads++;
+    return wait === null ? Response.json({ id: "91" })
+      : new Response(null, { status: 429, headers: { "Retry-After": wait } });
+  });
+  await assert.rejects(writeDiscord(pack, "107"), /confirmed 0\/1.*rate-limited.*try again in 65 seconds/i);
   assert.equal(uploads, 1);
+  wait = "0.01";
+  await assert.rejects(writeDiscord(pack, "107"), /rate-limited.*try again in 1 second/i);
+  assert.equal(uploads, 3);
+  wait = null;
+  assert.equal(await writeDiscord(pack, "107"), "https://discord.com/channels/107");
+  assert.equal(uploads, 4);
+});
+
+test("Discord prevents simultaneous uploads to the same server without blocking another server", async (t) => {
+  withEnv(t, discordEnv);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const posted: string[] = [];
+  mockFetch(async (url, init) => {
+    if (init.method === "POST") {
+      posted.push(url.pathname);
+      if (url.pathname === "/api/v10/guilds/45/stickers") {
+        started.resolve();
+        await release.promise;
+      }
+      return Response.json({ id: "999" });
+    }
+    return Response.json(url.pathname.endsWith("/stickers") ? [] : { name: "Cats" });
+  });
+  const first = writeDiscord(pack, "45");
+  await Promise.race([started.promise, first]);
+  try {
+    await assert.rejects(writeDiscord(pack, " https://discord.com/channels/45/66 "), /Another sticker upload is running/);
+    assert.equal(await writeDiscord(pack, "https://discord.com/channels/46"), "https://discord.com/channels/46");
+    assert.deepEqual(posted, ["/api/v10/guilds/45/stickers", "/api/v10/guilds/46/stickers"]);
+  } finally {
+    release.resolve();
+    assert.equal(await first, "https://discord.com/channels/45");
+  }
 });
 
 const signalId = "ab".repeat(16);
@@ -226,6 +408,25 @@ test("Matrix reads image packs with room name and avatar fallbacks", async (t) =
   assert.equal(downloads, 1);
 });
 
+test("Matrix restores the published order after the homeserver sorts image keys", async (t) => {
+  withEnv(t, matrixEnv);
+  const images = {
+    cat: { url: "mxc://matrix.example/cat" },
+    dog: { url: "mxc://matrix.example/dog" },
+  };
+  let order: unknown = ["dog", "cat"];
+  mockFetch((url) => url.pathname.includes("/m.room.image_pack/")
+    ? Response.json({ images, pack: { display_name: "Pets" }, "dev.wussat.stickers.image_order": order })
+    : url.pathname.endsWith("/m.room.avatar") ? Response.json({}) : image());
+
+  const names = async () => (await readMatrix("!room:matrix.example#pets")).stickers.map(({ name }) => name);
+  assert.deepEqual(await names(), ["dog", "cat"]);
+  for (const invalid of [undefined, ["dog", "dog"], ["dog", "unknown"], ["dog"], ["dog", 1]]) {
+    order = invalid;
+    assert.deepEqual(await names(), ["cat", "dog"]);
+  }
+});
+
 test("Matrix deduplicates uploads across images and the pack avatar", async (t) => {
   withEnv(t, matrixEnv);
   let uploads = 0;
@@ -241,6 +442,7 @@ test("Matrix deduplicates uploads across images and the pack avatar", async (t) 
     const content = JSON.parse(init.body as string);
     assert.deepEqual(content.pack, { display_name: "Cats", usage: ["sticker"], avatar_url: "mxc://matrix.example/cat" });
     assert.deepEqual(Object.keys(content.images), ["Happy-cat", "Happy-cat-2"]);
+    assert.deepEqual(content["dev.wussat.stickers.image_order"], ["Happy-cat", "Happy-cat-2"]);
     assert.deepEqual(content.images["Happy-cat"],
       { url: "mxc://matrix.example/cat", info: { mimetype: "image/png", size: png.length, w: 8, h: 8, is_animated: false },
         body: "Happy cat" });

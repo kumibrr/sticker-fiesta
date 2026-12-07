@@ -28,14 +28,18 @@ final class SyncEngine {
     private static final String CONVERTER_VERSION = "1";
 
     record Session(String serverUrl, String sessionToken, String displayName) {}
+    record SyncResult(String title, boolean updated) {}
 
     interface Fetcher {
         TelegramClient.Download fetch(TelegramClient.RemoteSticker sticker) throws IOException;
     }
 
     static String bundledServerUrl() {
-        String raw = BuildConfig.SERVER_URL == null ? "" : BuildConfig.SERVER_URL.trim();
-        if (raw.isEmpty()) return "";
+        return usableServerUrl(BuildConfig.SERVER_URL);
+    }
+
+    private static String usableServerUrl(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "";
         try {
             return ServerClient.normalizeServerUrl(raw);
         } catch (IllegalArgumentException ignored) {
@@ -46,7 +50,7 @@ final class SyncEngine {
     static synchronized String lastServerUrl(Context context) {
         String bundled = bundledServerUrl();
         if (!bundled.isEmpty()) return bundled;
-        return preferences(context).getString("server_url", "");
+        return usableServerUrl(preferences(context).getString("server_url", ""));
     }
 
     static synchronized void saveServerUrl(Context context, String serverUrl) throws IOException {
@@ -70,7 +74,7 @@ final class SyncEngine {
 
     static synchronized Session session(Context context) {
         SharedPreferences prefs = preferences(context);
-        String url = prefs.getString("server_url", "");
+        String url = usableServerUrl(prefs.getString("server_url", ""));
         String token = prefs.getString("session_token", "");
         String display = prefs.getString("session_display_name", "");
         if (url.isEmpty() || token.isEmpty()) {
@@ -104,11 +108,22 @@ final class SyncEngine {
         context.sendBroadcast(new Intent(CHANGED).setPackage(context.getPackageName()));
     }
 
-    static void sync(Context context, PackStore.Source previous, Session session, BooleanSupplier cancelled)
+    static SyncResult sync(Context context, PackStore.Source previous, Session session, BooleanSupplier cancelled)
             throws IOException {
         PackStore store = new PackStore(context);
         PackStore.Source latest = store.find(previous.name());
-        if (latest == null) return;
+        if (latest == null) return null;
+        return syncSource(context, store, latest, session, cancelled);
+    }
+
+    static void addTelegramPack(Context context, String name, Session session, BooleanSupplier cancelled)
+            throws IOException {
+        PackStore store = new PackStore(context);
+        syncSource(context, store, store.prepareTelegramImport(name), session, cancelled);
+    }
+
+    private static SyncResult syncSource(Context context, PackStore store, PackStore.Source latest,
+                                         Session session, BooleanSupplier cancelled) throws IOException {
         try {
             checkCancelled(cancelled);
             if (session == null) {
@@ -120,15 +135,18 @@ final class SyncEngine {
             } catch (IllegalArgumentException invalidUrl) {
                 throw new IOException(invalidUrl.getMessage(), invalidUrl);
             }
-            publish(context, latest, client.getSet(latest.name()), client::download, cancelled);
+            PackStore.Source saved = publish(context, latest, client.getSet(latest.name()), client::download, cancelled);
+            boolean updated = !latest.packs().equals(saved.packs())
+                    || !latest.title().equals(saved.title()) || latest.stickerCount() != saved.stickerCount();
+            return new SyncResult(saved.title(), updated);
         } catch (InterruptedIOException error) {
             if (cancelled.getAsBoolean()) {
                 throw error;
             }
-            saveFailure(store, previous, error);
+            saveFailure(store, latest, error);
             throw error;
         } catch (IOException error) {
-            saveFailure(store, previous, error);
+            saveFailure(store, latest, error);
             throw error;
         } finally {
             notifyChange(context);
@@ -158,7 +176,7 @@ final class SyncEngine {
         for (var sticker : remote.stickers()) {
             animated |= sticker.animated();
         }
-        List<List<TelegramClient.RemoteSticker>> groups = PackRules.split(remote.stickers());
+        List<List<TelegramClient.RemoteSticker>> groups = PackRules.split(remote.stickers(), previous.packs());
 
         PackStore store = new PackStore(context);
         String name = previous.name();

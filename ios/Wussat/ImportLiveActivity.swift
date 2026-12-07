@@ -33,17 +33,20 @@ enum ImportLiveActivity {
         let task = Task {
             _ = await previous?.value
             let activities = active
-            guard !activities.isEmpty, let collections = try? await library.collections() else { return }
+            guard !activities.isEmpty, let snapshot = try? await library.snapshot() else { return }
 
             for activity in activities {
-                guard let collection = collections.first(where: { $0.id == activity.attributes.collectionID }),
+                let id = activity.attributes.collectionID
+                guard !snapshot.unreadableIDs.contains(id) else { continue }
+                guard let collection = snapshot.collections.first(where: { $0.id == id }),
                       collection.stickerCount > 30 else {
                     await activity.end(nil, dismissalPolicy: .immediate)
                     continue
                 }
                 let latest = content(for: collection)
                 if latest.state.importedParts == latest.state.totalParts {
-                    await activity.end(latest, dismissalPolicy: .after(Date().addingTimeInterval(120)))
+                    // The app shows completion. Remove this card before a later Undo starts another activity.
+                    await activity.end(latest, dismissalPolicy: .immediate)
                 } else if activity.content.state != latest.state {
                     await activity.update(latest)
                 }

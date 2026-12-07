@@ -44,6 +44,7 @@ public protocol StickerProcessor: Sendable {
 public enum WussatError: LocalizedError, Sendable {
     case invalidLink, invalidToken, packMissing, busy, outdated
     case failure(String)
+    case transport(String, URLError.Code)
 
     public var errorDescription: String? {
         switch self {
@@ -52,7 +53,7 @@ public enum WussatError: LocalizedError, Sendable {
         case .packMissing: "This sticker set is no longer tracked."
         case .busy: "This sticker set is already syncing."
         case .outdated: "The pack changed. Open the latest copy from your library."
-        case .failure(let message): message
+        case .failure(let message), .transport(let message, _): message
         }
     }
 }
@@ -60,19 +61,24 @@ public enum WussatError: LocalizedError, Sendable {
 public enum SetLink {
     private static let shortName = try! NSRegularExpression(pattern: "^[A-Za-z0-9_]{1,64}$")
     private static let link = try! NSRegularExpression(
-        pattern: #"(?:^|[\s(<])(?:(?:https?://)?(?:t\.me|telegram\.me|telegram\.dog)/(?:addstickers|addemoji)/|tg://(?:addstickers|addemoji)\?set=)([A-Za-z0-9_]{1,64})/?(?=$|[\s?#&.,!);\]>])"#,
+        pattern: #"^(?:(?:https?://)?(?:t\.me|telegram\.me|telegram\.dog)/(?:addstickers|addemoji)/|tg://(?:addstickers|addemoji)\?set=)([A-Za-z0-9_]{1,64})/?(?:[?#&]\S*)?$"#,
         options: .caseInsensitive
     )
 
     public static func name(from text: String) throws -> String {
-        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let input = try SharedPackLink.reference(from: text, for: "telegram")
+        if isName(input) { return input }
+        if let name = name(fromLink: input) { return name }
+        throw WussatError.invalidLink
+    }
+
+    static func name(fromLink input: String) -> String? {
         let entire = NSRange(input.startIndex..<input.endIndex, in: input)
-        if shortName.firstMatch(in: input, range: entire) != nil { return input }
         if let match = link.firstMatch(in: input, range: entire),
            let range = Range(match.range(at: 1), in: input) {
             return String(input[range])
         }
-        throw WussatError.invalidLink
+        return nil
     }
 
     static func isName(_ name: String) -> Bool {
