@@ -567,6 +567,20 @@ public final class MainActivity extends AppCompatActivity {
         }
 
         if (!source.packs().isEmpty()) {
+            if (!source.isFile()) {
+                MaterialButton syncBtn = tonalButton("Sync", () -> syncOne(source));
+                syncBtn.setContentDescription("Sync " + source.title());
+                syncBtn.setMinHeight(dp(48));
+                syncBtn.setEnabled(!busy);
+                if (stackActions) {
+                    addFull(footer, syncBtn, 8);
+                } else {
+                    LinearLayout.LayoutParams syncParams = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    syncParams.setMarginStart(dp(8));
+                    footer.addView(syncBtn, syncParams);
+                }
+            }
             MaterialButton sendBtn = filledButton("Send to…", () -> showSendDestinations(source));
             sendBtn.setContentDescription("Send " + source.title() + " to a provider");
             sendBtn.setMinHeight(dp(48));
@@ -576,7 +590,7 @@ public final class MainActivity extends AppCompatActivity {
             } else {
                 LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                btnParams.setMarginStart(dp(10));
+                btnParams.setMarginStart(dp(8));
                 footer.addView(sendBtn, btnParams);
             }
         }

@@ -296,6 +296,7 @@ final class LibraryModel: ObservableObject {
             let pack = try await library.prepareTransfer(in: collectionID)
             let result = try await client.sendPack(pack, receiver: receiver, target: target)
             sendResult = result
+            ExportedDestinationStore.record(collectionID: collectionID, receiver: receiver, target: target, label: label)
             switch result.delivery {
             case .publication:
                 return "Published to \(label)."
@@ -474,7 +475,26 @@ final class LibraryModel: ObservableObject {
             let feed = try AppRuntime.feed()
             let library = try AppRuntime.library.get()
             _ = try await library.sync(id, from: feed)
-            return "Sticker set checked."
+            var updated: [String] = []
+            if let messagesStore = self.messagesStore,
+               (try? messagesStore.packs().contains(where: { $0.id == id })) == true,
+               let source = try? await library.stickerSources(in: id) {
+                try await self.messagesExporter.publish(id: id, title: source.title, stickers: source.stickers,
+                                                        to: messagesStore)
+                updated.append("Messages")
+            }
+            let destinations = ExportedDestinationStore.destinations(for: id)
+            if !destinations.isEmpty, let client = try? self.makeServerClient() {
+                let pack = try await library.prepareTransfer(in: id)
+                for destination in destinations {
+                    _ = try await client.sendPack(pack, receiver: destination.receiver, target: destination.target)
+                    updated.append(destination.label)
+                }
+            }
+            if updated.isEmpty {
+                return "Sticker set checked."
+            }
+            return "Synced and updated \(updated.joined(separator: ", "))."
         }
     }
 
@@ -482,6 +502,7 @@ final class LibraryModel: ObservableObject {
         _ = await perform("Removing the sticker pack…") {
             try await AppRuntime.library.get().remove(id)
             try self.messagesStore?.remove(id)
+            ExportedDestinationStore.remove(collectionID: id)
             return "Sticker pack removed from Sticker Fiesta."
         }
     }
@@ -793,5 +814,62 @@ private enum AppRuntime {
             }
         }
         processing.expirationHandler = { task.cancel() }
+    }
+}
+
+private struct ExportedDestination: Codable, Equatable {
+    let receiver: String
+    let target: String
+    let label: String
+}
+
+private enum ExportedDestinationStore {
+    private static let key = "stickerFiestaExportedDestinations"
+
+    static func destinations(for collectionID: String) -> [ExportedDestination] {
+        readAll()[collectionID] ?? []
+    }
+
+    static func record(collectionID: String, receiver: String, target: String, label: String) {
+        let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTarget.isEmpty else { return }
+        let updatableReceiver: String
+        switch receiver {
+        case "telegram", "telegram-update":
+            updatableReceiver = "telegram-update"
+        case "matrix":
+            updatableReceiver = "matrix"
+        default:
+            return
+        }
+        var all = readAll()
+        var list = all[collectionID] ?? []
+        let entry = ExportedDestination(receiver: updatableReceiver, target: trimmedTarget, label: label)
+        if let existing = list.firstIndex(where: { $0.receiver == entry.receiver && $0.target == entry.target }) {
+            list[existing] = entry
+        } else {
+            list.append(entry)
+        }
+        all[collectionID] = list
+        writeAll(all)
+    }
+
+    static func remove(collectionID: String) {
+        var all = readAll()
+        guard all.removeValue(forKey: collectionID) != nil else { return }
+        writeAll(all)
+    }
+
+    private static func readAll() -> [String: [ExportedDestination]] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let decoded = try? JSONDecoder().decode([String: [ExportedDestination]].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private static func writeAll(_ value: [String: [ExportedDestination]]) {
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        UserDefaults.standard.set(data, forKey: key)
     }
 }

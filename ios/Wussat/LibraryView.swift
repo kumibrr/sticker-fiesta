@@ -519,14 +519,29 @@ private struct GalleryPackCard: View {
                     if !dynamicTypeSize.isAccessibilitySize {
                         Spacer(minLength: 8)
                     }
-                    Button(action: openSend) {
-                        Text("Send to…")
-                            .foregroundStyle(.white)
-                            .frame(minHeight: 32)
+                    HStack(spacing: 8) {
+                        if !collection.isFileImport {
+                            Button {
+                                Task { await model.sync(collection.id) }
+                            } label: {
+                                Label("Sync", systemImage: "arrow.clockwise")
+                                    .frame(minHeight: 32)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(accentInk)
+                            .buttonBorderShape(.capsule)
+                            .accessibilityLabel("Sync \(collection.title)")
+                            .disabled(model.working || !model.connected)
+                        }
+                        Button(action: openSend) {
+                            Text("Send to…")
+                                .foregroundStyle(.white)
+                                .frame(minHeight: 32)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .disabled(model.working)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .disabled(model.working)
                 }
             }
         }
