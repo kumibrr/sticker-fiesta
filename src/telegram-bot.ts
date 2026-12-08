@@ -41,7 +41,7 @@ export interface TelegramUpdate {
 
 export interface BotClient {
   getUpdates(offset?: number, timeout?: number, signal?: AbortSignal): TelegramUpdate[] | Promise<TelegramUpdate[]>;
-  sendMessage(chatId: ChatId, text: string, replyTo?: number, replyMarkup?: Record<string, unknown>): unknown;
+  sendMessage(chatId: ChatId, text: string, replyTo?: number, options?: { replyMarkup?: Record<string, unknown>; parseMode?: "HTML" | "MarkdownV2" }): unknown;
   sendDocument(chatId: ChatId, filename: string, data: Buffer, caption?: string, replyTo?: number): unknown;
 }
 
@@ -92,14 +92,15 @@ export class TelegramBotClient implements BotClient {
     return Array.isArray(result) ? result : [];
   }
 
-  sendMessage(chatId: ChatId, text: string, replyTo?: number, replyMarkup?: Record<string, unknown>): Promise<unknown> {
+  sendMessage(chatId: ChatId, text: string, replyTo?: number, options?: { replyMarkup?: Record<string, unknown>; parseMode?: "HTML" | "MarkdownV2" }): Promise<unknown> {
     return this.call("sendMessage", {
       method: "POST",
       payload: {
         chat_id: chatId,
         text: text.slice(0, 4096),
         reply_to_message_id: replyTo,
-        ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+        ...(options?.parseMode ? { parse_mode: options.parseMode } : {}),
+        ...(options?.replyMarkup ? { reply_markup: options.replyMarkup } : {}),
       },
     });
   }
@@ -245,11 +246,9 @@ export class StickerFiestaBot {
         const openUrl = `${apiUrl}/open/pack/${encodeURIComponent(ref)}`;
         await this.client.sendMessage(
           chatId,
-          `Your sticker pack has been processed!`,
+          `Your sticker pack has been processed!\n<a href="${openUrl}">Open in Sticker Fiesta</a>`,
           replyTo,
-          {
-            inline_keyboard: [[{ text: "Open in Sticker Fiesta", url: openUrl }]],
-          },
+          { parseMode: "HTML" },
         );
         return;
       }

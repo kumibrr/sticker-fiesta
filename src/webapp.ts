@@ -2227,17 +2227,20 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
   if (openPackMatch && (method === "GET" || method === "HEAD")) {
     const packName = openPackMatch[1];
     const deepLink = `stickerfiesta://pack/${encodeURIComponent(packName)}`;
+    const appStoreUrl = (process.env.APP_STORE_URL ?? "https://apps.apple.com/search?term=Sticker+Fiesta").trim();
+    const playStoreUrl = (process.env.PLAY_STORE_URL ?? "https://play.google.com/store/apps/details?id=dev.stickerfiesta.stickers").trim();
     const html = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta http-equiv="refresh" content="0;url=${deepLink}" />
   <title>Open in Sticker Fiesta</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #fefaf0; color: #2e1c14; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 24px; text-align: center; }
     .card { max-width: 360px; background: #fff; border-radius: 20px; padding: 28px 24px; box-shadow: 0 10px 30px rgba(0,0,0,0.08); }
     a.btn { display: inline-block; margin-top: 16px; background: #7c3aed; color: #fff; text-decoration: none; font-weight: 600; padding: 14px 24px; border-radius: 14px; }
+    .stores { margin-top: 18px; font-size: 13px; color: #6e5a4f; }
+    .stores a { color: #7c3aed; text-decoration: none; font-weight: 600; }
   </style>
 </head>
 <body>
@@ -2245,14 +2248,38 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
     <h2>Opening Sticker Fiesta…</h2>
     <p>Pack: <strong>${packName}</strong></p>
     <a id="open-btn" class="btn" href="${deepLink}" target="_top" rel="noopener">Open in Sticker Fiesta</a>
-    <p style="font-size:13px;color:#6e5a4f;margin-top:14px;">If nothing happens inside Telegram’s browser, tap the share/Safari icon to open this page in Safari.</p>
+    <p class="stores">Don’t have the app yet?<br />
+      <a href="${appStoreUrl}">App Store</a> · <a href="${playStoreUrl}">Google Play</a>
+    </p>
   </div>
   <script>
     var deepLink = ${JSON.stringify(deepLink)};
-    document.getElementById("open-btn").addEventListener("click", function () {
-      window.location.href = deepLink;
+    var appStoreUrl = ${JSON.stringify(appStoreUrl)};
+    var playStoreUrl = ${JSON.stringify(playStoreUrl)};
+    var ua = navigator.userAgent || "";
+    var isAndroid = /Android/i.test(ua);
+    var isIOS = /iPhone|iPad|iPod/i.test(ua);
+    var storeUrl = isAndroid ? playStoreUrl : (isIOS ? appStoreUrl : "");
+    var appOpened = false;
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) appOpened = true;
     });
-    setTimeout(function () { window.location.href = deepLink; }, 150);
+    window.addEventListener("pagehide", function () { appOpened = true; });
+    function openApp() {
+      window.location.href = deepLink;
+      if (storeUrl) {
+        setTimeout(function () {
+          if (!appOpened && !document.hidden) {
+            window.location.href = storeUrl;
+          }
+        }, 1500);
+      }
+    }
+    document.getElementById("open-btn").addEventListener("click", function (e) {
+      e.preventDefault();
+      openApp();
+    });
+    openApp();
   </script>
 </body>
 </html>`;
