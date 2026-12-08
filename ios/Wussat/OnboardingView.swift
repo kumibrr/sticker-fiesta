@@ -81,9 +81,12 @@ struct OnboardingView: View {
                         Button {
                             starting = true
                             Task {
-                                await model.startTelegramSignIn(serverInput: model.serverAddress)
+                                let botURL = await model.startTelegramSignIn(serverInput: model.serverAddress) {
+                                    model.dismissOnboarding()
+                                    Task { await model.syncBotPacks() }
+                                }
                                 starting = false
-                                if let url = model.pendingLogin?.botURL {
+                                if let url = botURL {
                                     openURL(url)
                                 }
                             }
