@@ -1536,16 +1536,16 @@ private struct WhatsAppPartStatusControl: View {
     var body: some View {
         HStack(spacing: 8) {
             if part.confirmed {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(.green)
-                    .accessibilityLabel("Added")
                 Button("Undo") {
                     Task { await model.setImportConfirmation(part, in: collectionID, confirmed: false) }
                 }
                 .font(.subheadline)
                 .buttonStyle(.borderless)
                 .accessibilityLabel(Text("Undo confirmation for \(part.title)"))
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.green)
+                    .accessibilityLabel("Added")
             } else if part.opened {
                 Button("Mark added") {
                     Task { await model.setImportConfirmation(part, in: collectionID, confirmed: true) }
