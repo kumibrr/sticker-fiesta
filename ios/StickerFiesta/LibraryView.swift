@@ -1479,12 +1479,45 @@ private struct WhatsAppPartsSection: View {
         Section {
             if isMultipart {
                 let added = collection.confirmedStickerCount
-                let total = collection.stickerCount
-                ProgressView(value: Double(added), total: Double(total)) {
-                    Text("\(added) of \(total) stickers added")
-                        .font(.subheadline)
+                let total = max(1, collection.stickerCount)
+                let progress = min(max(Double(added) / Double(total), 0), 1)
+                let complete = added >= collection.stickerCount && collection.stickerCount > 0
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("\(added) of \(collection.stickerCount) stickers added")
+                        .font(.subheadline.weight(.medium))
                         .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .animation(.easeInOut(duration: 0.25), value: added)
+
+                    ZStack(alignment: .trailing) {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule()
+                                    .fill(Color.green.opacity(0.2))
+                                    .frame(height: 8)
+                                Capsule()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [accentInk, .green],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        )
+                                    )
+                                    .frame(width: max(8, geo.size.width * progress), height: 8)
+                                    .animation(.easeInOut(duration: 0.35), value: progress)
+                            }
+                        }
+                        .frame(height: 8)
+
+                        if complete {
+                            ProgressConfettiBurst()
+                                .offset(x: 4)
+                                .transition(.scale.combined(with: .opacity))
+                        }
+                    }
+                    .animation(.spring(response: 0.45, dampingFraction: 0.65), value: complete)
                 }
+                .padding(.vertical, 4)
                 .id(Self.progressRowID)
             }
             ForEach(Array(collection.parts.enumerated()), id: \.element.id) { index, part in
@@ -1505,34 +1538,77 @@ private struct WhatsAppPartsSection: View {
 }
 
 @MainActor
+private struct WhatsAppPartStatusControl: View {
+    @ObservedObject var model: LibraryModel
+    let collectionID: String
+    let part: StickerPack
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if part.confirmed {
+                Label("Added", systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.green)
+                Button("Undo") {
+                    Task { await model.setImportConfirmation(part, in: collectionID, confirmed: false) }
+                }
+                .font(.subheadline)
+                .buttonStyle(.borderless)
+                .accessibilityLabel(Text("Undo confirmation for \(part.title)"))
+            } else if part.opened {
+                Button("Mark added") {
+                    Task { await model.setImportConfirmation(part, in: collectionID, confirmed: true) }
+                }
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .accessibilityHint(part.title)
+            } else {
+                Text("Not added yet")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(height: 34, alignment: .leading)
+        .animation(.easeInOut(duration: 0.2), value: part.confirmed)
+        .disabled(model.working)
+    }
+}
+
+private struct ProgressConfettiBurst: View {
+    private let particles: [(dx: CGFloat, dy: CGFloat, color: Color, size: CGFloat)] = [
+        (-10, -14, Color(red: 0.486, green: 0.227, blue: 0.929), 5),
+        (-2, -18, Color(red: 1.0, green: 0.78, blue: 0.16), 6),
+        (8, -13, Color(red: 0.96, green: 0.38, blue: 0.58), 5),
+        (-12, 12, Color(red: 0.16, green: 0.78, blue: 0.48), 5),
+        (2, 15, Color(red: 0.20, green: 0.68, blue: 0.98), 6),
+        (10, 9, Color(red: 1.0, green: 0.55, blue: 0.20), 4),
+    ]
+
+    var body: some View {
+        ZStack {
+            ForEach(particles.indices, id: \.self) { index in
+                let p = particles[index]
+                Circle()
+                    .fill(p.color)
+                    .frame(width: p.size, height: p.size)
+                    .offset(x: p.dx, y: p.dy)
+            }
+        }
+        .frame(width: 1, height: 1)
+        .allowsHitTesting(false)
+    }
+}
+
+@MainActor
 private struct WhatsAppPartActions: View {
     @ObservedObject var model: LibraryModel
     let collectionID: String
     let part: StickerPack
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if part.confirmed {
-                HStack(spacing: 12) {
-                    Label("Added", systemImage: "checkmark.circle.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(accentInk)
-                    Button {
-                        Task { await model.setImportConfirmation(part, in: collectionID, confirmed: false) }
-                    } label: {
-                        Text("Undo")
-                            .frame(minHeight: 44)
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel(Text("Undo confirmation for \(part.title)"))
-                }
-            } else if part.opened {
-                Button("Mark added") {
-                    Task { await model.setImportConfirmation(part, in: collectionID, confirmed: true) }
-                }
-                .buttonStyle(.borderedProminent)
-                .accessibilityHint(part.title)
-            }
+        Group {
             if part.opened {
                 openButton.buttonStyle(.borderless)
             } else {
@@ -1973,6 +2049,7 @@ private struct PackRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            WhatsAppPartStatusControl(model: model, collectionID: collectionID, part: part)
             HStack(spacing: 12) {
                 Group {
                     if let cover {
