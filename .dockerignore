@@ -1,0 +1,12 @@
+# Ignore everything by default so Fly.io / Docker only uploads backend files.
+*
+
+!package.json
+!package-lock.json
+!src
+!src/**
+!assets
+!assets/privacy
+!assets/privacy/PrivacyPolicy.html
+!deploy
+!deploy/Dockerfile
