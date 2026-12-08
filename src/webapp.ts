@@ -2232,7 +2232,8 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
     return json(401, { error: "Valid API key or session token required." });
   }
   const sessionRequired = !publicConfig.publicMode && protectedRoute && (requireAuth || request.headers.authorization !== undefined);
-  const session = sessionRequired ? store.getAuthSession(bearerToken(request)) : null;
+  const rawToken = bearerToken(request);
+  const session = rawToken ? store.getAuthSession(rawToken) : null;
   const signInRequired = () => json(401, { error: "Sign in with Telegram first." });
   if (sessionRequired && !session) return signInRequired();
   const ownerId = session?.user.id;
@@ -2263,9 +2264,22 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
       return json(200, store.pollAuthChallenge(nonce));
     }
     if (path === "/api/auth/me") {
-      const session = store.getAuthSession(bearerToken(request));
       if (!session) return json(401, { error: "Sign in with Telegram first." });
-      return json(200, { user: session.user });
+      return json(200, {
+        user: session.user,
+        linked_services: [
+          {
+            provider: "telegram",
+            handle: session.user.username ? `@${session.user.username}` : session.user.name || String(session.user.id),
+            linked: true,
+          },
+        ],
+        available_services: [
+          { provider: "telegram", label: "Telegram", available: true },
+          { provider: "whatsapp", label: "WhatsApp", available: false },
+          { provider: "signal", label: "Signal", available: false },
+        ],
+      });
     }
     const stickerSetMatch = /^\/api\/telegram\/sticker-set\/([A-Za-z0-9_]{1,64})$/.exec(path);
     if (stickerSetMatch) {

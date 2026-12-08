@@ -13,7 +13,16 @@ struct WussatApp: App {
 
     var body: some Scene {
         WindowGroup {
-            LibraryView(model: model)
+            Group {
+                if model.shouldShowOnboarding {
+                    OnboardingView(model: model)
+                } else {
+                    LibraryView(model: model)
+                }
+            }
+            .task {
+                await model.load()
+            }
         }
     }
 }
@@ -61,6 +70,7 @@ final class LibraryModel: ObservableObject {
     @Published private(set) var hasUnreadablePacks = false
     @Published private(set) var hasLoadedLibrary = false
     @Published private(set) var connected = false
+    @Published private(set) var onboardingDismissed = UserDefaults.standard.bool(forKey: "stickerFiestaOnboardingDismissed")
     @Published private(set) var connectedAccount: String?
     @Published private(set) var serverAddress: String = ""
     @Published private(set) var pendingLogin: TelegramLoginChallenge?
@@ -85,10 +95,38 @@ final class LibraryModel: ObservableObject {
     var supportsMessages: Bool { messagesStore != nil }
     var trackedSets: [StickerCollection] { collections.filter { !$0.isFileImport } }
     var hasBundledServerURL: Bool { AppRuntime.bundledServerURL != nil }
+    var shouldShowOnboarding: Bool { !connected && !onboardingDismissed }
+
+    func dismissOnboarding() {
+        onboardingDismissed = true
+        UserDefaults.standard.set(true, forKey: "stickerFiestaOnboardingDismissed")
+    }
+
+    func syncBotPacks() async {
+        guard connected, !working,
+              let session = try? AppRuntime.activeSession(),
+              let url = session.url else { return }
+        let client = StickerFiestaServerClient(baseURL: url, sessionToken: session.sessionToken)
+        guard let remotePacks = try? await client.trackedTelegramPacks() else { return }
+        let existingNames = Set(collections.map { $0.sourceName.lowercased() })
+        let missing = remotePacks.filter { !existingNames.contains($0.reference.lowercased()) }
+        guard !missing.isEmpty else { return }
+        _ = await perform("Syncing packs from Telegram bot…") {
+            let library = try AppRuntime.library.get()
+            var imported = 0
+            for pack in missing {
+                if (try? await library.importSet(named: pack.reference, feed: client)) != nil {
+                    imported += 1
+                }
+            }
+            return imported > 0 ? "Synced \(imported) new pack\(imported == 1 ? "" : "s") from Telegram bot." : nil
+        }
+    }
 
     func load() async {
         await reload()
         guard connected, !working else { return }
+        await syncBotPacks()
         let cutoff = Date().addingTimeInterval(-AppRuntime.interval)
         let due = trackedSets.filter { ($0.lastChecked ?? .distantPast) < cutoff }
         if !due.isEmpty {

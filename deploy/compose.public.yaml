@@ -3,7 +3,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    command: ["node", "src/cli.ts", "serve", "--host", "0.0.0.0", "--port", "8765", "--data", "/var/lib/sticker-fiesta"]
+    command: ["node", "src/cli.ts", "serve", "--host", "0.0.0.0", "--port", "8765", "--data", "/var/lib/sticker-fiesta", "--telegram-bot"]
     env_file: .env
     environment:
       PUBLIC_MODE: "1"

@@ -41,6 +41,22 @@ public enum TelegramLoginPollResult: Equatable, Sendable {
     case expired
 }
 
+public struct TrackedBotPack: Equatable, Identifiable, Sendable {
+    public let id: Int64
+    public let source: String
+    public let reference: String
+    public let title: String
+    public let fromTelegramBot: Bool
+
+    public init(id: Int64, source: String, reference: String, title: String, fromTelegramBot: Bool) {
+        self.id = id
+        self.source = source
+        self.reference = reference
+        self.title = title
+        self.fromTelegramBot = fromTelegramBot
+    }
+}
+
 public struct ServerPublishingDestination: Identifiable, Sendable {
     public let id: String
     public let label: String
@@ -324,6 +340,35 @@ public struct StickerFiestaServerClient: StickerFeed {
     public func deleteAccount() async throws {
         let request = makeRequest(path: "/api/auth/account", method: "DELETE", authenticated: true)
         _ = try await send(request, limit: 64 * 1024)
+    }
+
+    public func trackedTelegramPacks() async throws -> [TrackedBotPack] {
+        let request = makeRequest(path: "/api/tracked", method: "GET", authenticated: true)
+        let data = try await send(request, limit: 512 * 1024)
+        struct TrackedResponse: Decodable {
+            struct Item: Decodable {
+                let id: Int64
+                let source: String
+                let reference: String
+                let title: String
+                let from_telegram_bot: Bool?
+            }
+            let items: [Item]
+        }
+        guard let decoded = try? JSONDecoder().decode(TrackedResponse.self, from: data) else {
+            throw WussatError.failure("The Sticker Fiesta server returned an unexpected tracked pack list.")
+        }
+        return decoded.items
+            .filter { $0.source == "telegram" && SetLink.isName($0.reference) }
+            .map {
+                TrackedBotPack(
+                    id: $0.id,
+                    source: $0.source,
+                    reference: $0.reference,
+                    title: $0.title,
+                    fromTelegramBot: $0.from_telegram_bot ?? false
+                )
+            }
     }
 
     public func fetchSet(_ name: String) async throws -> RemoteSet {
