@@ -2183,8 +2183,13 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
   if (publicConfig.publicMode && path.startsWith("/api/") && path !== "/api/health" && path !== "/api/ready" && path !== "/api/info" && path !== "/api/telegram/webhook") {
     const clientIp = extractClientIp(request, publicConfig.trustProxy);
     const isSessionEndpoint = path === "/api/session";
-    const bucket = isSessionEndpoint ? `session:${clientIp}` : `api:${clientIp}`;
-    const limit = isSessionEndpoint ? publicConfig.sessionRateLimitMax : publicConfig.rateLimitMax;
+    const isFileDownload = path === "/api/telegram/file" || path.startsWith("/api/exports/");
+    const bucket = isSessionEndpoint ? `session:${clientIp}` : isFileDownload ? `file:${clientIp}` : `api:${clientIp}`;
+    const limit = isSessionEndpoint
+      ? publicConfig.sessionRateLimitMax
+      : isFileDownload
+        ? publicConfig.rateLimitMax * 10
+        : publicConfig.rateLimitMax;
     const windowSeconds = isSessionEndpoint ? publicConfig.sessionRateLimitWindowSeconds : publicConfig.rateLimitWindowSeconds;
     const rateResult = rateLimiter.check(bucket, limit, windowSeconds);
     applyRateLimitHeaders(response, rateResult);
