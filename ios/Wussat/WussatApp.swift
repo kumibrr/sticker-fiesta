@@ -750,7 +750,7 @@ private enum AppRuntime {
     static let backgroundID = "dev.wussat.stickers.refresh"
     static let interval: TimeInterval = 6 * 60 * 60
     private static let serverURLKey = "stickerFiestaServerURL"
-    static let defaultPublicServerURL = URL(string: "https://api.stickerfiesta.app")!
+    static let defaultPublicServerURL = URL(string: "https://sticker-fiesta-api.fly.dev")!
     static let bundledServerURL: URL? = {
         guard let raw = Bundle.main.object(forInfoDictionaryKey: "StickerFiestaServerURL") as? String else {
             return nil

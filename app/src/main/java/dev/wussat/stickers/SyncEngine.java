@@ -34,7 +34,7 @@ final class SyncEngine {
         TelegramClient.Download fetch(TelegramClient.RemoteSticker sticker) throws IOException;
     }
 
-    static final String DEFAULT_PUBLIC_SERVER_URL = "https://api.stickerfiesta.app";
+    static final String DEFAULT_PUBLIC_SERVER_URL = "https://sticker-fiesta-api.fly.dev";
 
     static String bundledServerUrl() {
         String configured = usableServerUrl(BuildConfig.SERVER_URL);
