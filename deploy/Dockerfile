@@ -15,6 +15,5 @@ RUN npm ci --omit=dev --no-audit --no-fund \
 COPY src ./src
 COPY assets/privacy/PrivacyPolicy.html ./assets/privacy/PrivacyPolicy.html
 
-USER node
 EXPOSE 8765
-CMD ["node", "src/cli.ts", "serve", "--host", "0.0.0.0", "--data", "/var/lib/sticker-fiesta"]
+CMD ["sh", "-c", "mkdir -p /var/lib/sticker-fiesta && chown -R node:node /var/lib/sticker-fiesta && exec su -s /bin/sh node -c 'exec node src/cli.ts serve --host 0.0.0.0 --data /var/lib/sticker-fiesta'"]

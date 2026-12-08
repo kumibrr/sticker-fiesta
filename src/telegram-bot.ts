@@ -232,7 +232,13 @@ export class StickerFiestaBot {
             "That sticker is not attached to a Telegram sticker set. Send a sticker from a named pack or paste a t.me/addstickers/ link.", replyTo);
           return;
         }
-        await this.exportPack(chatId, "telegram", ref, this.defaultReceiver, "", replyTo);
+        this.store.addTracked("telegram", ref, this.defaultReceiver, { chatId: String(chatId) });
+        const deepLink = `stickerfiesta://pack/${encodeURIComponent(ref)}`;
+        await this.client.sendMessage(
+          chatId,
+          `Your sticker pack has been processed!\nOpen it in Sticker Fiesta: ${deepLink}`,
+          replyTo,
+        );
         return;
       }
       const body = typeof message.text === "string" ? message.text.trim() : "";
