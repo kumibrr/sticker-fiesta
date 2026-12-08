@@ -17,7 +17,7 @@
         android:usesCleartextTraffic="false"
         android:networkSecurityConfig="@xml/network_security_config"
         android:label="${appLabel}"
-        android:icon="@drawable/ic_wussat"
+        android:icon="@drawable/ic_wussat_icon"
         android:theme="@style/WussatTheme"
         android:supportsRtl="true">
         <activity

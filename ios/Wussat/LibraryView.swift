@@ -9,9 +9,30 @@ import WussatCore
 private let stickerFiestaPackType = UTType(exportedAs: "dev.wussat.stickers.pack", conformingTo: .json)
 private let accentInk = Color(uiColor: UIColor { traits in
     if traits.userInterfaceStyle == .dark {
-        return UIColor(red: 0.478, green: 0.808, blue: 0.675, alpha: 1)
+        return UIColor(red: 0.824, green: 0.702, blue: 1.000, alpha: 1)
     }
-    return UIColor(red: 0.067, green: 0.388, blue: 0.298, alpha: 1)
+    return UIColor(red: 0.478, green: 0.180, blue: 0.902, alpha: 1)
+})
+
+private let fiestaCanvas = Color(uiColor: UIColor { traits in
+    if traits.userInterfaceStyle == .dark {
+        return UIColor(red: 0.090, green: 0.071, blue: 0.059, alpha: 1) // #17120F warm espresso
+    }
+    return UIColor(red: 1.000, green: 0.984, blue: 0.949, alpha: 1) // #FFFBF2 sunlit cream
+})
+
+private let fiestaCard = Color(uiColor: UIColor { traits in
+    if traits.userInterfaceStyle == .dark {
+        return UIColor(red: 0.149, green: 0.118, blue: 0.098, alpha: 1) // #261E19 warm cocoa card
+    }
+    return UIColor(red: 1.000, green: 1.000, blue: 1.000, alpha: 1)
+})
+
+private let fiestaTile = Color(uiColor: UIColor { traits in
+    if traits.userInterfaceStyle == .dark {
+        return UIColor(red: 0.192, green: 0.149, blue: 0.125, alpha: 1) // #312620
+    }
+    return UIColor(red: 0.980, green: 0.953, blue: 0.890, alpha: 1) // #FAF3E3
 })
 
 private struct ExportDestination: Identifiable {
@@ -104,7 +125,7 @@ struct LibraryView: View {
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(fiestaCanvas)
             .navigationTitle("Sticker Fiesta")
             .navigationDestination(for: LibraryDestination.self) { destination in
                 switch destination {
@@ -473,7 +494,7 @@ private struct GalleryPackCard: View {
                                 .frame(height: 52)
                                 .frame(maxWidth: .infinity)
                                 .padding(6)
-                                .background(Color(uiColor: .tertiarySystemGroupedBackground),
+                                .background(fiestaTile,
                                             in: RoundedRectangle(cornerRadius: 10))
                                 .accessibilityHidden(true)
                         }
@@ -547,7 +568,7 @@ private struct GalleryPackCard: View {
         }
         .padding(16)
         .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
+            fiestaCard,
             in: RoundedRectangle(cornerRadius: 22, style: .continuous)
         )
         .task(id: "\(collection.id)-\(collection.stickerCount)-\(collection.parts.map(\.revision.uuidString).joined())") {
@@ -1707,7 +1728,7 @@ private struct StickerGallery: View {
                 }
                 .id(selectedPart)
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(fiestaCanvas)
         } else if sources != nil {
             ContentUnavailableView("Stickers unavailable", systemImage: "photo.on.rectangle")
         } else {
@@ -1768,7 +1789,7 @@ private struct StickerThumbnail: View {
         }
         .frame(height: 88)
         .frame(maxWidth: .infinity)
-        .background(Color(uiColor: .secondarySystemGroupedBackground),
+        .background(fiestaCard,
                     in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .ignore)
         .task(id: sticker.url) {
@@ -1818,7 +1839,7 @@ private struct PackRow: View {
                     }
                 }
                 .frame(width: 44, height: 44)
-                .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(fiestaTile, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -1872,7 +1893,7 @@ private struct SyncStatus: View {
                 Spacer()
             }
             .padding(12)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(fiestaCard, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         } else if let notice {
             Label(notice, systemImage: "checkmark.circle.fill")
                 .font(.subheadline)
