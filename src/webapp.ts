@@ -16,6 +16,11 @@ import {
 import type { RawTelegramStickerSet } from "./providers/telegram.ts";
 import { parseWhatsappLink } from "./providers/whatsapp.ts";
 import {
+  applyRateLimitHeaders, buildInstanceInfo, defaultTurnstileVerifier, extractClientIp,
+  loadPublicServerConfig, signPublicJwt, SlidingRateLimiter, verifyPublicAuthorization,
+} from "./public-server.ts";
+import type { PublicServerConfig, TurnstileVerifier } from "./public-server.ts";
+import {
   envStatus, PACK_LINK_MATCHERS, RECEIVER_CATALOG, SHARED_LINK_PUNCTUATION, SHARED_PACK_LINK, SOURCE_CATALOG, trackingIssue,
 } from "./registry.ts";
 import {
@@ -2134,6 +2139,8 @@ async function download(response: ServerResponse, name: string, body: AsyncItera
 export interface WebServerDeps {
   host?: string;
   requireAuth?: boolean;
+  publicConfig?: Partial<PublicServerConfig>;
+  verifyTurnstile?: TurnstileVerifier;
   syncIntervalMinutes?: number;
   fetchBotUsername?: () => Promise<string>;
   fetchStickerSet?: (name: string) => Promise<RawTelegramStickerSet>;
@@ -2158,7 +2165,7 @@ async function resolveBotUsername(store: FiestaStore, deps: WebServerDeps): Prom
 }
 
 async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveUploads, request: IncomingMessage, response: ServerResponse,
-  deps: WebServerDeps, requireAuth: boolean): Promise<void> {
+  deps: WebServerDeps, requireAuth: boolean, publicConfig: PublicServerConfig, rateLimiter: SlidingRateLimiter): Promise<void> {
   const json = (status: number, data: object | null) => send(response, status, JSON.stringify(data), "application/json; charset=utf-8");
   const method = request.method;
   if ((method === "POST" || method === "DELETE") && !originAllowed(request)) {
@@ -2167,6 +2174,35 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
   }
   const url = new URL(request.url ?? "/", "http://localhost");
   const path = url.pathname;
+  if (path === "/api/info" && (method === "GET" || method === "HEAD")) {
+    return json(200, buildInstanceInfo(publicConfig));
+  }
+  if (publicConfig.publicMode && path.startsWith("/api/") && path !== "/api/health" && path !== "/api/ready" && path !== "/api/info") {
+    const clientIp = extractClientIp(request, publicConfig.trustProxy);
+    const isSessionEndpoint = path === "/api/session";
+    const bucket = isSessionEndpoint ? `session:${clientIp}` : `api:${clientIp}`;
+    const limit = isSessionEndpoint ? publicConfig.sessionRateLimitMax : publicConfig.rateLimitMax;
+    const windowSeconds = isSessionEndpoint ? publicConfig.sessionRateLimitWindowSeconds : publicConfig.rateLimitWindowSeconds;
+    const rateResult = rateLimiter.check(bucket, limit, windowSeconds);
+    applyRateLimitHeaders(response, rateResult);
+    if (!rateResult.allowed) {
+      return json(429, { error: "Too many requests. Please slow down and try again shortly." });
+    }
+  }
+  if (path === "/api/session" && method === "POST") {
+    if (!publicConfig.turnstileSitekey || !publicConfig.turnstileSecret) {
+      return json(404, { error: "Turnstile session authentication is not enabled on this instance." });
+    }
+    const input = await readJson(request);
+    const turnstileToken = text(input.turnstile_token ?? input.token);
+    if (!turnstileToken) return json(400, { error: "Missing Turnstile verification token." });
+    const clientIp = extractClientIp(request, publicConfig.trustProxy);
+    const verify = deps.verifyTurnstile ?? defaultTurnstileVerifier;
+    const ok = await verify(turnstileToken, clientIp, publicConfig.turnstileSecret);
+    if (!ok) return json(401, { error: "Turnstile verification failed." });
+    const issued = signPublicJwt(publicConfig.jwtSecret, publicConfig.jwtLifetimeSeconds);
+    return json(200, { token: issued.token, exp: issued.exp });
+  }
   if (path === SAMPLE_PACK_ROUTE && !requireAuth && (method === "GET" || method === "HEAD") && existsSync(SAMPLE_PACK_FILE)) {
     const sample = await readFile(SAMPLE_PACK_FILE);
     return send(response, 200, sample, STICKER_FIESTA_PACK_MIME, {
@@ -2190,7 +2226,12 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
   const downloadMetadata = method === "HEAD" && Boolean(fileMatch || bundleMatch);
   const protectedRoute = path === "/api/convert" || path === "/api/upload" || path === "/api/upload/select" ||
     path === "/api/tracked" || path.startsWith("/api/tracked/") || Boolean(exportMatch);
-  const sessionRequired = protectedRoute && (requireAuth || request.headers.authorization !== undefined);
+  const publicApiRoute = protectedRoute || /^\/api\/telegram\/sticker-set\/[A-Za-z0-9_]{1,64}$/.test(path) || path === "/api/telegram/file";
+  const publicAuthorized = publicConfig.publicMode && verifyPublicAuthorization(request, publicConfig);
+  if (publicConfig.publicMode && publicApiRoute && publicConfig.authRequired && !publicAuthorized && !store.getAuthSession(bearerToken(request))) {
+    return json(401, { error: "Valid API key or session token required." });
+  }
+  const sessionRequired = !publicConfig.publicMode && protectedRoute && (requireAuth || request.headers.authorization !== undefined);
   const session = sessionRequired ? store.getAuthSession(bearerToken(request)) : null;
   const signInRequired = () => json(401, { error: "Sign in with Telegram first." });
   if (sessionRequired && !session) return signInRequired();
@@ -2208,6 +2249,9 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
     }
     if (path === "/api/health") return json(200, { ok: true });
     if (path === "/api/ready") {
+      if (publicConfig.publicMode) {
+        return json(200, { ok: true, mode: "public" });
+      }
       const recentPoll = store.hasRecentTelegramPoll();
       const ready = !requireAuth || recentPoll;
       return json(ready ? 200 : 503, { ok: ready, telegram_poll_recent: recentPoll });
@@ -2225,14 +2269,14 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
     }
     const stickerSetMatch = /^\/api\/telegram\/sticker-set\/([A-Za-z0-9_]{1,64})$/.exec(path);
     if (stickerSetMatch) {
-      if (!store.getAuthSession(bearerToken(request))) {
+      if (!publicAuthorized && !store.getAuthSession(bearerToken(request))) {
         return json(401, { error: "Sign in with Telegram first." });
       }
       const set = await (deps.fetchStickerSet ?? fetchTelegramStickerSetRaw)(stickerSetMatch[1]);
       return json(200, set);
     }
     if (path === "/api/telegram/file") {
-      if (!store.getAuthSession(bearerToken(request))) {
+      if (!publicAuthorized && !store.getAuthSession(bearerToken(request))) {
         return json(401, { error: "Sign in with Telegram first." });
       }
       const fileId = (url.searchParams.get("file_id") ?? "").trim();
@@ -2446,14 +2490,17 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
 
 export function createWebServer(store: FiestaStore, deps: WebServerDeps = {}): Server {
   const pendingUploads = new PendingArchiveUploads();
-  const authRequired = deps.requireAuth === true || process.env.STICKER_FIESTA_REQUIRE_AUTH === "1" ||
-    (deps.host !== undefined && !LOOPBACK_HOSTS.has(deps.host.toLowerCase()));
+  const publicConfig = loadPublicServerConfig(deps.publicConfig);
+  const rateLimiter = new SlidingRateLimiter();
+  const authRequired = !publicConfig.publicMode && (deps.requireAuth === true || process.env.STICKER_FIESTA_REQUIRE_AUTH === "1" ||
+    (deps.host !== undefined && !LOOPBACK_HOSTS.has(deps.host.toLowerCase())));
   const server = createServer((request, response) => {
     const address = server.address();
     const nonLoopback = address !== null && typeof address !== "string" && !LOOPBACK_HOSTS.has(address.address);
     const directLocalRequest = LOOPBACK_AUTHORITY.test(request.headers.host ?? "") &&
       !PROXY_HEADERS.some((header) => request.headers[header] !== undefined);
-    void handleRequest(store, pendingUploads, request, response, deps, authRequired || nonLoopback || !directLocalRequest).catch((error: unknown) => {
+    const effectiveRequireAuth = !publicConfig.publicMode && (authRequired || nonLoopback || !directLocalRequest);
+    void handleRequest(store, pendingUploads, request, response, deps, effectiveRequireAuth, publicConfig, rateLimiter).catch((error: unknown) => {
       if (response.headersSent) {
         response.destroy();
         return;

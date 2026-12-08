@@ -712,6 +712,7 @@ private enum AppRuntime {
     static let backgroundID = "dev.wussat.stickers.refresh"
     static let interval: TimeInterval = 6 * 60 * 60
     private static let serverURLKey = "stickerFiestaServerURL"
+    static let defaultPublicServerURL = URL(string: "https://api.stickerfiesta.app")!
     static let bundledServerURL: URL? = {
         guard let raw = Bundle.main.object(forInfoDictionaryKey: "StickerFiestaServerURL") as? String else {
             return nil
@@ -730,11 +731,11 @@ private enum AppRuntime {
     }
 
     static func serverURL(for session: ServerSession?) -> URL? {
-        if let bundledServerURL { return bundledServerURL }
-        if let saved = UserDefaults.standard.string(forKey: serverURLKey) {
-            return try? ServerURL.parse(saved)
+        if let saved = UserDefaults.standard.string(forKey: serverURLKey),
+           let parsed = try? ServerURL.parse(saved) {
+            return parsed
         }
-        return session?.url
+        return bundledServerURL ?? session?.url ?? defaultPublicServerURL
     }
 
     static func saveServerURL(_ url: URL?) {
@@ -748,10 +749,13 @@ private enum AppRuntime {
     }
 
     static func feed() throws -> any StickerFeed {
-        guard let session = try activeSession(), let url = session.url else {
-            throw WussatError.failure("Sign in with Telegram in Settings first.")
+        if let session = try activeSession(), let url = session.url {
+            return StickerFiestaServerClient(baseURL: url, sessionToken: session.sessionToken)
         }
-        return StickerFiestaServerClient(baseURL: url, sessionToken: session.sessionToken)
+        guard let url = serverURL(for: nil) else {
+            throw WussatError.failure("Configure a server in Settings first.")
+        }
+        return StickerFiestaServerClient(baseURL: url, sessionToken: "")
     }
 
     static func sync(_ sources: [StickerCollection], library: StickerLibrary,

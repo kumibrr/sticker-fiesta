@@ -3,7 +3,7 @@ plugins {
 }
 
 def previewInstall = providers.gradleProperty('stickerFiestaPreview').map { it.toBoolean() }.getOrElse(false)
-def serverUrl = providers.gradleProperty('stickerFiestaServerUrl').getOrElse('')
+def serverUrl = providers.gradleProperty('stickerFiestaServerUrl').getOrElse('https://api.stickerfiesta.app')
 def signingVariables = [
     storeFile: 'STICKER_FIESTA_ANDROID_KEYSTORE',
     storePassword: 'STICKER_FIESTA_ANDROID_STORE_PASSWORD',

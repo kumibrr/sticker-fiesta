@@ -34,8 +34,11 @@ final class SyncEngine {
         TelegramClient.Download fetch(TelegramClient.RemoteSticker sticker) throws IOException;
     }
 
+    static final String DEFAULT_PUBLIC_SERVER_URL = "https://api.stickerfiesta.app";
+
     static String bundledServerUrl() {
-        return usableServerUrl(BuildConfig.SERVER_URL);
+        String configured = usableServerUrl(BuildConfig.SERVER_URL);
+        return configured.isEmpty() ? DEFAULT_PUBLIC_SERVER_URL : configured;
     }
 
     private static String usableServerUrl(String raw) {
@@ -48,9 +51,9 @@ final class SyncEngine {
     }
 
     static synchronized String lastServerUrl(Context context) {
-        String bundled = bundledServerUrl();
-        if (!bundled.isEmpty()) return bundled;
-        return usableServerUrl(preferences(context).getString("server_url", ""));
+        String saved = usableServerUrl(preferences(context).getString("server_url", ""));
+        if (!saved.isEmpty()) return saved;
+        return bundledServerUrl();
     }
 
     static synchronized void saveServerUrl(Context context, String serverUrl) throws IOException {

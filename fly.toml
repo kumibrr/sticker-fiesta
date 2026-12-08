@@ -1,0 +1,45 @@
+# Fly.io configuration for the Sticker Fiesta public server.
+# Secrets (never committed here):
+#   fly secrets set TELEGRAM_BOT_TOKEN=...
+# Optional abuse-protection secrets:
+#   fly secrets set API_KEYS=... TURNSTILE_SECRET=... JWT_SECRET=...
+
+app = "sticker-fiesta-api"
+primary_region = "iad"
+
+[build]
+  dockerfile = "deploy/Dockerfile"
+
+[env]
+  PUBLIC_MODE = "1"
+  TRUST_PROXY = "1"
+  API_URL = "https://api.stickerfiesta.app"
+  RATELIMIT_WINDOW = "60"
+  RATELIMIT_MAX = "20"
+  SESSION_RATELIMIT_WINDOW = "60"
+  SESSION_RATELIMIT_MAX = "10"
+  API_AUTH_REQUIRED = "0"
+
+[http_service]
+  internal_port = 8765
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  [http_service.concurrency]
+    type = "requests"
+    hard_limit = 50
+    soft_limit = 25
+
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/api/info"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"
