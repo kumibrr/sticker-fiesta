@@ -99,9 +99,6 @@ struct LibraryView: View {
     @State private var showingProviders = false
     @State private var showingFileImporter = false
     @State private var pendingImportProvider = "files"
-    @State private var expandedCollectionID: String?
-    @State private var heroCollectionID: String?
-    @Namespace private var packMorphNamespace
     @State private var addPackAction: AddPackAction?
     @State private var sendingCollection: StickerCollection?
 
@@ -129,23 +126,6 @@ struct LibraryView: View {
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
             }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if expandedCollectionID != nil {
-                    withAnimation(.spring(response: 0.40, dampingFraction: 0.86)) {
-                        expandedCollectionID = nil
-                    }
-                }
-            }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 12).onChanged { value in
-                    if expandedCollectionID != nil && abs(value.translation.height) > 12 {
-                        withAnimation(.spring(response: 0.40, dampingFraction: 0.86)) {
-                            expandedCollectionID = nil
-                        }
-                    }
-                }
-            )
             .background(fiestaCanvas)
             .navigationTitle("Sticker Fiesta")
             .navigationDestination(for: LibraryDestination.self) { destination in
@@ -329,60 +309,10 @@ struct LibraryView: View {
                                        systemImage: "square.stack")
             } else {
                 let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
-                VStack(alignment: .leading, spacing: 14) {
-                    if let expandedID = expandedCollectionID,
-                       let expandedIndex = model.collections.firstIndex(where: { $0.id == expandedID }) {
-                        let before = Array(model.collections[..<expandedIndex])
-                        let expanded = model.collections[expandedIndex]
-                        let after = Array(model.collections[(expandedIndex + 1)...])
-
-                        if !before.isEmpty {
-                            LazyVGrid(columns: gridColumns, spacing: 12) {
-                                ForEach(before, id: \.id) { collection in
-                                    PackGridTile(model: model, collection: collection, iconNamespace: packMorphNamespace, isHero: heroCollectionID == collection.id) {
-                                        heroCollectionID = collection.id
-                                        withAnimation(.spring(response: 0.40, dampingFraction: 0.86)) {
-                                            expandedCollectionID = collection.id
-                                        }
-                                    }
-                                    .transition(.opacity)
-                                }
-                            }
-                        }
-
-                        GalleryPackCard(
-                            model: model,
-                            collection: expanded,
-                            iconNamespace: packMorphNamespace,
-                            openDetail: { navigationPath.append(.collection(expanded.id)) },
-                            openSend: { sendingCollection = expanded }
-                        )
-                        .transition(.opacity)
-
-                        if !after.isEmpty {
-                            LazyVGrid(columns: gridColumns, spacing: 12) {
-                                ForEach(after, id: \.id) { collection in
-                                    PackGridTile(model: model, collection: collection, iconNamespace: packMorphNamespace, isHero: heroCollectionID == collection.id) {
-                                        heroCollectionID = collection.id
-                                        withAnimation(.spring(response: 0.40, dampingFraction: 0.86)) {
-                                            expandedCollectionID = collection.id
-                                        }
-                                    }
-                                    .transition(.opacity)
-                                }
-                            }
-                        }
-                    } else {
-                        LazyVGrid(columns: gridColumns, spacing: 12) {
-                            ForEach(model.collections, id: \.id) { collection in
-                                PackGridTile(model: model, collection: collection, iconNamespace: packMorphNamespace, isHero: heroCollectionID == collection.id) {
-                                    heroCollectionID = collection.id
-                                    withAnimation(.spring(response: 0.40, dampingFraction: 0.86)) {
-                                        expandedCollectionID = collection.id
-                                    }
-                                }
-                                .transition(.opacity)
-                            }
+                LazyVGrid(columns: gridColumns, spacing: 12) {
+                    ForEach(model.collections, id: \.id) { collection in
+                        PackGridTile(model: model, collection: collection) {
+                            navigationPath.append(.collection(collection.id))
                         }
                     }
                 }
@@ -520,8 +450,6 @@ private struct FileUploadSheet: View {
 private struct PackGridTile: View {
     @ObservedObject var model: LibraryModel
     let collection: StickerCollection
-    let iconNamespace: Namespace.ID
-    let isHero: Bool
     let onTap: () -> Void
     @State private var cover: UIImage?
 
@@ -533,24 +461,14 @@ private struct PackGridTile: View {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .fill(fiestaCard)
                         if let cover {
-                            let img = Image(uiImage: cover)
+                            Image(uiImage: cover)
                                 .resizable()
                                 .scaledToFit()
                                 .padding(12)
-                            if isHero {
-                                img.matchedGeometryEffect(id: "pack-icon-\(collection.id)", in: iconNamespace)
-                            } else {
-                                img
-                            }
                         } else {
-                            let placeholder = Image(systemName: "sparkles.rectangle.stack")
+                            Image(systemName: "sparkles.rectangle.stack")
                                 .font(.title2)
                                 .foregroundStyle(.secondary)
-                            if isHero {
-                                placeholder.matchedGeometryEffect(id: "pack-icon-\(collection.id)", in: iconNamespace)
-                            } else {
-                                placeholder
-                            }
                         }
                     }
                     .aspectRatio(1, contentMode: .fit)
