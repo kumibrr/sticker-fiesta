@@ -1472,6 +1472,7 @@ private struct WhatsAppPartsSection: View {
     @ObservedObject var model: LibraryModel
     let collection: StickerCollection
 
+    @State private var showConfetti = false
     private var isMultipart: Bool { collection.parts.count > 1 }
 
     var body: some View {
@@ -1509,13 +1510,22 @@ private struct WhatsAppPartsSection: View {
                         }
                         .frame(height: 8)
 
-                        if complete {
+                        if showConfetti {
                             ProgressConfettiBurst()
                                 .offset(x: 4)
-                                .transition(.scale.combined(with: .opacity))
                         }
                     }
-                    .animation(.spring(response: 0.45, dampingFraction: 0.65), value: complete)
+                    .onChange(of: complete) { wasComplete, isNowComplete in
+                        if !wasComplete && isNowComplete {
+                            showConfetti = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.6))
+                                showConfetti = false
+                            }
+                        } else if !isNowComplete {
+                            showConfetti = false
+                        }
+                    }
                 }
                 .padding(.vertical, 4)
                 .id(Self.progressRowID)
@@ -1545,6 +1555,7 @@ private struct WhatsAppPartStatusControl: View {
 
     var body: some View {
         HStack(spacing: 10) {
+            Spacer(minLength: 0)
             if part.confirmed {
                 Label("Added", systemImage: "checkmark.circle.fill")
                     .font(.subheadline.weight(.semibold))
@@ -1568,36 +1579,78 @@ private struct WhatsAppPartStatusControl: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
         }
-        .frame(height: 34, alignment: .leading)
+        .frame(height: 34, alignment: .trailing)
         .animation(.easeInOut(duration: 0.2), value: part.confirmed)
         .disabled(model.working)
     }
 }
 
 private struct ProgressConfettiBurst: View {
-    private let particles: [(dx: CGFloat, dy: CGFloat, color: Color, size: CGFloat)] = [
-        (-10, -14, Color(red: 0.486, green: 0.227, blue: 0.929), 5),
-        (-2, -18, Color(red: 1.0, green: 0.78, blue: 0.16), 6),
-        (8, -13, Color(red: 0.96, green: 0.38, blue: 0.58), 5),
-        (-12, 12, Color(red: 0.16, green: 0.78, blue: 0.48), 5),
-        (2, 15, Color(red: 0.20, green: 0.68, blue: 0.98), 6),
-        (10, 9, Color(red: 1.0, green: 0.55, blue: 0.20), 4),
-    ]
+    @State private var exploded = false
+
+    private struct Piece: Identifiable {
+        let id: Int
+        let dx: CGFloat
+        let dy: CGFloat
+        let rotation: Double
+        let color: Color
+        let width: CGFloat
+        let height: CGFloat
+        let isCircle: Bool
+    }
+
+    private let pieces: [Piece] = {
+        let palette: [Color] = [
+            Color(red: 0.486, green: 0.227, blue: 0.929),
+            Color(red: 1.0, green: 0.78, blue: 0.16),
+            Color(red: 0.96, green: 0.34, blue: 0.56),
+            Color(red: 0.16, green: 0.78, blue: 0.48),
+            Color(red: 0.18, green: 0.66, blue: 0.98),
+            Color(red: 1.0, green: 0.50, blue: 0.18),
+        ]
+        return (0..<28).map { i in
+            let angle = (Double(i) / 28.0) * Double.pi * 2.0
+            let spread = CGFloat(90 + (i % 5) * 48)
+            let dx = -abs(cos(angle)) * spread * 1.15 + CGFloat((i % 3) - 1) * 35
+            let dy = sin(angle) * spread * 1.1 + CGFloat((i % 4) * 28)
+            return Piece(
+                id: i,
+                dx: dx,
+                dy: dy,
+                rotation: Double((i * 73) % 360),
+                color: palette[i % palette.count],
+                width: CGFloat(6 + (i % 4) * 2),
+                height: CGFloat(5 + ((i + 1) % 3) * 3),
+                isCircle: i % 3 == 0
+            )
+        }
+    }()
 
     var body: some View {
         ZStack {
-            ForEach(particles.indices, id: \.self) { index in
-                let p = particles[index]
-                Circle()
-                    .fill(p.color)
-                    .frame(width: p.size, height: p.size)
-                    .offset(x: p.dx, y: p.dy)
+            ForEach(pieces) { p in
+                Group {
+                    if p.isCircle {
+                        Circle().fill(p.color)
+                    } else {
+                        RoundedRectangle(cornerRadius: 2).fill(p.color)
+                    }
+                }
+                .frame(width: p.width, height: p.height)
+                .rotationEffect(.degrees(exploded ? p.rotation : 0))
+                .offset(x: exploded ? p.dx : 0, y: exploded ? p.dy : 0)
+                .opacity(exploded ? 0 : 1)
+                .scaleEffect(exploded ? 1.1 : 0.2)
             }
         }
         .frame(width: 1, height: 1)
         .allowsHitTesting(false)
+        .onAppear {
+            withAnimation(.easeOut(duration: 1.35)) {
+                exploded = true
+            }
+        }
     }
 }
 
