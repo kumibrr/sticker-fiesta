@@ -313,27 +313,22 @@ struct LibraryView: View {
                 let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
                 if let expandedID = expandedCollectionID,
                    let expanded = model.collections.first(where: { $0.id == expandedID }) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Button {
-                            withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
-                                expandedCollectionID = nil
+                    GalleryPackCard(
+                        model: model,
+                        collection: expanded,
+                        openDetail: { navigationPath.append(.collection(expanded.id)) },
+                        openSend: { sendingCollection = expanded }
+                    )
+                    .matchedGeometryEffect(id: expanded.id, in: packMorphNamespace)
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 14).onChanged { value in
+                            if abs(value.translation.height) > 14 {
+                                withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                                    expandedCollectionID = nil
+                                }
                             }
-                        } label: {
-                            Label("All packs", systemImage: "square.grid.3x3")
-                                .font(.subheadline.weight(.semibold))
                         }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                        .tint(accentInk)
-
-                        GalleryPackCard(
-                            model: model,
-                            collection: expanded,
-                            openDetail: { navigationPath.append(.collection(expanded.id)) },
-                            openSend: { sendingCollection = expanded }
-                        )
-                        .matchedGeometryEffect(id: expanded.id, in: packMorphNamespace)
-                    }
+                    )
                 } else {
                     LazyVGrid(columns: gridColumns, spacing: 12) {
                         ForEach(model.collections, id: \.id) { collection in
