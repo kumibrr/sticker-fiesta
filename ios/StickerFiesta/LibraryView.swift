@@ -1692,40 +1692,48 @@ private final class ConfettiEmitterUIView: UIView {
             UIColor(red: 0.18, green: 0.66, blue: 0.98, alpha: 1),
             UIColor(red: 1.0, green: 0.50, blue: 0.18, alpha: 1),
         ]
-        // Top-left at 30 degrees above horizontal: pi + pi/6 (in CoreAnimation y-down coords, -5*pi/6)
-        let baseAngle = -5.0 * CGFloat.pi / 6.0
-        emitter.emitterCells = colors.map { color in
+        // Aim up-left toward the center of the screen with randomized spread and sizes
+        let baseAngle = -2.0 * CGFloat.pi / 3.0
+        emitter.emitterCells = colors.enumerated().map { idx, color in
             let cell = CAEmitterCell()
-            cell.birthRate = 28
-            cell.lifetime = 2.4
-            cell.lifetimeRange = 0.6
-            cell.velocity = 440
-            cell.velocityRange = 180
+            cell.birthRate = 26
+            cell.lifetime = 2.6
+            cell.lifetimeRange = 0.7
+            cell.velocity = 320
+            cell.velocityRange = 150
             cell.emissionLongitude = baseAngle
-            cell.emissionRange = CGFloat.pi / 3.0
-            cell.yAcceleration = 420
-            cell.xAcceleration = -40
+            cell.emissionRange = CGFloat.pi / 2.4
+            cell.yAcceleration = 360
+            cell.xAcceleration = 0
             cell.spin = 4.0
-            cell.spinRange = 6.0
-            cell.scale = 0.85
-            cell.scaleRange = 0.45
-            cell.alphaSpeed = -0.35
+            cell.spinRange = 7.0
+            cell.scale = 0.9
+            cell.scaleRange = 0.7
+            cell.alphaSpeed = -0.32
             cell.color = color.cgColor
-            cell.contents = Self.confettiImage().cgImage
+            cell.contents = Self.confettiImage(variant: idx % 3).cgImage
             return cell
         }
         emitter.beginTime = CACurrentMediaTime()
         emitter.birthRate = 1
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             self?.emitter.birthRate = 0
         }
     }
 
-    private static func confettiImage() -> UIImage {
-        let size = CGSize(width: 10, height: 6)
-        return UIGraphicsImageRenderer(size: size).image { ctx in
+    private static func confettiImage(variant: Int) -> UIImage {
+        let size: CGSize = switch variant {
+        case 0: CGSize(width: 12, height: 6)
+        case 1: CGSize(width: 8, height: 8)
+        default: CGSize(width: 10, height: 5)
+        }
+        return UIGraphicsImageRenderer(size: size).image { _ in
             UIColor.white.setFill()
-            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 1.5).fill()
+            if variant == 1 {
+                UIBezierPath(ovalIn: CGRect(origin: .zero, size: size)).fill()
+            } else {
+                UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 1.5).fill()
+            }
         }
     }
 }
