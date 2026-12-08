@@ -108,14 +108,14 @@ final class LibraryModel: ObservableObject {
               let url = session.url else { return }
         let client = StickerFiestaServerClient(baseURL: url, sessionToken: session.sessionToken)
         guard let remotePacks = try? await client.trackedTelegramPacks() else { return }
-        let existingNames = Set(collections.map { $0.sourceName.lowercased() })
+        let existingNames = Set(collections.map { $0.telegramName.lowercased() })
         let missing = remotePacks.filter { !existingNames.contains($0.reference.lowercased()) }
         guard !missing.isEmpty else { return }
         _ = await perform("Syncing packs from Telegram bot…") {
             let library = try AppRuntime.library.get()
             var imported = 0
             for pack in missing {
-                if (try? await library.importSet(named: pack.reference, feed: client)) != nil {
+                if (try? await library.trackAndSync(pack.reference, from: client)) != nil {
                     imported += 1
                 }
             }
