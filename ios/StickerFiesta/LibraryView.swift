@@ -528,10 +528,6 @@ private struct GalleryPackCard: View {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                 : AnyLayout(HStackLayout(spacing: 10))
             footer {
-                Label("From \(collection.providerLabel)", systemImage: providerSymbol)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 if !collection.parts.isEmpty {
                     if !dynamicTypeSize.isAccessibilitySize {
                         Spacer(minLength: 8)
@@ -1560,24 +1556,34 @@ private struct WhatsAppPartActions: View {
 private struct SourceAppBadge: View {
     let provider: String
 
-    private var meta: (icon: String, color: Color) {
+    private var brandAssetName: String? {
         let lower = provider.lowercased()
-        if lower.contains("telegram") { return ("paperplane.fill", Color(red: 0.14, green: 0.62, blue: 0.92)) }
-        if lower.contains("whatsapp") { return ("message.fill", Color(red: 0.15, green: 0.72, blue: 0.38)) }
-        if lower.contains("signal") { return ("bubble.left.and.bubble.right.fill", Color(red: 0.23, green: 0.46, blue: 0.94)) }
-        if lower.contains("discord") { return ("gamecontroller.fill", Color(red: 0.35, green: 0.40, blue: 0.95)) }
-        if lower.contains("messages") { return ("message.badge.filled.fill", Color(red: 0.20, green: 0.78, blue: 0.35)) }
-        return ("folder.fill", Color(red: 0.90, green: 0.62, blue: 0.14))
+        if lower.contains("telegram") { return "BrandTelegram" }
+        if lower.contains("whatsapp") { return "BrandWhatsApp" }
+        if lower.contains("signal") { return "BrandSignal" }
+        if lower.contains("discord") { return "BrandDiscord" }
+        if lower.contains("messages") { return "BrandMessages" }
+        return nil
     }
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(meta.color.opacity(0.16))
-                .frame(width: 30, height: 30)
-            Image(systemName: meta.icon)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(meta.color)
+        Group {
+            if let brandAssetName {
+                Image(brandAssetName)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 30, height: 30)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color(red: 0.90, green: 0.62, blue: 0.14).opacity(0.18))
+                        .frame(width: 30, height: 30)
+                    Image(systemName: "folder.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.90, green: 0.62, blue: 0.14))
+                }
+            }
         }
         .accessibilityLabel("Source: \(provider)")
     }
