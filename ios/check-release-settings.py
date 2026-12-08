@@ -12,7 +12,7 @@ IOS_DIR = Path(__file__).resolve().parent
 APP = "Sticker Fiesta"
 WIDGET = "StickerFiestaImportWidget"
 MESSAGES = "StickerFiestaMessages"
-APP_GROUP_SETTING = "WUSSAT_MESSAGES_APP_GROUP"
+APP_GROUP_SETTING = "STICKER_FIESTA_MESSAGES_APP_GROUP"
 APP_GROUP_PLIST_KEY = "StickerFiestaMessagesAppGroup"
 APP_GROUP_REFERENCES = (f"$({APP_GROUP_SETTING})", f"${{{APP_GROUP_SETTING}}}")
 SIGNED_APP_GROUPS = "com.apple.security.application-groups"
@@ -116,7 +116,7 @@ def check_release_settings(settings):
                 errors.append(f"{target}: {APP_GROUP_PLIST_KEY} in Info.plist must match {APP_GROUP_SETTING}.")
 
         if not config.get("CODE_SIGN_ENTITLEMENTS"):
-            errors.append(f"{target}: set WUSSAT_MESSAGES_ENTITLEMENTS for Release.")
+            errors.append(f"{target}: set STICKER_FIESTA_MESSAGES_ENTITLEMENTS for Release.")
             continue
         entitlements = load_plist(config, "CODE_SIGN_ENTITLEMENTS")
         if entitlements is None:
@@ -148,10 +148,10 @@ def app_handoff_errors(info):
     if "whatsapp" not in plist_array(info.get("LSApplicationQueriesSchemes")):
         errors.append(f"{APP}: LSApplicationQueriesSchemes must include whatsapp for the WhatsApp handoff.")
     if not any(
-        "wussat" in plist_array(entry.get("CFBundleURLSchemes"))
+        "stickerfiesta" in plist_array(entry.get("CFBundleURLSchemes"))
         for entry in plist_array(info.get("CFBundleURLTypes")) if isinstance(entry, dict)
     ):
-        errors.append(f"{APP}: CFBundleURLTypes must register wussat for Live Activity resume links.")
+        errors.append(f"{APP}: CFBundleURLTypes must register stickerfiesta for Live Activity resume links.")
 
     document_entries = [
         entry for entry in plist_array(info.get("CFBundleDocumentTypes")) if isinstance(entry, dict)
@@ -162,8 +162,8 @@ def app_handoff_errors(info):
         for identifier in plist_array(entry.get("LSItemContentTypes"))
     ]
     for extension, identifier, key in (
-        ("stickerfiesta", "dev.wussat.stickers.pack", "UTExportedTypeDeclarations"),
-        ("wastickers", "dev.wussat.stickers.wastickers", "UTImportedTypeDeclarations"),
+        ("stickerfiesta", "dev.stickerfiesta.stickers.pack", "UTExportedTypeDeclarations"),
+        ("wastickers", "dev.stickerfiesta.stickers.wastickers", "UTImportedTypeDeclarations"),
     ):
         declaration = next((
             entry for entry in plist_array(info.get(key))
@@ -241,7 +241,7 @@ def check_archive(archive):
     manifest = read_plist(app / "PrivacyInfo.xcprivacy")
     if manifest is None:
         errors.append(f"{APP}: the archive is missing a readable PrivacyInfo.xcprivacy.")
-    elif manifest != read_plist(IOS_DIR / "Wussat/PrivacyInfo.xcprivacy"):
+    elif manifest != read_plist(IOS_DIR / "StickerFiesta/PrivacyInfo.xcprivacy"):
         errors.append(f"{APP}: the archive must contain the current PrivacyInfo.xcprivacy.")
     source_policy = IOS_DIR.parent / "assets/privacy/PrivacyPolicy.html"
     try:

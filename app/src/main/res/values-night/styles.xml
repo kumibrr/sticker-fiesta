@@ -1,5 +1,5 @@
 <resources>
-    <style name="WussatBaseTheme" parent="Theme.Material3Expressive.DayNight.NoActionBar">
+    <style name="StickerFiestaBaseTheme" parent="Theme.Material3Expressive.DayNight.NoActionBar">
         <item name="colorPrimary">#D5B8FF</item>
         <item name="colorOnPrimary">#350B73</item>
         <item name="colorPrimaryContainer">#4B1C8F</item>
@@ -23,5 +23,5 @@
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
-    <style name="WussatTheme" parent="WussatBaseTheme" />
+    <style name="StickerFiestaTheme" parent="StickerFiestaBaseTheme" />
 </resources>

@@ -1,0 +1,304 @@
+package dev.stickerfiesta.stickers;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.util.ArrayList;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
+
+final class SyncEngine {
+    static final String CHANGED = "dev.stickerfiesta.stickers.LIBRARY_CHANGED";
+    static final ExecutorService QUEUE = Executors.newSingleThreadExecutor();
+
+    // Increment when the transcoding rules change so old assets get regenerated on the next check.
+    private static final String CONVERTER_VERSION = "1";
+
+    record Session(String serverUrl, String sessionToken, String displayName) {}
+    record SyncResult(String title, boolean updated) {}
+
+    interface Fetcher {
+        TelegramClient.Download fetch(TelegramClient.RemoteSticker sticker) throws IOException;
+    }
+
+    static final String DEFAULT_PUBLIC_SERVER_URL = "https://sticker-fiesta-api.fly.dev";
+
+    static String bundledServerUrl() {
+        String configured = usableServerUrl(BuildConfig.SERVER_URL);
+        return configured.isEmpty() ? DEFAULT_PUBLIC_SERVER_URL : configured;
+    }
+
+    private static String usableServerUrl(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "";
+        try {
+            return ServerClient.normalizeServerUrl(raw);
+        } catch (IllegalArgumentException ignored) {
+            return "";
+        }
+    }
+
+    static synchronized String lastServerUrl(Context context) {
+        String saved = usableServerUrl(preferences(context).getString("server_url", ""));
+        if (!saved.isEmpty()) return saved;
+        return bundledServerUrl();
+    }
+
+    static synchronized void saveServerUrl(Context context, String serverUrl) throws IOException {
+        String normalized = serverUrl == null || serverUrl.trim().isEmpty()
+                ? ""
+                : ServerClient.normalizeServerUrl(serverUrl);
+        SharedPreferences prefs = preferences(context);
+        SharedPreferences.Editor editor = prefs.edit();
+        if (!normalized.equals(prefs.getString("server_url", ""))) {
+            editor.remove("session_token").remove("session_display_name");
+        }
+        if (normalized.isEmpty()) {
+            editor.remove("server_url");
+        } else {
+            editor.putString("server_url", normalized);
+        }
+        if (!editor.commit()) {
+            throw new IOException("Could not save the server address.");
+        }
+    }
+
+    static synchronized Session session(Context context) {
+        SharedPreferences prefs = preferences(context);
+        String url = usableServerUrl(prefs.getString("server_url", ""));
+        String token = prefs.getString("session_token", "");
+        String display = prefs.getString("session_display_name", "");
+        if (url.isEmpty() || token.isEmpty()) {
+            return null;
+        }
+        return new Session(url, token, display.isEmpty() ? "Telegram User" : display);
+    }
+
+    static synchronized void saveSession(Context context, Session session) throws IOException {
+        SharedPreferences.Editor editor = preferences(context).edit();
+        if (session == null) {
+            editor.remove("session_token").remove("session_display_name");
+        } else {
+            editor.putString("server_url", session.serverUrl())
+                    .putString("session_token", session.sessionToken())
+                    .putString("session_display_name", session.displayName());
+        }
+        if (!editor.commit()) {
+            throw new IOException("Could not save your Telegram session.");
+        }
+    }
+
+    static ServerClient clientForServer(Context context, String serverUrl) {
+        String normalized = ServerClient.normalizeServerUrl(serverUrl);
+        Session session = session(context);
+        String token = session != null && normalized.equals(session.serverUrl()) ? session.sessionToken() : "";
+        return new ServerClient(normalized, token);
+    }
+
+    static void notifyChange(Context context) {
+        context.sendBroadcast(new Intent(CHANGED).setPackage(context.getPackageName()));
+    }
+
+    static SyncResult sync(Context context, PackStore.Source previous, Session session, BooleanSupplier cancelled)
+            throws IOException {
+        PackStore store = new PackStore(context);
+        PackStore.Source latest = store.find(previous.name());
+        if (latest == null) return null;
+        return syncSource(context, store, latest, session, cancelled);
+    }
+
+    static void addTelegramPack(Context context, String name, Session session, BooleanSupplier cancelled)
+            throws IOException {
+        PackStore store = new PackStore(context);
+        syncSource(context, store, store.prepareTelegramImport(name), session, cancelled);
+    }
+
+    private static SyncResult syncSource(Context context, PackStore store, PackStore.Source latest,
+                                         Session session, BooleanSupplier cancelled) throws IOException {
+        try {
+            checkCancelled(cancelled);
+            if (session == null) {
+                throw new IOException("Sign in with Telegram in Settings first.");
+            }
+            ServerClient client;
+            try {
+                client = new ServerClient(session.serverUrl(), session.sessionToken());
+            } catch (IllegalArgumentException invalidUrl) {
+                throw new IOException(invalidUrl.getMessage(), invalidUrl);
+            }
+            PackStore.Source saved = publish(context, latest, client.getSet(latest.name()), client::download, cancelled);
+            boolean updated = !latest.packs().equals(saved.packs())
+                    || !latest.title().equals(saved.title()) || latest.stickerCount() != saved.stickerCount();
+            return new SyncResult(saved.title(), updated);
+        } catch (InterruptedIOException error) {
+            if (cancelled.getAsBoolean()) {
+                throw error;
+            }
+            saveFailure(store, latest, error);
+            throw error;
+        } catch (IOException error) {
+            saveFailure(store, latest, error);
+            throw error;
+        } finally {
+            notifyChange(context);
+        }
+    }
+
+    private static void saveFailure(PackStore store, PackStore.Source previous, IOException error) {
+        try {
+            PackStore.Source latest = store.find(previous.name());
+            if (latest == null) return;
+            String message = error.getMessage();
+            store.write(new PackStore.Source(latest.name(), latest.title(), latest.checkedAt(),
+                    message == null ? "Could not sync this pack." : message,
+                    latest.retiredParts(), latest.packs(), latest.provider(), latest.stickerCount()));
+        } catch (IOException writeError) {
+            error.addSuppressed(writeError);
+        }
+    }
+
+    static PackStore.Source publish(Context context, PackStore.Source previous,
+                                    TelegramClient.RemoteSet remote, Fetcher fetcher,
+                                    BooleanSupplier cancelled) throws IOException {
+        if (remote.stickers().isEmpty()) {
+            throw new IOException("This Telegram set contains no stickers.");
+        }
+        boolean animated = false;
+        for (var sticker : remote.stickers()) {
+            animated |= sticker.animated();
+        }
+        List<List<TelegramClient.RemoteSticker>> groups = PackRules.split(remote.stickers(), previous.packs());
+
+        PackStore store = new PackStore(context);
+        String name = previous.name();
+        File directory = store.mediaDirectory(name);
+        List<PackStore.Pack> packs = new ArrayList<>();
+        for (var group : groups) {
+            packs.add(buildPack(name, remote.title(), store, directory, group,
+                    animated, packs.size() + 1, groups.size(), fetcher, cancelled));
+        }
+
+        checkCancelled(cancelled);
+        Set<String> currentIds = new HashSet<>();
+        for (PackStore.Pack pack : packs) {
+            currentIds.add(pack.id());
+        }
+        int retired = 0;
+        for (PackStore.Pack oldPack : previous.packs()) {
+            if (!currentIds.contains(oldPack.id())) {
+                retired++;
+            }
+        }
+        PackStore.Source result = new PackStore.Source(name, remote.title(), System.currentTimeMillis(),
+                "", Math.max(previous.retiredParts(), retired), packs, previous.provider(), remote.stickers().size());
+        store.write(result);
+        if (!packs.equals(previous.packs())) {
+            notifyProvider(context, packs, previous.packs());
+        }
+        return result;
+    }
+
+    private static PackStore.Pack buildPack(String name, String remoteTitle, PackStore store, File directory,
+                                            List<TelegramClient.RemoteSticker> group, boolean animated,
+                                            int number, int total, Fetcher fetcher,
+                                            BooleanSupplier cancelled) throws IOException {
+        String id = name.toLowerCase(Locale.ROOT) + (animated ? "-animated-" : "-static-") + number;
+        String title = PackRules.displayName(remoteTitle, total == 1 ? "" : " (" + number + "/" + total + ")");
+        List<PackStore.Sticker> stickers = new ArrayList<>();
+        List<String> revision = new ArrayList<>();
+        revision.add(CONVERTER_VERSION);
+        revision.add(title);
+        Map<String, Integer> occurrences = new HashMap<>();
+        for (var remote : group) {
+            checkCancelled(cancelled);
+            String key = PackRules.digest(CONVERTER_VERSION, Boolean.toString(animated), remote.uniqueId());
+            int occurrence = occurrences.merge(key, 1, Integer::sum);
+            String originalFilename = "sticker-" + key + ".webp";
+            String filename = occurrence == 1 ? originalFilename
+                    : "sticker-" + PackRules.digest(key, Integer.toString(occurrence)) + ".webp";
+            File file = store.asset(name, filename);
+            if (!file.isFile()) {
+                if (occurrence == 1) {
+                    var downloaded = fetcher.fetch(remote);
+                    writeMedia(directory, file, temp -> StickerMedia.convert(
+                            downloaded.bytes(), downloaded.path(), temp, animated));
+                } else {
+                    File original = store.asset(name, originalFilename);
+                    writeMedia(directory, file, temp ->
+                            Files.copy(original.toPath(), temp.toPath(), StandardCopyOption.REPLACE_EXISTING));
+                }
+            }
+            String emoji = remote.emoji();
+            if (emoji == null || emoji.isEmpty()) {
+                emoji = "🙂";
+            }
+            stickers.add(new PackStore.Sticker(filename, emoji));
+            revision.add(filename);
+            revision.add(emoji);
+        }
+        String coverSticker = stickers.get(0).file();
+        String tray = "tray-" + PackRules.digest(coverSticker) + ".png";
+        File trayFile = store.asset(name, tray);
+        if (!trayFile.isFile()) {
+            File sticker = store.asset(name, coverSticker);
+            writeMedia(directory, trayFile, temp -> StickerMedia.tray(sticker, temp));
+        }
+        revision.add(tray);
+        String version = PackRules.digest(revision.toArray(new String[0]));
+        return new PackStore.Pack(id, title, version, animated, tray, stickers);
+    }
+
+    interface MediaWriter { void write(File file) throws IOException; }
+
+    private static void writeMedia(File directory, File target, MediaWriter writer) throws IOException {
+        String suffix = target.getName().endsWith(".webp") ? ".webp" : ".png";
+        File temp = File.createTempFile(".convert-", suffix, directory);
+        try {
+            writer.write(temp);
+            if (temp.length() == 0 || !temp.renameTo(target)) {
+                throw new IOException("Could not save a converted sticker.");
+            }
+        } finally {
+            temp.delete();
+        }
+    }
+
+    static void notifyProvider(Context context, List<PackStore.Pack> current, List<PackStore.Pack> old) {
+        var base = WhatsAppStickerProvider.baseUri(context);
+        var metadata = base.buildUpon().appendPath("metadata").build();
+        var stickers = base.buildUpon().appendPath("stickers").build();
+        var resolver = context.getContentResolver();
+        resolver.notifyChange(metadata, null, 0);
+        Set<String> ids = new HashSet<>();
+        for (var pack : current) ids.add(pack.id());
+        for (var pack : old) ids.add(pack.id());
+        for (String id : ids) {
+            resolver.notifyChange(metadata.buildUpon().appendPath(id).build(), null, 0);
+            resolver.notifyChange(stickers.buildUpon().appendPath(id).build(), null, 0);
+        }
+    }
+
+    private static void checkCancelled(BooleanSupplier cancelled) throws InterruptedIOException {
+        if (cancelled.getAsBoolean()) {
+            throw new InterruptedIOException("Sticker sync was paused.");
+        }
+    }
+
+    private static SharedPreferences preferences(Context context) {
+        return context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+    }
+
+    private SyncEngine() {}
+}

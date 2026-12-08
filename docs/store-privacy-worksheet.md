@@ -33,5 +33,5 @@ For Google Play, verify `https://stickerfiesta.app/account` after deployment and
 
 - Server sign-in, session lifetime and deletion in [tracker.ts](../src/tracker.ts) and Telegram approval in [telegram-bot.ts](../src/telegram-bot.ts).
 - Authenticated uploads, stored exports, and the public account route in [webapp.ts](../src/webapp.ts). Chat archive handling in [archives.ts](../src/archives.ts).
-- Mobile server clients for [Android](../app/src/main/java/dev/wussat/stickers/ServerClient.java) and [iOS](../ios/Core/Sources/WussatCore/ServerClient.swift), [Android’s network configuration](../app/src/main/res/xml/network_security_config.xml), and the [iOS privacy manifest](../ios/Wussat/PrivacyInfo.xcprivacy).
+- Mobile server clients for [Android](../app/src/main/java/dev/stickerfiesta/stickers/ServerClient.java) and [iOS](../ios/Core/Sources/StickerFiestaCore/ServerClient.swift), [Android’s network configuration](../app/src/main/res/xml/network_security_config.xml), and the [iOS privacy manifest](../ios/StickerFiesta/PrivacyInfo.xcprivacy).
 - [Bundled and web privacy policy](../assets/privacy/PrivacyPolicy.html).

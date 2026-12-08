@@ -7,7 +7,7 @@ import { createPack, createSticker, MAX_PACK_BYTES, MAX_STICKERS, TransferError,
 import type { Pack, Sticker } from "../model.ts";
 
 const EVENT_TYPE = "m.room.image_pack";
-const IMAGE_ORDER = "dev.wussat.stickers.image_order";
+const IMAGE_ORDER = "dev.stickerfiesta.stickers.image_order";
 const EVENT_SIZE = 65_536;
 const MEDIA_TYPE = new Map([
   ["png", "image/png"], ["apng", "image/apng"], ["jpeg", "image/jpeg"],

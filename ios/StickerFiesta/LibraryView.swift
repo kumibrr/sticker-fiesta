@@ -1,0 +1,1906 @@
+import CoreTransferable
+import ImageIO
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import WebKit
+import StickerFiestaCore
+
+private let stickerFiestaPackType = UTType(exportedAs: "dev.stickerfiesta.stickers.pack", conformingTo: .json)
+private let accentInk = Color(uiColor: UIColor { traits in
+    if traits.userInterfaceStyle == .dark {
+        return UIColor(red: 0.824, green: 0.702, blue: 1.000, alpha: 1)
+    }
+    return UIColor(red: 0.478, green: 0.180, blue: 0.902, alpha: 1)
+})
+
+private let fiestaCanvas = Color(uiColor: UIColor { traits in
+    if traits.userInterfaceStyle == .dark {
+        return UIColor(red: 0.090, green: 0.071, blue: 0.059, alpha: 1) // #17120F warm espresso
+    }
+    return UIColor(red: 1.000, green: 0.984, blue: 0.949, alpha: 1) // #FFFBF2 sunlit cream
+})
+
+private let fiestaCard = Color(uiColor: UIColor { traits in
+    if traits.userInterfaceStyle == .dark {
+        return UIColor(red: 0.149, green: 0.118, blue: 0.098, alpha: 1) // #261E19 warm cocoa card
+    }
+    return UIColor(red: 1.000, green: 1.000, blue: 1.000, alpha: 1)
+})
+
+private let fiestaTile = Color(uiColor: UIColor { traits in
+    if traits.userInterfaceStyle == .dark {
+        return UIColor(red: 0.192, green: 0.149, blue: 0.125, alpha: 1) // #312620
+    }
+    return UIColor(red: 0.980, green: 0.953, blue: 0.890, alpha: 1) // #FAF3E3
+})
+
+private struct ExportDestination: Identifiable {
+    let id: String
+    let label: String
+    let description: String
+    var targetHint: String? = nil
+
+    var providerName: String {
+        switch id {
+        case "telegram", "telegram-update": "Telegram"
+        default: label
+        }
+    }
+}
+
+private let publishDestinations: [ExportDestination] = [
+    ExportDestination(id: "telegram", label: "Telegram (Create set)", description: "Enter the Telegram owner’s numeric ID and a new set name.", targetHint: "OWNER_ID/pack_by_bot"),
+    ExportDestination(id: "telegram-update", label: "Telegram (Update set)", description: "Enter the Telegram owner’s numeric ID and the existing set name.", targetHint: "OWNER_ID/pack_by_bot"),
+    ExportDestination(id: "discord", label: "Discord", description: "Enter a Discord server or channel link, or a server ID.", targetHint: "Server link or ID"),
+    ExportDestination(id: "matrix", label: "Matrix", description: "Enter the Matrix room ID and image pack key.", targetHint: "!room:example.org#pack-key"),
+    ExportDestination(id: "slack-api", label: "Slack Enterprise", description: "Enter the base URL for the hosted emoji artwork.", targetHint: "https://art.example.com/my-pack"),
+    ExportDestination(id: "teams-api", label: "Microsoft Teams", description: "Enter a prefix for the custom emoji names.", targetHint: "emoji_prefix"),
+    ExportDestination(id: "giphy-api", label: "GIPHY", description: "Enter tags separated by commas, or enter - to leave them blank.", targetHint: "tag1,tag2 (or -)"),
+]
+
+private let fileExports: [ExportDestination] = [
+    ExportDestination(id: "signal", label: "Signal Desktop (ZIP)", description: "Sticker artwork and metadata for Signal Desktop."),
+    ExportDestination(id: "whatsapp", label: "WhatsApp (.wastickers)", description: "Split pack archive for Sticker Maker."),
+    ExportDestination(id: "imessage", label: "Apple Messages (Xcode Catalog)", description: "Ordered .xcstickers catalog ZIP."),
+    ExportDestination(id: "line", label: "LINE Static (Creators Market ZIP)", description: "Static PNG bundle (8, 16, 24, 32, or 40)."),
+    ExportDestination(id: "line-animated", label: "LINE Animated (APNG ZIP)", description: "Animated APNG bundle (8, 16, or 24)."),
+    ExportDestination(id: "slack", label: "Slack (Emoji Artwork ZIP)", description: "128×128 PNG/GIF custom emoji artwork."),
+    ExportDestination(id: "teams", label: "Microsoft Teams (Emoji ZIP)", description: "128×128 PNG/GIF custom emoji artwork."),
+    ExportDestination(id: "giphy", label: "GIPHY (Upload Artwork ZIP)", description: "512×512 GIF artwork for GIPHY upload."),
+    ExportDestination(id: "viber", label: "Viber (Artwork ZIP)", description: "490×490 PNG artwork in batches of 24."),
+    ExportDestination(id: "kakao", label: "KakaoTalk (Artwork ZIP)", description: "360×360 PNG artwork for Emoticon Studio."),
+    ExportDestination(id: "wechat", label: "WeChat / Weixin (Artwork ZIP)", description: "240×240 PNG artwork in batches of 24."),
+    ExportDestination(id: "snapchat", label: "Snapchat (Sticker Artwork ZIP)", description: "512×512 static PNGs for Scissors."),
+    ExportDestination(id: "instagram", label: "Instagram (Cutout Artwork ZIP)", description: "512×512 static PNGs for Stories & Reels."),
+    ExportDestination(id: "tiktok", label: "TikTok (DM Sticker ZIP)", description: "512×512 PNG/GIF artwork for TikTok DMs."),
+    ExportDestination(id: "google-messages", label: "Google Messages (Photomoji ZIP)", description: "512×512 static PNGs for Photomoji."),
+    ExportDestination(id: "files", label: "Portable Backup (ZIP)", description: "Original artwork, cover, and manifest."),
+]
+
+private enum AddPackAction {
+    case pickFile(provider: String)
+    case showCollection(id: String)
+}
+
+private enum LibraryDestination: Hashable {
+    case settings
+    case collection(String)
+    case stickers(String)
+    case whatsAppImport(String)
+}
+
+@MainActor
+struct LibraryView: View {
+    @ObservedObject var model: LibraryModel
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var navigationPath: [LibraryDestination] = []
+    @State private var showingProviders = false
+    @State private var showingFileImporter = false
+    @State private var pendingImportProvider = "files"
+    @State private var addPackAction: AddPackAction?
+    @State private var sendingCollection: StickerCollection?
+
+    var body: some View {
+        NavigationStack(path: $navigationPath) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    importActions
+                    SyncStatus(label: model.awaitingFileDecision ? nil : model.syncLabel, notice: model.notice)
+                    if model.hasUnreadablePacks {
+                        Label("Some saved packs couldn’t be opened. Add them again from their original link or file.",
+                              systemImage: "exclamationmark.triangle")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let retry = model.whatsAppCatalogRetry {
+                        WhatsAppRetryAction(retry: retry) { openWhatsAppPack(retry.packID) }
+                            .disabled(model.working)
+                    }
+                    gallerySection
+                }
+                .padding(.horizontal)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
+            }
+            .background(fiestaCanvas)
+            .navigationTitle("Sticker Fiesta")
+            .navigationDestination(for: LibraryDestination.self) { destination in
+                switch destination {
+                case .settings:
+                    StickerFiestaSettingsView(model: model)
+                case .collection(let id):
+                    CollectionView(model: model, id: id)
+                case .stickers(let id):
+                    StickerGallery(model: model, id: id)
+                case .whatsAppImport(let id):
+                    WhatsAppImportView(model: model, collectionID: id)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink(value: LibraryDestination.settings) {
+                        Label("Settings", systemImage: "gearshape")
+                    }
+                    .disabled(model.working)
+                }
+            }
+        }
+        .task { await model.load() }
+        .onOpenURL { url in
+            if let id = ImportActivityAttributes.collectionID(from: url) {
+                addPackAction = nil
+                showingProviders = false
+                sendingCollection = nil
+                navigationPath = [.whatsAppImport(id)]
+            } else if url.isFileURL {
+                importPackFile(url, provider: url.pathExtension.lowercased() == "wastickers" ? "whatsapp" : "files")
+            } else if WhatsAppPackClient.isWhatsAppLink(url.absoluteString) {
+                openWhatsAppPack(url.absoluteString)
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && !showingFileImporter { Task { await model.load() } }
+        }
+        .fileImporter(
+            isPresented: $showingFileImporter,
+            allowedContentTypes: [stickerFiestaPackType, .zip, .data, .image]
+        ) { result in
+            switch result {
+            case .success(let url):
+                let provider = url.pathExtension.lowercased() == "wastickers" ? "whatsapp" : pendingImportProvider
+                importPackFile(url, provider: provider)
+            case .failure(let error):
+                model.errorMessage = error.localizedDescription
+            }
+        }
+        .sheet(isPresented: $showingProviders, onDismiss: {
+            guard let action = addPackAction else { return }
+            addPackAction = nil
+            switch action {
+            case .pickFile(let provider):
+                pickFile(provider)
+            case .showCollection(let id):
+                navigationPath = [.collection(id)]
+            }
+        }) {
+            ProvidersSheetView(model: model) { action in
+                guard showingProviders else { return }
+                addPackAction = action
+                showingProviders = false
+            }
+        }
+        .sheet(item: $sendingCollection) { collection in
+            SendToProviderSheet(model: model, collection: collection)
+        }
+        .sheet(isPresented: showFileDecision) {
+            Group {
+                if model.creatorPackRequest != nil {
+                    CreatorPackPicker(model: model)
+                } else if model.fileUploadRequest != nil {
+                    FileUploadSheet(model: model)
+                } else {
+                    ProgressView("Preparing sticker pack…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .interactiveDismissDisabled(model.convertingFileUpload && model.creatorPackRequest == nil)
+        }
+        .alert("Couldn’t complete the action", isPresented: showError) {
+            Button("OK", role: .cancel) { model.errorMessage = nil }
+        } message: {
+            Text(model.errorMessage ?? "")
+        }
+    }
+
+    private func openWhatsAppPack(_ reference: String) {
+        Task {
+            if let id = await model.importWhatsAppLink(reference) {
+                navigationPath = [.collection(id)]
+            }
+        }
+    }
+
+    private var importActions: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                addPackButton
+                importFileButton
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                addPackButton
+                importFileButton
+            }
+        }
+        .controlSize(.large)
+        .disabled(model.working)
+    }
+
+    private var addPackButton: some View {
+        Button {
+            showingProviders = true
+        } label: {
+            Label("Add from a link", systemImage: "link")
+        }
+        .buttonStyle(.borderedProminent)
+    }
+
+    private var importFileButton: some View {
+        Button {
+            pickFile("files")
+        } label: {
+            Label("Import file", systemImage: "doc")
+        }
+        .buttonStyle(.bordered)
+        .tint(accentInk)
+    }
+
+    private func pickFile(_ provider: String) {
+        pendingImportProvider = provider
+        showingFileImporter = true
+    }
+
+    private var gallerySection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if !model.collections.isEmpty {
+                HStack {
+                    Text("Your sticker packs")
+                        .font(.title3.weight(.bold))
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Text(model.collections.count == 1 ? "1 pack" : "\(model.collections.count) packs")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if model.connected && !model.trackedSets.isEmpty {
+                Button {
+                    Task { await model.syncAll() }
+                } label: {
+                    Label("Sync all", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.working)
+            }
+
+            if model.collections.isEmpty {
+                ContentUnavailableView(model.hasUnreadablePacks ? "Saved packs unavailable" : "No packs yet",
+                                       systemImage: "square.stack")
+            } else {
+                LazyVStack(spacing: 14) {
+                    ForEach(model.collections, id: \.id) { collection in
+                        GalleryPackCard(
+                            model: model,
+                            collection: collection,
+                            openDetail: { navigationPath.append(.collection(collection.id)) },
+                            openSend: { sendingCollection = collection }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private var showError: Binding<Bool> {
+        Binding {
+            navigationPath.last != .settings && !showingProviders && sendingCollection == nil &&
+                !model.awaitingFileDecision && model.errorMessage != nil
+        } set: { presented in
+            if !presented { model.errorMessage = nil }
+        }
+    }
+
+    private var showFileDecision: Binding<Bool> {
+        Binding {
+            !showingProviders && !showingFileImporter && sendingCollection == nil && model.awaitingFileDecision
+        } set: { presented in
+            guard !presented else { return }
+            if model.creatorPackRequest != nil { model.answerCreatorPack(nil) }
+            else if model.fileUploadRequest != nil { model.answerFileUpload(false) }
+        }
+    }
+
+    private func importPackFile(_ url: URL, provider: String) {
+        Task {
+            if let id = await model.importFile(url, provider: provider) { navigationPath = [.collection(id)] }
+        }
+    }
+}
+
+@MainActor
+private struct CreatorPackPicker: View {
+    @ObservedObject var model: LibraryModel
+
+    var body: some View {
+        NavigationStack {
+            List(model.creatorPackRequest?.choices ?? []) { choice in
+                Button {
+                    model.answerCreatorPack(choice.id)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(choice.label)
+                        if let count = choice.stickerCount, count > 0 {
+                            Text(count == 1 ? "1 sticker" : "\(count) stickers")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+            }
+            .navigationTitle("Choose a pack")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { model.answerCreatorPack(nil) }
+                }
+            }
+        }
+    }
+}
+
+@MainActor
+private struct FileUploadSheet: View {
+    @ObservedObject var model: LibraryModel
+    @State private var address = ""
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let request = model.fileUploadRequest {
+                    Section("File") {
+                        Text(request.filename)
+                            .textSelection(.enabled)
+                        LabeledContent("Size", value: ByteCountFormatter.string(
+                            fromByteCount: Int64(request.byteCount), countStyle: .file
+                        ))
+                    }
+                    if let destination = request.displayedDestination {
+                        Section {
+                            Text(destination)
+                                .textSelection(.enabled)
+                        } header: {
+                            Text("Upload to")
+                        } footer: {
+                            Text("The full file will be sent for conversion.")
+                        }
+                        Button("Upload and import") { model.answerFileUpload(true) }
+                    } else {
+                        Section {
+                            TextField("Server address", text: $address, prompt: Text("https://stickers.example.com"))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .keyboardType(.URL)
+                                .textContentType(.URL)
+                            if let error {
+                                Text(error).foregroundStyle(.red)
+                            }
+                            Button("Save server address") { saveAddress() }
+                                .disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        } header: {
+                            Text("Sticker Fiesta server")
+                        } footer: {
+                            Text("This file needs a server for conversion.")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Convert file")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { model.answerFileUpload(false) }
+                }
+            }
+        }
+    }
+
+    private func saveAddress() {
+        do {
+            try model.saveFileUploadServerAddress(address)
+            error = nil
+        } catch let failure {
+            error = failure.localizedDescription
+        }
+    }
+}
+
+@MainActor
+private struct GalleryPackCard: View {
+    @ObservedObject var model: LibraryModel
+    let collection: StickerCollection
+    let openDetail: () -> Void
+    let openSend: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var previews: [UIImage] = []
+    @State private var confirmingRemoval = false
+
+    private let mosaicColumns = [GridItem(.adaptive(minimum: 56, maximum: 84), spacing: 8)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                Button(action: openDetail) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(collection.title)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                        Text(summaryText)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+
+                Menu {
+                    Button("Send to provider…", systemImage: "paperplane", action: openSend)
+                    Button("View details", systemImage: "rectangle.grid.2x2", action: openDetail)
+                    if !collection.isFileImport {
+                        Button("Sync now", systemImage: "arrow.clockwise") {
+                            Task { await model.sync(collection.id) }
+                        }
+                        .disabled(!model.connected)
+                    }
+                    Button(collection.isFileImport ? "Remove pack" : "Stop tracking",
+                           systemImage: "trash", role: .destructive) {
+                        confirmingRemoval = true
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle.fill")
+                        .font(.title3)
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(.primary.opacity(0.75))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Options for \(collection.title)")
+                .disabled(model.working)
+            }
+
+            if !previews.isEmpty {
+                NavigationLink(value: LibraryDestination.stickers(collection.id)) {
+                    LazyVGrid(columns: mosaicColumns, alignment: .leading, spacing: 8) {
+                        ForEach(previews.indices, id: \.self) { index in
+                            Image(uiImage: previews[index])
+                                .resizable()
+                                .scaledToFit()
+                                .frame(height: 52)
+                                .frame(maxWidth: .infinity)
+                                .padding(6)
+                                .background(fiestaTile,
+                                            in: RoundedRectangle(cornerRadius: 10))
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("View stickers in \(collection.title)")
+            }
+
+            if let error = collection.lastError, !error.isEmpty {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .lineLimit(2)
+            }
+
+            if collection.whatsAppResumePartID != nil {
+                NavigationLink(value: LibraryDestination.whatsAppImport(collection.id)) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Label(collection.needsWhatsAppRevisionReview ? "Review WhatsApp update" : "Resume WhatsApp import",
+                              systemImage: "arrow.up.forward.app")
+                            .font(.subheadline.weight(.semibold))
+                        Text("\(collection.confirmedStickerCount) of \(collection.stickerCount) stickers added")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .tint(accentInk)
+            }
+
+            let footer = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 10))
+            footer {
+                Label("From \(collection.providerLabel)", systemImage: providerSymbol)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                if !collection.parts.isEmpty {
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        Spacer(minLength: 8)
+                    }
+                    HStack(spacing: 8) {
+                        if !collection.isFileImport {
+                            Button {
+                                Task { await model.sync(collection.id) }
+                            } label: {
+                                Label("Sync", systemImage: "arrow.clockwise")
+                                    .frame(minHeight: 32)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(accentInk)
+                            .buttonBorderShape(.capsule)
+                            .accessibilityLabel("Sync \(collection.title)")
+                            .disabled(model.working || !model.connected)
+                        }
+                        Button(action: openSend) {
+                            Text("Send to…")
+                                .foregroundStyle(.white)
+                                .frame(minHeight: 32)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .disabled(model.working)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(
+            fiestaCard,
+            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+        )
+        .task(id: "\(collection.id)-\(collection.stickerCount)-\(collection.parts.map(\.revision.uuidString).joined())") {
+            let rawImages = await model.previewStickers(in: collection.id, limit: 4)
+            previews = rawImages.compactMap(UIImage.init(data:))
+        }
+        .confirmationDialog(
+            collection.isFileImport ? "Remove \(collection.title)?" : "Stop tracking \(collection.title)?",
+            isPresented: $confirmingRemoval,
+            titleVisibility: .visible
+        ) {
+            Button(collection.isFileImport ? "Remove pack" : "Stop tracking", role: .destructive) {
+                Task { await model.remove(collection.id) }
+            }
+        } message: {
+            Text("Sticker Fiesta removes its local copies. Any copy already added to WhatsApp or Messages stays there.")
+        }
+    }
+
+    private var providerSymbol: String {
+        switch collection.effectiveProvider {
+        case "whatsapp": return "message.fill"
+        case "telegram": return "paperplane.fill"
+        case "signal": return "bubble.left.and.bubble.right.fill"
+        case "discord": return "headphones"
+        case "matrix": return "square.grid.3x3.fill"
+        case "slack", "teams", "teams-api": return "building.2.fill"
+        default: return "doc.fill"
+        }
+    }
+
+    private var summaryText: String {
+        if collection.parts.isEmpty {
+            return collection.lastError == nil ? "Waiting for first sync" : "Needs attention"
+        }
+        let kind = collection.parts.first?.animated == true ? "Animated" : "Static"
+        if collection.parts.count > 1 {
+            return "\(collection.stickerCount) stickers · \(collection.parts.count) parts · \(kind)"
+        }
+        return "\(collection.stickerCount) stickers · \(kind)"
+    }
+}
+
+private enum PackImportSource: String, CaseIterable {
+    case telegram, whatsapp, signal, discord, matrix, slack
+    case teams = "teams-api"
+
+    var details: (name: String, example: String, hint: String, isLink: Bool) {
+        switch self {
+        case .telegram:
+            ("Telegram", "t.me/addstickers/pack_name", "Sticker Fiesta checks tracked sets for updates.", true)
+        case .whatsapp:
+            ("WhatsApp", "https://wa.me/stickerpack/…", "Paste a public pack link or pick a WhatsApp pack archive.", true)
+        case .signal:
+            ("Signal", "https://signal.art/addstickers/#pack_id=…", "Copy the share link from a Signal sticker pack.", true)
+        case .discord:
+            ("Discord", "https://discord.com/channels/…", "Enter a server ID or paste a server, channel, or message link to get the server’s stickers. Use SERVER_ID/STICKER_ID to select specific stickers.", false)
+        case .matrix:
+            ("Matrix", "matrix:!room:example.org#pack-key", "Enter the room and image pack key.", false)
+        case .slack:
+            ("Slack", "emoji1,emoji2 or all", "Enter emoji names separated by commas, or enter all.", false)
+        case .teams:
+            ("Microsoft Teams", "emoji1,emoji2", "Enter the names of the custom emoji separated by commas.", false)
+        }
+    }
+}
+
+private struct ImportSourceOption: Identifiable {
+    let id: String
+    let label: String
+    let example: String
+    let instructions: String
+    let referenceLabel: String
+    let isLink: Bool
+    let configured: Bool
+
+    init(_ id: String, entry: ServerImportSource? = nil) {
+        let builtIn = PackImportSource(rawValue: id)?.details
+        self.id = id
+        label = builtIn?.name ?? entry?.label ?? id
+        example = builtIn?.example ?? entry?.hint ?? ""
+        instructions = builtIn?.hint ?? entry?.description ?? ""
+        isLink = builtIn?.isLink ?? false
+        referenceLabel = builtIn.map { $0.isLink ? "Pack link" : "Pack reference" }
+            ?? entry?.referenceLabel ?? "Pack reference"
+        configured = id == PackImportSource.whatsapp.rawValue || entry?.configured != false
+    }
+}
+
+@MainActor
+private struct ProvidersSheetView: View {
+    private enum SourceCatalog {
+        case builtIn
+        case checking
+        case unavailable
+        case server([ServerImportSource])
+    }
+
+    @ObservedObject var model: LibraryModel
+    let onFinish: (AddPackAction) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var sourceID = PackImportSource.telegram.rawValue
+    @State private var references: [String: String] = [:]
+    @State private var catalog: SourceCatalog = .builtIn
+
+    private var sourceOptions: [ImportSourceOption] {
+        guard case .server(let entries) = catalog else {
+            return PackImportSource.allCases.map { ImportSourceOption($0.rawValue) }
+        }
+        let dedicatedIDs = [PackImportSource.telegram.rawValue, PackImportSource.whatsapp.rawValue]
+        let dedicated = dedicatedIDs.map { id in ImportSourceOption(id, entry: entries.first { $0.id == id }) }
+        let options = dedicated + entries.filter { !dedicatedIDs.contains($0.id) }.map { ImportSourceOption($0.id, entry: $0) }
+        return options.filter(\.configured) + options.filter { !$0.configured }
+    }
+
+    private var selectedSource: ImportSourceOption {
+        sourceOptions.first { $0.id == sourceID } ?? ImportSourceOption(PackImportSource.telegram.rawValue)
+    }
+
+    private var checkingCatalog: Bool {
+        if case .checking = catalog { return true }
+        return false
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Picker("Source", selection: $sourceID) {
+                    ForEach(sourceOptions) { option in
+                        Text(option.configured ? option.label : option.label + " · Setup required").tag(option.id)
+                    }
+                }
+                .pickerStyle(.menu)
+                .disabled(model.working || model.pendingLogin != nil)
+
+                if checkingCatalog {
+                    ProgressView("Checking import sources…")
+                } else if case .unavailable = catalog {
+                    Text("Could not check provider availability. Showing built-in sources.")
+                        .foregroundStyle(.secondary)
+                }
+
+                if !selectedSource.configured {
+                    Section {
+                        Text("Ask your Sticker Fiesta server operator to configure \(selectedSource.label) before importing.")
+                            .foregroundStyle(.secondary)
+                        if !model.hasBundledServerURL { settingsLink("Server settings") }
+                    }
+                } else if sourceID == PackImportSource.telegram.rawValue && !model.connected {
+                    settingsLink("Connect with Telegram")
+                } else if sourceID != PackImportSource.whatsapp.rawValue && model.serverAddress.isEmpty {
+                    settingsLink("Set server address")
+                } else {
+                    importSection(for: selectedSource)
+                }
+
+                if sourceID == PackImportSource.whatsapp.rawValue, let retry = model.whatsAppCatalogRetry {
+                    Section {
+                        WhatsAppRetryAction(retry: retry) {
+                            importPack(from: selectedSource, reference: retry.packID)
+                        }
+                        .disabled(model.working)
+                    }
+                }
+
+                ExportFeedback(model: model)
+            }
+            .navigationTitle("Add a pack")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .task(id: model.serverAddress) { await loadSourceCatalog() }
+    }
+
+    private func settingsLink(_ label: String) -> some View {
+        NavigationLink(label) { StickerFiestaSettingsView(model: model) }
+            .disabled(model.working)
+    }
+
+    private func loadSourceCatalog() async {
+        guard !model.serverAddress.isEmpty else {
+            showCatalog(.builtIn)
+            return
+        }
+        showCatalog(.checking)
+        do {
+            let entries = try await model.importSources()
+            try Task.checkCancellation()
+            showCatalog(.server(entries))
+        } catch {
+            if !Task.isCancelled { showCatalog(.unavailable) }
+        }
+    }
+
+    private func showCatalog(_ catalog: SourceCatalog) {
+        self.catalog = catalog
+        if !sourceOptions.contains(where: { $0.id == sourceID }) {
+            sourceID = PackImportSource.telegram.rawValue
+        }
+    }
+
+    private func importSection(for selected: ImportSourceOption) -> some View {
+        let isWhatsApp = selected.id == PackImportSource.whatsapp.rawValue
+        let reference = Binding {
+            references[selected.id, default: ""]
+        } set: { value in
+            references[selected.id] = value
+        }
+        let value = reference.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Section {
+            TextField(selected.referenceLabel, text: reference, prompt: Text(selected.example))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(selected.isLink ? .URL : .default)
+                .textContentType(selected.isLink ? .URL : nil)
+                .id(selected.id)
+            Button("Import pack") { importPack(from: selected, reference: value) }
+                .disabled(value.isEmpty || (checkingCatalog && !isWhatsApp))
+
+            if isWhatsApp {
+                Button {
+                    onFinish(.pickFile(provider: selected.id))
+                } label: {
+                    Label("Import WhatsApp archive", systemImage: "doc.zipper")
+                }
+            }
+        } footer: {
+            if !selected.instructions.isEmpty { Text(selected.instructions) }
+        }
+        .disabled(model.working)
+    }
+
+    private func importPack(from source: ImportSourceOption, reference: String) {
+        Task {
+            let id: String?
+            switch PackImportSource(rawValue: source.id) {
+            case .telegram:
+                id = await model.add(reference)
+            case .whatsapp:
+                id = await model.importWhatsAppLink(reference)
+            default:
+                id = await model.importFromProvider(source: source.id, reference: reference, label: source.label)
+            }
+            if let id { onFinish(.showCollection(id: id)) }
+        }
+    }
+}
+
+@MainActor
+private struct StickerFiestaSettingsView: View {
+    @ObservedObject var model: LibraryModel
+    @Environment(\.openURL) private var openURL
+    @State private var serverInput = ""
+    @State private var confirmingAccountDeletion = false
+    @State private var showingPrivacyPolicy = false
+    @State private var notice: String?
+
+    private var needsServerAddress: Bool {
+        !model.hasBundledServerURL && serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        Form {
+            ExportFeedback(model: model)
+            if let notice, model.errorMessage == nil, !model.working {
+                Section { Text(notice).foregroundStyle(.secondary) }
+            }
+            telegramAccount
+            if !model.hasBundledServerURL { serverSettings }
+            Section {
+                Button("Privacy policy") { showingPrivacyPolicy = true }
+            }
+        }
+        .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { serverInput = model.serverAddress }
+        .onChange(of: model.serverAddress) { _, value in serverInput = value }
+        .onChange(of: model.notice) { _, value in notice = value }
+        .onDisappear { model.cancelTelegramSignIn() }
+        .sheet(isPresented: $showingPrivacyPolicy) { PrivacyPolicySheet() }
+        .alert("Delete Sticker Fiesta account?", isPresented: $confirmingAccountDeletion) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete account", role: .destructive) {
+                Task { await model.deleteAccount() }
+            }
+        } message: {
+            Text("This removes linked sign-ins, tracked packs, and exports from the server. Packs saved on this device stay here.")
+        }
+    }
+
+    private var telegramAccount: some View {
+        Section("Telegram account") {
+            if model.connected {
+                LabeledContent("Signed in as", value: model.connectedAccount ?? "Telegram user")
+                Button("Sign out") {
+                    Task { await model.disconnect() }
+                }
+                .disabled(model.working)
+                Button("Delete account", role: .destructive) {
+                    confirmingAccountDeletion = true
+                }
+                .disabled(model.working)
+            } else if let challenge = model.pendingLogin {
+                Text("Tap Start in @\(challenge.botUsername) in Telegram, then return here.")
+                    .foregroundStyle(.secondary)
+                Button("Open Telegram again") { openURL(challenge.botURL) }
+                Button("Cancel sign-in", role: .cancel) { model.cancelTelegramSignIn() }
+            } else {
+                if needsServerAddress {
+                    Text("Enter your Sticker Fiesta server address below to sign in.")
+                        .foregroundStyle(.secondary)
+                }
+                Button("Connect with Telegram") {
+                    Task {
+                        if let botURL = await model.startTelegramSignIn(serverInput: serverInput, onConnected: {}) {
+                            openURL(botURL)
+                        }
+                    }
+                }
+                .disabled(model.working || needsServerAddress)
+            }
+        }
+    }
+
+    private var serverSettings: some View {
+        Section {
+            TextField("Server address", text: $serverInput, prompt: Text("https://stickers.example.com"))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .textContentType(.URL)
+            Button("Save server address") {
+                if model.saveServerAddress(serverInput) {
+                    serverInput = model.serverAddress
+                }
+            }
+        } header: {
+            Text("Sticker Fiesta Server")
+        } footer: {
+            Text("Public WhatsApp pack links and local pack files can work without a server.")
+        }
+        .disabled(model.working || model.pendingLogin != nil)
+    }
+
+}
+
+@MainActor
+private struct PrivacyPolicySheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let policy = Bundle.main.url(forResource: "PrivacyPolicy", withExtension: "html") {
+                    PrivacyPolicyDocument(url: policy)
+                } else {
+                    ContentUnavailableView("Privacy policy unavailable", systemImage: "doc.text")
+                }
+            }
+            .navigationTitle("Privacy policy")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct PrivacyPolicyDocument: UIViewRepresentable {
+    let url: URL
+
+    func makeUIView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        view.loadFileURL(url, allowingReadAccessTo: url)
+        return view
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {}
+}
+
+@MainActor
+private struct SendToProviderSheet: View {
+    @ObservedObject var model: LibraryModel
+    let collection: StickerCollection
+    @Environment(\.dismiss) private var dismiss
+
+    private var currentCollection: StickerCollection? {
+        model.collections.first { $0.id == collection.id }
+    }
+
+    private var parts: [StickerPack] { currentCollection?.parts ?? [] }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                ExportFeedback(model: model)
+                Section("On this iPhone") {
+                    if parts.count == 1, let part = parts.first {
+                        WhatsAppPartActions(model: model, collectionID: collection.id, part: part)
+                    } else if !parts.isEmpty {
+                        NavigationLink("Add to WhatsApp") {
+                            WhatsAppImportView(model: model, collectionID: collection.id)
+                        }
+                        .disabled(model.working)
+                    }
+
+                    if model.supportsMessages {
+                        Button {
+                            Task {
+                                if await model.addToMessages(collection.id) { dismiss() }
+                            }
+                        } label: {
+                            Label("Add to Messages", systemImage: "message.badge.filled.fill")
+                        }
+                        .disabled(model.working)
+                    }
+                }
+
+                Section {
+                    NavigationLink("Publish to a provider") {
+                        PublishDestinationList(model: model, collectionID: collection.id)
+                    }
+                    NavigationLink("Export a file") {
+                        FileExportList(model: model, collectionID: collection.id)
+                    }
+                }
+                .disabled(model.working)
+            }
+            .navigationTitle("Send \(collection.title)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+@MainActor
+private struct PublishDestinationList: View {
+    private enum Options {
+        case loading
+        case needsServer
+        case builtIn(String)
+        case server([ServerPublishingDestination])
+    }
+
+    @ObservedObject var model: LibraryModel
+    let collectionID: String
+    @State private var options: Options = .loading
+
+    var body: some View {
+        List {
+            switch options {
+            case .loading:
+                ProgressView("Checking publishing destinations…")
+            case .needsServer:
+                NavigationLink("Set server address") { StickerFiestaSettingsView(model: model) }
+            case .builtIn(let note):
+                Section {
+                    ForEach(publishDestinations) { destinationLink($0) }
+                } footer: {
+                    Text(note)
+                }
+            case .server(let destinations):
+                ForEach(destinations.filter(\.configured)) { entry in
+                    let destination = publishDestinations.first(where: { $0.id == entry.id }) ??
+                        ExportDestination(id: entry.id, label: entry.label, description: entry.description,
+                                          targetHint: entry.targetHint)
+                    destinationLink(destination)
+                }
+                let needsSetup = destinations.filter { !$0.configured }
+                if !needsSetup.isEmpty {
+                    Section {
+                        ForEach(needsSetup) { entry in
+                            Text(publishDestinations.first(where: { $0.id == entry.id })?.label ?? entry.label)
+                                .foregroundStyle(.secondary)
+                        }
+                    } header: {
+                        Text("Setup required")
+                    } footer: {
+                        Text("Ask your Sticker Fiesta server operator to configure these providers.")
+                    }
+                } else if destinations.isEmpty {
+                    Text("This Sticker Fiesta server lists no publishing destinations.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Publish to a provider")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: model.serverAddress) { await loadDestinations() }
+    }
+
+    private func destinationLink(_ destination: ExportDestination) -> some View {
+        NavigationLink(destination.label) {
+            PublishDestinationForm(model: model, destination: destination, collectionID: collectionID)
+        }
+        .disabled(model.working)
+    }
+
+    private func loadDestinations() async {
+        guard !model.serverAddress.isEmpty else {
+            options = .needsServer
+            return
+        }
+        options = .loading
+        do {
+            let destinations = try await model.publishingDestinations()
+            try Task.checkCancellation()
+            options = .server(destinations)
+        } catch {
+            if !Task.isCancelled {
+                options = .builtIn("Could not check provider availability. Showing built-in destinations.")
+            }
+        }
+    }
+}
+
+private struct OfflinePackExport: Transferable {
+    let file: StickerExportFile
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: stickerFiestaPackType, shouldAllowToOpenInPlace: false) { backup in
+            SentTransferredFile(backup.file.url)
+        }
+    }
+}
+
+@MainActor
+private struct FileExportList: View {
+    private enum ConversionOptions {
+        case loading
+        case builtIn
+        case server([ServerFileExportDestination])
+    }
+
+    @ObservedObject var model: LibraryModel
+    let collectionID: String
+    @State private var conversionOptions: ConversionOptions = .loading
+    @State private var result: SendPackResult?
+    @State private var provider = ""
+    @State private var backup: OfflinePackExport?
+    @State private var showingBackupExporter = false
+    @State private var savedBackupName: String?
+
+    var body: some View {
+        ScrollViewReader { reader in
+            List {
+                ExportFeedback(model: model)
+                    .id("export-feedback")
+                if let result {
+                    ProviderSendResultSection(result: result, provider: provider)
+                        .id("export-result")
+                }
+                if let savedBackupName {
+                    Section {
+                        Label("Saved \(savedBackupName)", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(accentInk)
+                    }
+                    .id("saved-backup")
+                }
+                Section {
+                    Button("Save Sticker Fiesta backup", systemImage: "square.and.arrow.down") {
+                        saveBackup()
+                    }
+                    .disabled(model.working || showingBackupExporter)
+                } header: {
+                    Text("Backup")
+                } footer: {
+                    Text("Save the whole pack to Files. Open the backup in Sticker Fiesta to import it again.")
+                }
+                Section("Convert for another app") {
+                    conversionRows
+                }
+            }
+            .onChange(of: model.working) { _, working in
+                if working { reader.scrollTo("export-feedback", anchor: .top) }
+            }
+            .onChange(of: model.errorMessage) { _, error in
+                if error != nil { reader.scrollTo("export-feedback", anchor: .top) }
+            }
+            .onChange(of: result) { _, result in
+                if result != nil { reader.scrollTo("export-result", anchor: .top) }
+            }
+            .onChange(of: savedBackupName) { _, name in
+                if name != nil { reader.scrollTo("saved-backup", anchor: .top) }
+            }
+        }
+        .navigationTitle("Export a file")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: model.serverAddress) { await loadConversionOptions() }
+        .fileExporter(isPresented: $showingBackupExporter, item: backup, contentTypes: [stickerFiestaPackType],
+                      defaultFilename: backup?.file.url.deletingPathExtension().lastPathComponent) { completion in
+            switch completion {
+            case .success(let url):
+                savedBackupName = url.lastPathComponent
+            case .failure(let failure):
+                model.errorMessage = failure.localizedDescription
+            }
+            backup = nil
+        } onCancellation: {
+            backup = nil
+        }
+    }
+
+    @ViewBuilder
+    private var conversionRows: some View {
+        if model.serverAddress.isEmpty {
+            NavigationLink("Set server address") { StickerFiestaSettingsView(model: model) }
+        } else {
+            switch conversionOptions {
+            case .loading:
+                ProgressView("Checking export formats…")
+            case .builtIn:
+                Text("Could not check the server. Showing built-in formats.")
+                    .foregroundStyle(.secondary)
+                ForEach(fileExports) { conversionButton($0) }
+            case .server(let destinations):
+                if destinations.isEmpty {
+                    Text("This Sticker Fiesta server lists no conversion formats.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(destinations) { entry in
+                    let builtIn = fileExports.first { $0.id == entry.id }
+                    let destination = ExportDestination(id: entry.id, label: builtIn?.label ?? entry.label,
+                        description: entry.description.isEmpty ? builtIn?.description ?? "" : entry.description)
+                    conversionButton(destination, configured: entry.configured)
+                }
+            }
+        }
+    }
+
+    private func conversionButton(_ destination: ExportDestination, configured: Bool = true) -> some View {
+        Button {
+            result = nil
+            savedBackupName = nil
+            Task {
+                if let response = await model.sendPack(collectionID: collectionID, receiver: destination.id,
+                                                       target: "", label: destination.providerName) {
+                    provider = destination.providerName
+                    result = response
+                }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(destination.label)
+                    .foregroundStyle(configured ? .primary : .secondary)
+                if !configured {
+                    Text("Setup required")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else if !destination.description.isEmpty {
+                    Text(destination.description)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .disabled(!configured || model.working || showingBackupExporter)
+    }
+
+    private func loadConversionOptions() async {
+        conversionOptions = .loading
+        guard !model.serverAddress.isEmpty else { return }
+        do {
+            let destinations = try await model.fileExportDestinations()
+            try Task.checkCancellation()
+            conversionOptions = .server(destinations)
+        } catch {
+            if !Task.isCancelled { conversionOptions = .builtIn }
+        }
+    }
+
+    private func saveBackup() {
+        result = nil
+        savedBackupName = nil
+        Task {
+            if let file = await model.prepareBackup(collectionID: collectionID) {
+                backup = OfflinePackExport(file: file)
+                showingBackupExporter = true
+            }
+        }
+    }
+}
+
+@MainActor
+private struct PublishDestinationForm: View {
+    @ObservedObject var model: LibraryModel
+    let destination: ExportDestination
+    let collectionID: String
+    @State private var target = ""
+    @State private var result: SendPackResult?
+    @FocusState private var editingTarget: Bool
+
+    var body: some View {
+        let value = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        ScrollViewReader { reader in
+            Form {
+                ExportFeedback(model: model)
+                    .id("publish-feedback")
+                if let result {
+                    ProviderSendResultSection(result: result, provider: destination.providerName)
+                        .id("publish-result")
+                }
+                Section {
+                    TextField("Destination", text: $target, prompt: Text(destination.targetHint ?? ""))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($editingTarget)
+                    Button("Publish") {
+                        editingTarget = false
+                        result = nil
+                        Task {
+                            result = await model.sendPack(collectionID: collectionID, receiver: destination.id,
+                                                          target: value, label: destination.providerName)
+                        }
+                    }
+                    .disabled(value.isEmpty)
+                } footer: {
+                    if !destination.description.isEmpty { Text(destination.description) }
+                }
+                .disabled(model.working)
+            }
+            .onChange(of: model.working) { _, working in
+                if working || model.errorMessage != nil {
+                    reader.scrollTo("publish-feedback", anchor: .top)
+                }
+            }
+            .onChange(of: result) { _, result in
+                if result != nil { reader.scrollTo("publish-result", anchor: .top) }
+            }
+        }
+        .navigationTitle(destination.label)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct ProviderSendResultSection: View {
+    let result: SendPackResult
+    let provider: String
+
+    private var hasNumberedParts: Bool {
+        result.downloads.contains { ($0.partNumber ?? 0) > 0 }
+    }
+
+    var body: some View {
+        switch result.delivery {
+        case .publication(let url):
+            Section("Published to \(provider)") {
+                Text(result.title)
+                Link(destination: url) {
+                    Label("Open in \(provider)", systemImage: "arrow.up.forward.app")
+                }
+                downloadLinks(singleLabel: "Download export")
+            }
+        case .report(let message):
+            Section("Response from \(provider)") {
+                Text(message)
+                    .textSelection(.enabled)
+                downloadLinks(singleLabel: "Download export")
+            }
+        case .download:
+            Section(result.downloadNotice == nil ? "Export ready" : "Available downloads") {
+                if !result.hasDownloadChoices && !hasNumberedParts {
+                    Text(result.downloadName)
+                        .textSelection(.enabled)
+                }
+                if result.stickerCount > 0, result.downloadNotice == nil {
+                    Text("\(result.stickerCount) \(result.stickerCount == 1 ? "sticker" : "stickers")")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                downloadLinks(singleLabel: "Download")
+            }
+        case nil:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func downloadLinks(singleLabel: String) -> some View {
+        if let notice = result.downloadNotice {
+            Text(notice)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        if let instructions = result.handoffInstructions {
+            Text(instructions)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        if let bundle = result.bundleDownloadURL {
+            Link(destination: bundle) {
+                Label("Download all (ZIP)", systemImage: "arrow.down.circle")
+            }
+            DisclosureGroup(hasNumberedParts ? "Individual parts" : "Individual files") {
+                individualDownloads
+            }
+        } else if result.hasDownloadChoices || hasNumberedParts {
+            individualDownloads
+        } else if let url = result.downloadURL {
+            Link(destination: url) {
+                Label(singleLabel, systemImage: "arrow.down.circle")
+            }
+        }
+    }
+
+    private var individualDownloads: some View {
+        ForEach(result.downloads) { file in
+            Link(destination: file.url) {
+                Label(file.downloadLabel, systemImage: "arrow.down.circle")
+            }
+        }
+    }
+}
+
+@MainActor
+private struct ExportFeedback: View {
+    @ObservedObject var model: LibraryModel
+
+    var body: some View {
+        if let error = model.errorMessage {
+            Section {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.red)
+            }
+        } else if let label = model.syncLabel {
+            Section {
+                ProgressView(label)
+            }
+        }
+    }
+}
+
+@MainActor
+private struct WhatsAppImportView: View {
+    @ObservedObject var model: LibraryModel
+    let collectionID: String
+    @State private var handledInitialScroll = false
+
+    private var collection: StickerCollection? {
+        model.collections.first { $0.id == collectionID }
+    }
+
+    var body: some View {
+        let resumePart = collection?.whatsAppResumePartID
+        ScrollViewReader { reader in
+            Form {
+                ExportFeedback(model: model)
+                if let collection {
+                    Section {
+                        Text(collection.title)
+                            .font(.headline)
+                        if collection.needsWhatsAppRevisionReview {
+                            Text("This pack changed during import. Open and confirm the updated stickers.")
+                                .foregroundStyle(.secondary)
+                            if collection.retiredParts {
+                                Text("Remove any older parts that are still listed in WhatsApp.")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    WhatsAppPartsSection(model: model, collection: collection)
+                } else if model.hasLoadedLibrary {
+                    ContentUnavailableView("Pack Unavailable", systemImage: "sparkles.rectangle.stack")
+                } else {
+                    ProgressView("Opening pack…")
+                }
+            }
+            .task(id: collection?.id) {
+                guard !handledInitialScroll, collection != nil else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                handledInitialScroll = true
+                if let resumePart {
+                    reader.scrollTo(resumePart, anchor: .center)
+                }
+            }
+            .onChange(of: collection?.confirmedPartCount) { previous, current in
+                guard let previous, let current, current > previous,
+                      let collection, collection.parts.count > 1 else { return }
+                if let resumePart {
+                    reader.scrollTo(resumePart, anchor: .center)
+                } else {
+                    reader.scrollTo(WhatsAppPartsSection.progressRowID, anchor: .top)
+                }
+            }
+        }
+        .navigationTitle("Add to WhatsApp")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+@MainActor
+private struct WhatsAppPartsSection: View {
+    static let progressRowID = "whatsapp-import-progress"
+
+    @ObservedObject var model: LibraryModel
+    let collection: StickerCollection
+
+    private var isMultipart: Bool { collection.parts.count > 1 }
+
+    var body: some View {
+        let partRanges = collection.whatsAppPartRanges
+        Section {
+            if isMultipart {
+                let added = collection.confirmedStickerCount
+                let total = collection.stickerCount
+                ProgressView(value: Double(added), total: Double(total)) {
+                    Text("\(added) of \(total) stickers added")
+                        .font(.subheadline)
+                        .monospacedDigit()
+                }
+                .id(Self.progressRowID)
+            }
+            ForEach(Array(collection.parts.enumerated()), id: \.element.id) { index, part in
+                PackRow(model: model, collectionID: collection.id, part: part,
+                        title: isMultipart ? "Part \(index + 1)" : part.title,
+                        stickerCount: partRanges[index].count,
+                        stickerRange: isMultipart ? partRanges[index] : nil)
+                    .id(part.id)
+            }
+        } header: {
+            Text(isMultipart ? "WhatsApp parts" : "WhatsApp")
+        } footer: {
+            if collection.parts.contains(where: { !$0.confirmed }) {
+                Text("After adding a pack in WhatsApp, return here and tap Mark added.")
+            }
+        }
+    }
+}
+
+@MainActor
+private struct WhatsAppPartActions: View {
+    @ObservedObject var model: LibraryModel
+    let collectionID: String
+    let part: StickerPack
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if part.confirmed {
+                HStack(spacing: 12) {
+                    Label("Added", systemImage: "checkmark.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(accentInk)
+                    Button {
+                        Task { await model.setImportConfirmation(part, in: collectionID, confirmed: false) }
+                    } label: {
+                        Text("Undo")
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(Text("Undo confirmation for \(part.title)"))
+                }
+            } else if part.opened {
+                Button("Mark added") {
+                    Task { await model.setImportConfirmation(part, in: collectionID, confirmed: true) }
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityHint(part.title)
+            }
+            if part.opened {
+                openButton.buttonStyle(.borderless)
+            } else {
+                openButton.buttonStyle(.borderedProminent)
+            }
+        }
+        .disabled(model.working)
+    }
+
+    private var openButton: some View {
+        Button {
+            Task { await model.open(part, in: collectionID) }
+        } label: {
+            Label(part.opened ? "Open WhatsApp again" : "Open WhatsApp", systemImage: "arrow.up.forward.app")
+        }
+        .accessibilityHint(part.title)
+    }
+}
+
+@MainActor
+private struct CollectionView: View {
+    @ObservedObject var model: LibraryModel
+    let id: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmingRemoval = false
+    @State private var showingSend = false
+
+    private var collection: StickerCollection? {
+        model.collections.first { $0.id == id }
+    }
+
+    var body: some View {
+        Group {
+            if let collection {
+                List {
+                    Section {
+                        Text(collection.title)
+                            .font(.title2.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                        SyncStatus(label: model.syncLabel, notice: model.notice)
+                        if let error = collection.lastError, !error.isEmpty {
+                            Text(error).foregroundStyle(.red)
+                        }
+                        if collection.retiredParts {
+                            Text("Older sticker parts were replaced. Remove them in WhatsApp if they are still listed.")
+                                .foregroundStyle(.secondary)
+                        }
+                        if let checked = collection.lastChecked {
+                            LabeledContent("Updated", value: checked.formatted(date: .abbreviated, time: .shortened))
+                        }
+                        LabeledContent("Source", value: collection.providerLabel)
+                        LabeledContent("Stickers", value: "\(collection.stickerCount)")
+                        if !collection.parts.isEmpty {
+                            NavigationLink(value: LibraryDestination.stickers(id)) {
+                                Label("View stickers", systemImage: "square.grid.3x3")
+                            }
+                        }
+                    }
+
+                    if !collection.parts.isEmpty {
+                        Section {
+                            Button {
+                                showingSend = true
+                            } label: {
+                                Label("Send to…", systemImage: "paperplane.fill")
+                            }
+                            .disabled(model.working)
+
+                            if model.supportsMessages {
+                                Button {
+                                    Task { await model.addToMessages(collection.id) }
+                                } label: {
+                                    Label("Add to Messages", systemImage: "message.badge.filled.fill")
+                                }
+                                .disabled(model.working)
+                            }
+                        } header: {
+                            Text("Send Pack")
+                        }
+                    }
+
+                    if !collection.parts.isEmpty {
+                        WhatsAppPartsSection(model: model, collection: collection)
+                    }
+
+                    Section {
+                        if !collection.isFileImport {
+                            Button("Sync now", systemImage: "arrow.clockwise") {
+                                Task { await model.sync(collection.id) }
+                            }
+                            .disabled(model.working || !model.connected)
+                        }
+                        Button(collection.isFileImport ? "Remove pack" : "Stop tracking",
+                               systemImage: "trash", role: .destructive) {
+                            confirmingRemoval = true
+                        }
+                        .disabled(model.working)
+                    }
+                }
+                .listStyle(.insetGrouped)
+                .navigationTitle("Pack details")
+                .navigationBarTitleDisplayMode(.inline)
+                .sheet(isPresented: $showingSend) {
+                    SendToProviderSheet(model: model, collection: collection)
+                }
+                .confirmationDialog(
+                    collection.isFileImport ? "Remove \(collection.title)?" : "Stop tracking \(collection.title)?",
+                    isPresented: $confirmingRemoval,
+                    titleVisibility: .visible
+                ) {
+                    Button(collection.isFileImport ? "Remove pack" : "Stop tracking", role: .destructive) {
+                        Task {
+                            await model.remove(collection.id)
+                            dismiss()
+                        }
+                    }
+                } message: {
+                    Text("Sticker Fiesta removes its local copies. Any copy already added to WhatsApp or Messages stays there.")
+                }
+            } else {
+                ContentUnavailableView("Pack Unavailable", systemImage: "sparkles.rectangle.stack")
+            }
+        }
+    }
+}
+
+@MainActor
+private struct StickerGallery: View {
+    @ObservedObject var model: LibraryModel
+    let id: String
+    @State private var sources: (stickers: [StickerSource], partRanges: [Range<Int>])?
+    @State private var selectedPart: Int?
+
+    private struct Revision: Equatable {
+        let stickerCount: Int
+        let parts: [UUID]
+    }
+
+    private let columns = [GridItem(.adaptive(minimum: 88), spacing: 10)]
+
+    var body: some View {
+        Group {
+            if let collection = model.collections.first(where: { $0.id == id }) {
+                gallery
+                    .navigationTitle(collection.title)
+                    .task(id: Revision(stickerCount: collection.stickerCount, parts: collection.parts.map(\.revision))) {
+                        let updated = (try? await model.gallerySources(in: id)) ?? (stickers: [], partRanges: [])
+                        guard !Task.isCancelled else { return }
+                        if let selectedPart, !selectableParts(in: updated.partRanges).contains(selectedPart) {
+                            self.selectedPart = nil
+                        }
+                        sources = updated
+                    }
+            } else {
+                ContentUnavailableView("Pack unavailable", systemImage: "square.stack")
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private var gallery: some View {
+        if let sources, !sources.stickers.isEmpty {
+            let stickers = sources.stickers
+            let partRanges = sources.partRanges
+            let parts = selectableParts(in: partRanges)
+            let visible = selectedPart.map { partRanges[$0] } ?? stickers.indices
+            VStack(spacing: 0) {
+                if !parts.isEmpty {
+                    partPicker(parts, ranges: partRanges)
+                }
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 10) {
+                        ForEach(visible, id: \.self) { index in
+                            let sticker = stickers[index]
+                            StickerThumbnail(sticker: sticker)
+                                .accessibilityLabel("Sticker \(index + 1) of \(stickers.count)")
+                                .accessibilityValue(sticker.emojis.joined(separator: " "))
+                        }
+                    }
+                    .padding()
+                    .frame(maxWidth: 640)
+                    .frame(maxWidth: .infinity)
+                }
+                .id(selectedPart)
+            }
+            .background(fiestaCanvas)
+        } else if sources != nil {
+            ContentUnavailableView("Stickers unavailable", systemImage: "photo.on.rectangle")
+        } else {
+            ProgressView("Loading stickers…")
+        }
+    }
+
+    private func selectableParts(in ranges: [Range<Int>]) -> [Int] {
+        let parts = ranges.indices.filter { !ranges[$0].isEmpty }
+        return parts.count > 1 ? parts : []
+    }
+
+    private func partPicker(_ parts: [Int], ranges: [Range<Int>]) -> some View {
+        let selection = selectedPart.map { partTitle($0, range: ranges[$0]) } ?? Text("All stickers")
+        return Menu {
+            Picker("Sticker part", selection: $selectedPart) {
+                Text("All stickers").tag(nil as Int?)
+                ForEach(parts, id: \.self) { part in
+                    partTitle(part, range: ranges[part]).tag(part as Int?)
+                }
+            }
+        } label: {
+            HStack {
+                selection
+                Image(systemName: "chevron.up.chevron.down")
+                    .imageScale(.small)
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(minHeight: 44)
+        }
+        .accessibilityLabel("Sticker part")
+        .accessibilityValue(selection)
+        .accessibilityIdentifier("gallery.partPicker")
+        .padding(.horizontal)
+    }
+
+    private func partTitle(_ index: Int, range: Range<Int>) -> Text {
+        Text("Part \(index + 1) · Stickers \(range.lowerBound + 1)–\(range.upperBound)")
+    }
+}
+
+@MainActor
+private struct StickerThumbnail: View {
+    let sticker: StickerSource
+    @State private var thumbnail: CGImage?
+
+    var body: some View {
+        Group {
+            if let thumbnail {
+                Image(decorative: thumbnail, scale: 1, orientation: .up)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(8)
+            } else {
+                Image(systemName: "photo")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(height: 88)
+        .frame(maxWidth: .infinity)
+        .background(fiestaCard,
+                    in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .ignore)
+        .task(id: sticker.url) {
+            thumbnail = nil
+            let image = await StickerThumbnailLoader.shared.read(sticker.url)
+            if !Task.isCancelled { thumbnail = image }
+        }
+        .onDisappear { thumbnail = nil }
+    }
+}
+
+private actor StickerThumbnailLoader {
+    static let shared = StickerThumbnailLoader()
+
+    func read(_ url: URL) -> CGImage? {
+        guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 256,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+}
+
+@MainActor
+private struct PackRow: View {
+    @ObservedObject var model: LibraryModel
+    let collectionID: String
+    let part: StickerPack
+    let title: String
+    let stickerCount: Int
+    let stickerRange: Range<Int>?
+    @State private var cover: UIImage?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Group {
+                    if let cover {
+                        Image(uiImage: cover)
+                            .resizable()
+                            .scaledToFit()
+                    } else {
+                        Image(systemName: part.animated ? "play.square" : "square.stack")
+                            .foregroundStyle(accentInk)
+                    }
+                }
+                .frame(width: 44, height: 44)
+                .background(fiestaTile, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline)
+                    stickerSummary
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            WhatsAppPartActions(model: model, collectionID: collectionID, part: part)
+        }
+        .task(id: part.revision) {
+            if let data = await model.cover(part, in: collectionID) {
+                cover = UIImage(data: data)
+            }
+        }
+    }
+
+    private var stickerSummary: Text {
+        if let stickerRange, !stickerRange.isEmpty {
+            return Text("Stickers \(stickerRange.lowerBound + 1)–\(stickerRange.upperBound)")
+        }
+        return Text(stickerCount == 1 ? "1 sticker" : "\(stickerCount) stickers")
+    }
+}
+
+private struct WhatsAppRetryAction: View {
+    let retry: WhatsAppCatalogRetry
+    let action: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(retry.localizedDescription)
+                .font(.subheadline)
+            Button("Retry download", action: action)
+                .buttonStyle(.bordered)
+        }
+    }
+}
+
+private struct SyncStatus: View {
+    let label: String?
+    let notice: String?
+
+    var body: some View {
+        if let label {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text(label).font(.subheadline)
+                Spacer()
+            }
+            .padding(12)
+            .background(fiestaCard, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        } else if let notice {
+            Label(notice, systemImage: "checkmark.circle.fill")
+                .font(.subheadline)
+                .foregroundStyle(accentInk)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+    }
+}

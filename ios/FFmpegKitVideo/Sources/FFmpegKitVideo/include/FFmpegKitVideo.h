@@ -2,7 +2,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-@interface WussatNativeMedia : NSObject
+@interface StickerFiestaNativeMedia : NSObject
 
 + (nullable NSData *)inflateStickerGzip:(NSData *)input
     NS_SWIFT_NAME(inflateStickerGzip(_:));

@@ -1,5 +1,5 @@
 <resources>
-    <style name="WussatTheme" parent="WussatBaseTheme">
+    <style name="StickerFiestaTheme" parent="StickerFiestaBaseTheme">
         <item name="android:windowLightNavigationBar">true</item>
     </style>
 </resources>

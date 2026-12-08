@@ -13,12 +13,12 @@ struct ImportActivityAttributes: ActivityAttributes, Sendable {
     let collectionID: String
 
     var destination: URL? {
-        URL(string: "wussat://import/" + collectionID)
+        URL(string: "stickerfiesta://import/" + collectionID)
     }
 
     static func collectionID(from url: URL) -> String? {
         let path = url.pathComponents
-        guard url.scheme == "wussat", url.host == "import", path.count == 2,
+        guard url.scheme == "stickerfiesta", url.host == "import", path.count == 2,
               url.query == nil, url.fragment == nil else { return nil }
         let id = path[1]
         let entire = id.startIndex..<id.endIndex

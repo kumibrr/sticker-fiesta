@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "WussatCore",
+    name: "StickerFiestaCore",
     platforms: [.iOS(.v17), .macOS(.v13)],
-    products: [.library(name: "WussatCore", targets: ["WussatCore"])],
+    products: [.library(name: "StickerFiestaCore", targets: ["StickerFiestaCore"])],
     targets: [
-        .systemLibrary(name: "WussatZlib"),
-        .target(name: "WussatCore", dependencies: ["WussatZlib"]),
-        .testTarget(name: "WussatCoreTests", dependencies: ["WussatCore"])
+        .systemLibrary(name: "StickerFiestaZlib"),
+        .target(name: "StickerFiestaCore", dependencies: ["StickerFiestaZlib"]),
+        .testTarget(name: "StickerFiestaCoreTests", dependencies: ["StickerFiestaCore"])
     ]
 )

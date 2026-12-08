@@ -4,7 +4,7 @@
 #import <ffmpegkit/ReturnCode.h>
 #import <zlib.h>
 
-@implementation WussatNativeMedia
+@implementation StickerFiestaNativeMedia
 
 + (nullable NSData *)inflateStickerGzip:(NSData *)input {
     if (input.length == 0 || input.length > 2 * 1024 * 1024) {

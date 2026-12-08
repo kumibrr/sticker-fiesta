@@ -6,7 +6,7 @@ Sticker Fiesta’s native iOS project is in [ios/Sticker Fiesta.xcodeproj](../io
 
 Before archiving in Xcode, choose a unique reverse-DNS bundle prefix you own (for example `com.yourname.stickerfiesta`) and register these identifiers under **Certificates, Identifiers & Profiles**:
 
-1. **App Group:** Register `group.<team>.wussat.stickers` and replace `<team>` with your Apple Developer Team ID.
+1. **App Group:** Register `group.<team>.stickerfiesta.stickers` and replace `<team>` with your Apple Developer Team ID.
 2. **Main App ID:** `com.yourname.stickerfiesta` — enable **App Groups** and attach the group above.
 3. **Import Widget Extension ID:** `com.yourname.stickerfiesta.ImportWidget`
 4. **Messages Extension ID:** `com.yourname.stickerfiesta.Messages` — enable **App Groups** and attach the same group above.
@@ -18,10 +18,10 @@ The App Group lets the containing app and embedded Messages extension share publ
 For App Store Connect, open `ios/Sticker Fiesta.xcodeproj` in Xcode 26 or later and archive with the iOS 26 SDK or newer. The app deployment target remains iOS 17. [Apple SDK requirements](https://developer.apple.com/support/upcoming-requirements/requirement-20260428a/)
 
 1. Select the **Sticker Fiesta** project → **Build Settings**. Set these project-level values for **Release** and repeat them for **Debug** if you use it to test the signed builds.
-   - `WUSSAT_BUNDLE_IDENTIFIER` = `com.yourname.stickerfiesta`
-   - `WUSSAT_MESSAGES_APP_GROUP` = `group.<team>.wussat.stickers` using the exact registered identifier
-   - `WUSSAT_MESSAGES_ENTITLEMENTS` = `Shared/MessagesAppGroup.entitlements`
-   - `WUSSAT_SERVER_URL` = `https://your-sticker-fiesta-server.example.com` (optional bundled server address)
+   - `STICKER_FIESTA_BUNDLE_IDENTIFIER` = `com.yourname.stickerfiesta`
+   - `STICKER_FIESTA_MESSAGES_APP_GROUP` = `group.<team>.stickerfiesta.stickers` using the exact registered identifier
+   - `STICKER_FIESTA_MESSAGES_ENTITLEMENTS` = `Shared/MessagesAppGroup.entitlements`
+   - `STICKER_FIESTA_SERVER_URL` = `https://your-sticker-fiesta-server.example.com` (optional bundled server address)
 2. Under **Signing & Capabilities**, select your Apple Developer Team for all three targets:
    - `Sticker Fiesta`
    - `StickerFiestaImportWidget`
@@ -42,9 +42,9 @@ For App Store Connect, open `ios/Sticker Fiesta.xcodeproj` in Xcode 26 or later 
 
    ```xcconfig
    DEVELOPMENT_TEAM = YOURTEAMID
-   WUSSAT_BUNDLE_IDENTIFIER = com.yourname.stickerfiesta
-   WUSSAT_MESSAGES_APP_GROUP = group.YOURTEAMID.wussat.stickers
-   WUSSAT_MESSAGES_ENTITLEMENTS = Shared/MessagesAppGroup.entitlements
+   STICKER_FIESTA_BUNDLE_IDENTIFIER = com.yourname.stickerfiesta
+   STICKER_FIESTA_MESSAGES_APP_GROUP = group.YOURTEAMID.stickerfiesta.stickers
+   STICKER_FIESTA_MESSAGES_ENTITLEMENTS = Shared/MessagesAppGroup.entitlements
    ```
 
    Pass `--xcconfig /path/to/Release.xcconfig` to the preflight and `-xcconfig /path/to/Release.xcconfig` to `xcodebuild archive` so they use the same settings. The finished-archive check reads the archive's embedded settings and signatures.
@@ -84,4 +84,4 @@ When submitting for public App Store review:
 - **App Privacy questionnaire.** Base your answers on the data practices of the submitted build and any bundled service. Review how that service handles Telegram account details and uploaded packs. [Apple’s App Privacy disclosure guidance](https://developer.apple.com/app-store/app-privacy-details/)
 - **Demo and review notes (Guideline 2.1).** Attach or link the original [Fiesta Tickets demo pack](../assets/release-demo/Fiesta-Tickets.stickerfiesta) and tell reviewers to open it from Files. For Telegram sync, keep a review server and its bot running, provide the HTTPS server address and a sample set link in **App Review Information → Notes**, and include the **Settings → Connect with Telegram → Start → return to Sticker Fiesta** steps. Ensure the review path is accessible if your bot restricts sign-in.
 - **Third-party trademarks (Guideline 5.2):** Frame screenshots and description around managing and importing your own or authorized sticker packs ("Compatible with WhatsApp and Telegram", rather than implying affiliation with Meta or Telegram).
-- **FFmpegKit / Open-source notices:** Third-party notices are already bundled in [ios/Wussat/Licenses/Third-Party-Notices.txt](../ios/Wussat/Licenses/Third-Party-Notices.txt) and [ios/FFmpegKitVideo/NOTICE.md](../ios/FFmpegKitVideo/NOTICE.md).
+- **FFmpegKit / Open-source notices:** Third-party notices are already bundled in [ios/StickerFiesta/Licenses/Third-Party-Notices.txt](../ios/StickerFiesta/Licenses/Third-Party-Notices.txt) and [ios/FFmpegKitVideo/NOTICE.md](../ios/FFmpegKitVideo/NOTICE.md).

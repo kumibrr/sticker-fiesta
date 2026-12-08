@@ -31,12 +31,12 @@ class ReleaseSettingsTests(unittest.TestCase):
                 "SDK_NAME": "iphoneos26.0",
                 "SRCROOT": str(IOS_DIR),
             }
-        for target, source in ((APP, "Wussat"), (MESSAGES, "WussatMessages")):
+        for target, source in ((APP, "StickerFiesta"), (MESSAGES, "StickerFiestaMessages")):
             self.settings[target].update({
                 "CODE_SIGN_ENTITLEMENTS": "Shared/MessagesAppGroup.entitlements",
                 "INFOPLIST_FILE": f"{source}/Info.plist",
                 "INFOPLIST_EXPAND_BUILD_SETTINGS": "YES",
-                "WUSSAT_MESSAGES_APP_GROUP": GROUP,
+                "STICKER_FIESTA_MESSAGES_APP_GROUP": GROUP,
             })
 
     def check(self):
@@ -86,7 +86,7 @@ class ReleaseSettingsTests(unittest.TestCase):
     def test_unconfigured_release_reports_signing_and_app_group(self):
         for values in self.settings.values():
             values.pop("DEVELOPMENT_TEAM")
-            values.pop("WUSSAT_MESSAGES_APP_GROUP", None)
+            values.pop("STICKER_FIESTA_MESSAGES_APP_GROUP", None)
         errors = self.check()
         self.assertEqual(len(errors), 5)
         self.assertEqual(sum("development team" in error for error in errors), 3)
@@ -142,7 +142,7 @@ class ReleaseArchiveTests(unittest.TestCase):
                 "DTSDKName": "iphoneos26.0",
             }
             if bundle == self.app:
-                info = plistlib.loads((IOS_DIR / "Wussat/Info.plist").read_bytes()) | info
+                info = plistlib.loads((IOS_DIR / "StickerFiesta/Info.plist").read_bytes()) | info
             else:
                 info["NSExtension"] = {"NSExtensionPointIdentifier": (
                     "com.apple.widgetkit-extension" if bundle == self.widget else "com.apple.message-payload-provider"
@@ -154,7 +154,7 @@ class ReleaseArchiveTests(unittest.TestCase):
             self.entitlements[bundle] = entitlements
             (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
         self.manifest = self.app / "PrivacyInfo.xcprivacy"
-        self.manifest.write_bytes((IOS_DIR / "Wussat/PrivacyInfo.xcprivacy").read_bytes())
+        self.manifest.write_bytes((IOS_DIR / "StickerFiesta/PrivacyInfo.xcprivacy").read_bytes())
         self.policy = self.app / "PrivacyPolicy.html"
         self.policy.write_bytes((IOS_DIR.parent / "assets/privacy/PrivacyPolicy.html").read_bytes())
         self.signature_valid = True
@@ -191,11 +191,11 @@ class ReleaseArchiveTests(unittest.TestCase):
         self.change_info(
             self.app,
             CFBundleDocumentTypes=[
-                {"LSItemContentTypes": ["dev.wussat.stickers.pack"]},
+                {"LSItemContentTypes": ["dev.stickerfiesta.stickers.pack"]},
                 {"LSItemContentTypes": ["public.zip-archive"], "CFBundleTypeRole": "Viewer", "LSHandlerRank": "Alternate"},
             ],
             UTExportedTypeDeclarations=[{
-                "UTTypeIdentifier": "dev.wussat.stickers.pack",
+                "UTTypeIdentifier": "dev.stickerfiesta.stickers.pack",
                 "UTTypeTagSpecification": {"public.filename-extension": "zip"},
             }],
         )
@@ -253,7 +253,7 @@ class ReleaseArchiveTests(unittest.TestCase):
     def test_rejects_signed_app_group_mismatch_and_unresolved_group(self):
         self.entitlements[self.messages]["com.apple.security.application-groups"] = ["group.example.other"]
         self.assertIn("signed App Group", "\n".join(self.check()))
-        self.change_info(self.app, **{GROUP_KEY: "$(WUSSAT_MESSAGES_APP_GROUP)"})
+        self.change_info(self.app, **{GROUP_KEY: "$(STICKER_FIESTA_MESSAGES_APP_GROUP)"})
         self.assertIn(GROUP_KEY, "\n".join(self.check()))
 
     def test_rejects_inconsistent_signing_team_and_failed_verification(self):

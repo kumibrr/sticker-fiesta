@@ -37,7 +37,7 @@ SERVER_FILES = {
 }
 IOS_ROOTS = {
     "Core", "FFmpegKitVideo", "Shared", "Sticker Fiesta.xcodeproj",
-    "Wussat", "WussatImportWidget", "WussatMessages",
+    "StickerFiesta", "StickerFiestaImportWidget", "StickerFiestaMessages",
 }
 IOS_SUFFIXES = {
     ".entitlements", ".h", ".json", ".m", ".md", ".modulemap", ".pbxproj",
