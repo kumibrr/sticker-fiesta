@@ -1,15 +1,13 @@
 {
   "images": [
     {
-      "filename": "BrandDiscord.svg",
-      "idiom": "universal"
+      "filename": "BrandDiscord.png",
+      "idiom": "universal",
+      "scale": "3x"
     }
   ],
   "info": {
     "author": "xcode",
     "version": 1
-  },
-  "properties": {
-    "preserves-vector-representation": true
   }
 }
