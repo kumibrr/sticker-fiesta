@@ -145,3 +145,43 @@ test("JWT and Api-Key helpers validate signatures and expiration", () => {
   assert.equal(verifyApiKey("Api-Key abc123", ["abc123"]), true);
   assert.equal(verifyApiKey("Api-Key wrong", ["abc123"]), false);
 });
+
+test("public server supports Telegram webhook delivery and login start without long-polling", async () => {
+  const received: unknown[] = [];
+  const srv = await startPublicServer(
+    { rateLimitMax: 20 },
+    {
+      telegramWebhookSecret: "wh-secret-123",
+      telegramBot: {
+        handleUpdate: async (update: unknown) => {
+          received.push(update);
+        },
+      },
+      fetchBotUsername: async () => "StickerFiestaBot",
+    },
+  );
+  try {
+    const bad = await fetch(`${srv.baseUrl}/api/telegram/webhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "wrong" },
+      body: JSON.stringify({ update_id: 1 }),
+    });
+    assert.equal(bad.status, 401);
+
+    const ok = await fetch(`${srv.baseUrl}/api/telegram/webhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "wh-secret-123" },
+      body: JSON.stringify({ update_id: 42 }),
+    });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(received, [{ update_id: 42 }]);
+
+    const loginStart = await fetch(`${srv.baseUrl}/api/auth/telegram/start`, { method: "POST" });
+    assert.equal(loginStart.status, 200);
+    const body = (await loginStart.json()) as { bot_username: string; nonce: string };
+    assert.equal(body.bot_username, "StickerFiestaBot");
+    assert.ok(body.nonce.length >= 16);
+  } finally {
+    await srv.close();
+  }
+});

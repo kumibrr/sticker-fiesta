@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { createWriteStream, existsSync } from "node:fs";
 import { mkdtemp, open, readFile, rm } from "node:fs/promises";
@@ -2141,6 +2142,8 @@ export interface WebServerDeps {
   requireAuth?: boolean;
   publicConfig?: Partial<PublicServerConfig>;
   verifyTurnstile?: TurnstileVerifier;
+  telegramBot?: Pick<StickerFiestaBot, "handleUpdate">;
+  telegramWebhookSecret?: string;
   syncIntervalMinutes?: number;
   fetchBotUsername?: () => Promise<string>;
   fetchStickerSet?: (name: string) => Promise<RawTelegramStickerSet>;
@@ -2177,7 +2180,7 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
   if (path === "/api/info" && (method === "GET" || method === "HEAD")) {
     return json(200, buildInstanceInfo(publicConfig));
   }
-  if (publicConfig.publicMode && path.startsWith("/api/") && path !== "/api/health" && path !== "/api/ready" && path !== "/api/info") {
+  if (publicConfig.publicMode && path.startsWith("/api/") && path !== "/api/health" && path !== "/api/ready" && path !== "/api/info" && path !== "/api/telegram/webhook") {
     const clientIp = extractClientIp(request, publicConfig.trustProxy);
     const isSessionEndpoint = path === "/api/session";
     const bucket = isSessionEndpoint ? `session:${clientIp}` : `api:${clientIp}`;
@@ -2345,8 +2348,26 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
   }
 
   if (method === "POST") {
+    if (path === "/api/telegram/webhook") {
+      const secret = (deps.telegramWebhookSecret ?? process.env.TELEGRAM_WEBHOOK_SECRET ?? "").trim();
+      if (!deps.telegramBot || !secret) {
+        return json(404, { error: "Telegram webhook is not enabled on this instance." });
+      }
+      const provided = typeof request.headers["x-telegram-bot-api-secret-token"] === "string"
+        ? request.headers["x-telegram-bot-api-secret-token"].trim()
+        : "";
+      const a = Buffer.from(provided);
+      const b = Buffer.from(secret);
+      if (a.length !== b.length || !timingSafeEqual(a, b)) {
+        return json(401, { error: "Invalid Telegram webhook secret token." });
+      }
+      const update = await readJson(request);
+      await deps.telegramBot.handleUpdate(update as Parameters<StickerFiestaBot["handleUpdate"]>[0]);
+      return json(200, { ok: true });
+    }
     if (path === "/api/auth/telegram/start") {
-      if (!store.hasRecentTelegramPoll()) {
+      const webhookActive = Boolean(deps.telegramBot && (deps.telegramWebhookSecret ?? process.env.TELEGRAM_WEBHOOK_SECRET ?? "").trim());
+      if (!webhookActive && !store.hasRecentTelegramPoll()) {
         return json(503, { error: "Telegram sign-in requires an active bot. Run sticker-fiesta serve or start sticker-fiesta telegram-bot with the same data directory." });
       }
       const botUsername = await resolveBotUsername(store, deps);
@@ -2534,13 +2555,22 @@ export async function serveWebApp(dataDir: string, {
   host?: string; port?: number; syncIntervalMinutes?: number; withTelegramBot?: boolean; allowedUsersRaw?: string;
   requireAuth?: boolean;
 } = {}): Promise<number> {
-  const client = withTelegramBot ? new TelegramBotClient(getTelegramToken()) : null;
+  const webhookSecret = (process.env.TELEGRAM_WEBHOOK_SECRET ?? "").trim();
+  const useWebhook = Boolean(webhookSecret && process.env.TELEGRAM_BOT_TOKEN?.trim());
+  const client = (withTelegramBot || useWebhook) ? new TelegramBotClient(getTelegramToken()) : null;
   const allowedUsers = client ? parseAllowedUsers(allowedUsersRaw ?? process.env.TELEGRAM_ALLOWED_USERS) : undefined;
   const store = new FiestaStore(dataDir);
+  const webhookBot = (useWebhook && client) ? new StickerFiestaBot(store, client, { allowedUsers }) : undefined;
   const controller = new AbortController();
   const { signal } = controller;
   const shutdown = onShutdown(controller);
-  const server = createWebServer(store, { host, requireAuth: requireAuth ?? withTelegramBot, syncIntervalMinutes });
+  const server = createWebServer(store, {
+    host,
+    requireAuth: requireAuth ?? withTelegramBot,
+    syncIntervalMinutes,
+    telegramBot: webhookBot,
+    telegramWebhookSecret: useWebhook ? webhookSecret : undefined,
+  });
   const background: Promise<void>[] = [];
   try {
     server.listen(port, host);
@@ -2559,10 +2589,26 @@ export async function serveWebApp(dataDir: string, {
         if (!signal.aborted) console.warn("Could not read Telegram bot username on startup.");
       }
       if (signal.aborted) return shutdown.exitCode();
-      background.push(startBotLoop(new StickerFiestaBot(store, client, { allowedUsers }), {
-        signal, checkIntervalMinutes: syncIntervalMinutes || 60,
-      }));
-      console.log("Sticker Fiesta Telegram bot polling active.");
+      if (useWebhook) {
+        const apiUrl = (process.env.API_URL ?? process.env.STICKER_FIESTA_URL ?? "").trim().replace(/\/+$/, "");
+        if (apiUrl) {
+          try {
+            await client.call("setWebhook", {
+              method: "POST",
+              payload: { url: `${apiUrl}/api/telegram/webhook`, secret_token: webhookSecret },
+              signal,
+            });
+            console.log(`Sticker Fiesta Telegram webhook registered at ${apiUrl}/api/telegram/webhook`);
+          } catch {
+            if (!signal.aborted) console.warn("Could not register Telegram webhook on startup.");
+          }
+        }
+      } else {
+        background.push(startBotLoop(new StickerFiestaBot(store, client, { allowedUsers }), {
+          signal, checkIntervalMinutes: syncIntervalMinutes || 60,
+        }));
+        console.log("Sticker Fiesta Telegram bot polling active.");
+      }
     }
     background.push(runSyncLoop(async () => {
       for (const item of store.listTracked()) {
