@@ -5,7 +5,7 @@
 #   fly secrets set API_KEYS=... TURNSTILE_SECRET=... JWT_SECRET=...
 
 app = "sticker-fiesta-api"
-primary_region = "iad"
+primary_region = "cdg"
 
 [build]
   dockerfile = "deploy/Dockerfile"
