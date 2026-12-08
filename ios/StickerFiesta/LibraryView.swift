@@ -1472,7 +1472,6 @@ private struct WhatsAppPartsSection: View {
     @ObservedObject var model: LibraryModel
     let collection: StickerCollection
 
-    @State private var showConfetti = false
     private var isMultipart: Bool { collection.parts.count > 1 }
 
     var body: some View {
@@ -1482,7 +1481,6 @@ private struct WhatsAppPartsSection: View {
                 let added = collection.confirmedStickerCount
                 let total = max(1, collection.stickerCount)
                 let progress = min(max(Double(added) / Double(total), 0), 1)
-                let complete = added >= collection.stickerCount && collection.stickerCount > 0
                 VStack(alignment: .leading, spacing: 8) {
                     Text("\(added) of \(collection.stickerCount) stickers added")
                         .font(.subheadline.weight(.medium))
@@ -1490,42 +1488,24 @@ private struct WhatsAppPartsSection: View {
                         .contentTransition(.numericText())
                         .animation(.easeInOut(duration: 0.25), value: added)
 
-                    ZStack(alignment: .trailing) {
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule()
-                                    .fill(Color.green.opacity(0.2))
-                                    .frame(height: 8)
-                                Capsule()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [accentInk, .green],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.green.opacity(0.2))
+                                .frame(height: 8)
+                            Capsule()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [accentInk, .green],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
                                     )
-                                    .frame(width: max(8, geo.size.width * progress), height: 8)
-                                    .animation(.easeInOut(duration: 0.35), value: progress)
-                            }
-                        }
-                        .frame(height: 8)
-
-                        if showConfetti {
-                            ProgressConfettiBurst()
-                                .offset(x: 4)
+                                )
+                                .frame(width: max(8, geo.size.width * progress), height: 8)
+                                .animation(.easeInOut(duration: 0.35), value: progress)
                         }
                     }
-                    .onChange(of: complete) { wasComplete, isNowComplete in
-                        if !wasComplete && isNowComplete {
-                            showConfetti = true
-                            Task {
-                                try? await Task.sleep(for: .seconds(1.6))
-                                showConfetti = false
-                            }
-                        } else if !isNowComplete {
-                            showConfetti = false
-                        }
-                    }
+                    .frame(height: 8)
                 }
                 .padding(.vertical, 4)
                 .id(Self.progressRowID)
@@ -1554,12 +1534,12 @@ private struct WhatsAppPartStatusControl: View {
     let part: StickerPack
 
     var body: some View {
-        HStack(spacing: 10) {
-            Spacer(minLength: 0)
+        HStack(spacing: 8) {
             if part.confirmed {
-                Label("Added", systemImage: "checkmark.circle.fill")
-                    .font(.subheadline.weight(.semibold))
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title3)
                     .foregroundStyle(.green)
+                    .accessibilityLabel("Added")
                 Button("Undo") {
                     Task { await model.setImportConfirmation(part, in: collectionID, confirmed: false) }
                 }
@@ -1574,10 +1554,6 @@ private struct WhatsAppPartStatusControl: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .accessibilityHint(part.title)
-            } else {
-                Text("Not added yet")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
             }
         }
         .frame(height: 34, alignment: .trailing)
@@ -1586,70 +1562,90 @@ private struct WhatsAppPartStatusControl: View {
     }
 }
 
-private struct ProgressConfettiBurst: View {
-    @State private var exploded = false
+private struct FullScreenConfettiView: UIViewRepresentable {
+    let trigger: Int
 
-    private struct Piece: Identifiable {
-        let id: Int
-        let dx: CGFloat
-        let dy: CGFloat
-        let rotation: Double
-        let color: Color
-        let width: CGFloat
-        let height: CGFloat
-        let isCircle: Bool
+    func makeUIView(context: Context) -> ConfettiEmitterUIView {
+        ConfettiEmitterUIView()
     }
 
-    private let pieces: [Piece] = {
-        let palette: [Color] = [
-            Color(red: 0.486, green: 0.227, blue: 0.929),
-            Color(red: 1.0, green: 0.78, blue: 0.16),
-            Color(red: 0.96, green: 0.34, blue: 0.56),
-            Color(red: 0.16, green: 0.78, blue: 0.48),
-            Color(red: 0.18, green: 0.66, blue: 0.98),
-            Color(red: 1.0, green: 0.50, blue: 0.18),
-        ]
-        return (0..<28).map { i in
-            let angle = (Double(i) / 28.0) * Double.pi * 2.0
-            let spread = CGFloat(90 + (i % 5) * 48)
-            let dx = -abs(cos(angle)) * spread * 1.15 + CGFloat((i % 3) - 1) * 35
-            let dy = sin(angle) * spread * 1.1 + CGFloat((i % 4) * 28)
-            return Piece(
-                id: i,
-                dx: dx,
-                dy: dy,
-                rotation: Double((i * 73) % 360),
-                color: palette[i % palette.count],
-                width: CGFloat(6 + (i % 4) * 2),
-                height: CGFloat(5 + ((i + 1) % 3) * 3),
-                isCircle: i % 3 == 0
-            )
+    func updateUIView(_ uiView: ConfettiEmitterUIView, context: Context) {
+        if trigger > 0 && context.coordinator.lastTrigger != trigger {
+            context.coordinator.lastTrigger = trigger
+            uiView.fire()
         }
-    }()
+    }
 
-    var body: some View {
-        ZStack {
-            ForEach(pieces) { p in
-                Group {
-                    if p.isCircle {
-                        Circle().fill(p.color)
-                    } else {
-                        RoundedRectangle(cornerRadius: 2).fill(p.color)
-                    }
-                }
-                .frame(width: p.width, height: p.height)
-                .rotationEffect(.degrees(exploded ? p.rotation : 0))
-                .offset(x: exploded ? p.dx : 0, y: exploded ? p.dy : 0)
-                .opacity(exploded ? 0 : 1)
-                .scaleEffect(exploded ? 1.1 : 0.2)
-            }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator {
+        var lastTrigger = 0
+    }
+}
+
+private final class ConfettiEmitterUIView: UIView {
+    private let emitter = CAEmitterLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        emitter.emitterShape = .point
+        emitter.birthRate = 0
+        layer.addSublayer(emitter)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        emitter.frame = bounds
+        emitter.emitterPosition = CGPoint(x: bounds.width - 36, y: 155)
+    }
+
+    func fire() {
+        let colors: [UIColor] = [
+            UIColor(red: 0.486, green: 0.227, blue: 0.929, alpha: 1),
+            UIColor(red: 1.0, green: 0.78, blue: 0.16, alpha: 1),
+            UIColor(red: 0.96, green: 0.34, blue: 0.56, alpha: 1),
+            UIColor(red: 0.16, green: 0.78, blue: 0.48, alpha: 1),
+            UIColor(red: 0.18, green: 0.66, blue: 0.98, alpha: 1),
+            UIColor(red: 1.0, green: 0.50, blue: 0.18, alpha: 1),
+        ]
+        // Top-left at 30 degrees above horizontal: pi + pi/6 (in CoreAnimation y-down coords, -5*pi/6)
+        let baseAngle = -5.0 * CGFloat.pi / 6.0
+        emitter.emitterCells = colors.map { color in
+            let cell = CAEmitterCell()
+            cell.birthRate = 28
+            cell.lifetime = 2.4
+            cell.lifetimeRange = 0.6
+            cell.velocity = 440
+            cell.velocityRange = 180
+            cell.emissionLongitude = baseAngle
+            cell.emissionRange = CGFloat.pi / 3.0
+            cell.yAcceleration = 420
+            cell.xAcceleration = -40
+            cell.spin = 4.0
+            cell.spinRange = 6.0
+            cell.scale = 0.85
+            cell.scaleRange = 0.45
+            cell.alphaSpeed = -0.35
+            cell.color = color.cgColor
+            cell.contents = Self.confettiImage().cgImage
+            return cell
         }
-        .frame(width: 1, height: 1)
-        .allowsHitTesting(false)
-        .onAppear {
-            withAnimation(.easeOut(duration: 1.35)) {
-                exploded = true
-            }
+        emitter.beginTime = CACurrentMediaTime()
+        emitter.birthRate = 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self] in
+            self?.emitter.birthRate = 0
+        }
+    }
+
+    private static func confettiImage() -> UIImage {
+        let size = CGSize(width: 10, height: 6)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            UIColor.white.setFill()
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 1.5).fill()
         }
     }
 }
@@ -1722,9 +1718,15 @@ private struct PackProviderDetailView: View {
     @ObservedObject var model: LibraryModel
     let collectionID: String
     let provider: String
+    @State private var confettiTrigger = 0
 
     private var collection: StickerCollection? {
         model.collections.first { $0.id == collectionID }
+    }
+
+    private var isWhatsAppComplete: Bool {
+        guard let collection, provider == "whatsapp", collection.stickerCount > 0 else { return false }
+        return collection.confirmedStickerCount >= collection.stickerCount
     }
 
     var body: some View {
@@ -1763,6 +1765,16 @@ private struct PackProviderDetailView: View {
                 .listStyle(.insetGrouped)
                 .navigationTitle(provider == "whatsapp" ? "WhatsApp" : "Apple Messages")
                 .navigationBarTitleDisplayMode(.inline)
+                .overlay {
+                    FullScreenConfettiView(trigger: confettiTrigger)
+                        .allowsHitTesting(false)
+                        .ignoresSafeArea()
+                }
+                .onChange(of: isWhatsAppComplete) { wasComplete, isNowComplete in
+                    if !wasComplete && isNowComplete {
+                        confettiTrigger += 1
+                    }
+                }
             } else {
                 ContentUnavailableView("Pack Unavailable", systemImage: "sparkles.rectangle.stack")
             }
@@ -2102,8 +2114,7 @@ private struct PackRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            WhatsAppPartStatusControl(model: model, collectionID: collectionID, part: part)
-            HStack(spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
                 Group {
                     if let cover {
                         Image(uiImage: cover)
@@ -2125,6 +2136,10 @@ private struct PackRow: View {
                         .foregroundStyle(.secondary)
                 }
                 .accessibilityElement(children: .combine)
+
+                Spacer(minLength: 8)
+
+                WhatsAppPartStatusControl(model: model, collectionID: collectionID, part: part)
             }
             WhatsAppPartActions(model: model, collectionID: collectionID, part: part)
         }
