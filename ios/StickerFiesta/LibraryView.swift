@@ -88,6 +88,7 @@ private enum LibraryDestination: Hashable {
     case collection(String)
     case stickers(String)
     case whatsAppImport(String)
+    case providerDetail(String, String)
 }
 
 @MainActor
@@ -137,6 +138,8 @@ struct LibraryView: View {
                     StickerGallery(model: model, id: id)
                 case .whatsAppImport(let id):
                     WhatsAppImportView(model: model, collectionID: id)
+                case .providerDetail(let id, let provider):
+                    PackProviderDetailView(model: model, collectionID: id, provider: provider)
                 }
             }
             .toolbar {
@@ -474,29 +477,7 @@ private struct GalleryPackCard: View {
                 }
                 .buttonStyle(.plain)
 
-                Menu {
-                    Button("Send to provider…", systemImage: "paperplane", action: openSend)
-                    Button("View details", systemImage: "rectangle.grid.2x2", action: openDetail)
-                    if !collection.isFileImport {
-                        Button("Sync now", systemImage: "arrow.clockwise") {
-                            Task { await model.sync(collection.id) }
-                        }
-                        .disabled(!model.connected)
-                    }
-                    Button(collection.isFileImport ? "Remove pack" : "Stop tracking",
-                           systemImage: "trash", role: .destructive) {
-                        confirmingRemoval = true
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle.fill")
-                        .font(.title3)
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(.primary.opacity(0.75))
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Options for \(collection.title)")
-                .disabled(model.working)
+                SourceAppBadge(provider: collection.providerLabel)
             }
 
             if !previews.isEmpty {
@@ -1576,12 +1557,91 @@ private struct WhatsAppPartActions: View {
 }
 
 @MainActor
+private struct SourceAppBadge: View {
+    let provider: String
+
+    private var meta: (icon: String, color: Color) {
+        let lower = provider.lowercased()
+        if lower.contains("telegram") { return ("paperplane.fill", Color(red: 0.14, green: 0.62, blue: 0.92)) }
+        if lower.contains("whatsapp") { return ("message.fill", Color(red: 0.15, green: 0.72, blue: 0.38)) }
+        if lower.contains("signal") { return ("bubble.left.and.bubble.right.fill", Color(red: 0.23, green: 0.46, blue: 0.94)) }
+        if lower.contains("discord") { return ("gamecontroller.fill", Color(red: 0.35, green: 0.40, blue: 0.95)) }
+        if lower.contains("messages") { return ("message.badge.filled.fill", Color(red: 0.20, green: 0.78, blue: 0.35)) }
+        return ("folder.fill", Color(red: 0.90, green: 0.62, blue: 0.14))
+    }
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(meta.color.opacity(0.16))
+                .frame(width: 30, height: 30)
+            Image(systemName: meta.icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(meta.color)
+        }
+        .accessibilityLabel("Source: \(provider)")
+    }
+}
+
+private struct PackProviderDetailView: View {
+    @ObservedObject var model: LibraryModel
+    let collectionID: String
+    let provider: String
+
+    private var collection: StickerCollection? {
+        model.collections.first { $0.id == collectionID }
+    }
+
+    var body: some View {
+        Group {
+            if let collection {
+                List {
+                    if provider == "whatsapp" {
+                        if collection.retiredParts {
+                            Section {
+                                Text("Older sticker parts were replaced. Remove them in WhatsApp if they are still listed.")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if !collection.parts.isEmpty {
+                            WhatsAppPartsSection(model: model, collection: collection)
+                        }
+                        Section("About WhatsApp") {
+                            Text("WhatsApp limits each sticker pack to 30 stickers, so larger packs are split into numbered parts.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if provider == "messages" {
+                        Section("Apple Messages") {
+                            Button {
+                                Task { await model.addToMessages(collection.id) }
+                            } label: {
+                                Label("Add or update in Messages", systemImage: "message.badge.filled.fill")
+                            }
+                            .disabled(model.working)
+                            Text("Stickers appear directly in the Sticker Fiesta drawer inside Apple Messages.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .listStyle(.insetGrouped)
+                .navigationTitle(provider == "whatsapp" ? "WhatsApp" : "Apple Messages")
+                .navigationBarTitleDisplayMode(.inline)
+            } else {
+                ContentUnavailableView("Pack Unavailable", systemImage: "sparkles.rectangle.stack")
+            }
+        }
+    }
+}
+
 private struct CollectionView: View {
     @ObservedObject var model: LibraryModel
     let id: String
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingRemoval = false
     @State private var showingSend = false
+    @State private var coverImage: UIImage?
 
     private var collection: StickerCollection? {
         model.collections.first { $0.id == id }
@@ -1592,23 +1652,69 @@ private struct CollectionView: View {
             if let collection {
                 List {
                     Section {
-                        Text(collection.title)
-                            .font(.title2.weight(.semibold))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityAddTraits(.isHeader)
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(alignment: .center, spacing: 14) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                        .fill(fiestaTile)
+                                        .frame(width: 78, height: 78)
+                                    if let coverImage {
+                                        Image(uiImage: coverImage)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(width: 64, height: 64)
+                                    } else {
+                                        Image(systemName: "sparkles.rectangle.stack")
+                                            .font(.title2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(collection.title)
+                                        .font(.title2.weight(.bold))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .accessibilityAddTraits(.isHeader)
+                                    Text(collection.providerLabel)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+
+                            Divider()
+
+                            HStack(spacing: 0) {
+                                metadataColumn(
+                                    heading: "UPDATED",
+                                    value: collection.lastChecked.map { $0.formatted(date: .abbreviated, time: .omitted) } ?? "—",
+                                    footnote: collection.lastChecked.map { $0.formatted(date: .omitted, time: .shortened) } ?? "Not synced"
+                                )
+                                Divider().frame(height: 44)
+                                VStack(spacing: 4) {
+                                    Text("SOURCE")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    SourceAppBadge(provider: collection.providerLabel)
+                                    Text(collection.providerLabel)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                                Divider().frame(height: 44)
+                                metadataColumn(
+                                    heading: "STICKERS",
+                                    value: "\(collection.stickerCount)",
+                                    footnote: collection.stickerCount == 1 ? "Sticker" : "Stickers"
+                                )
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .padding(.vertical, 4)
+
                         SyncStatus(label: model.syncLabel, notice: model.notice)
                         if let error = collection.lastError, !error.isEmpty {
                             Text(error).foregroundStyle(.red)
                         }
-                        if collection.retiredParts {
-                            Text("Older sticker parts were replaced. Remove them in WhatsApp if they are still listed.")
-                                .foregroundStyle(.secondary)
-                        }
-                        if let checked = collection.lastChecked {
-                            LabeledContent("Updated", value: checked.formatted(date: .abbreviated, time: .shortened))
-                        }
-                        LabeledContent("Source", value: collection.providerLabel)
-                        LabeledContent("Stickers", value: "\(collection.stickerCount)")
                         if !collection.parts.isEmpty {
                             NavigationLink(value: LibraryDestination.stickers(id)) {
                                 Label("View stickers", systemImage: "square.grid.3x3")
@@ -1625,21 +1731,36 @@ private struct CollectionView: View {
                             }
                             .disabled(model.working)
 
-                            if model.supportsMessages {
-                                Button {
-                                    Task { await model.addToMessages(collection.id) }
-                                } label: {
-                                    Label("Add to Messages", systemImage: "message.badge.filled.fill")
+                            NavigationLink(value: LibraryDestination.providerDetail(id, "whatsapp")) {
+                                HStack(spacing: 12) {
+                                    SourceAppBadge(provider: "WhatsApp")
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("WhatsApp")
+                                            .font(.body)
+                                        Text(whatsAppSummary(collection))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
-                                .disabled(model.working)
+                            }
+
+                            if model.supportsMessages {
+                                NavigationLink(value: LibraryDestination.providerDetail(id, "messages")) {
+                                    HStack(spacing: 12) {
+                                        SourceAppBadge(provider: "Messages")
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("Apple Messages")
+                                                .font(.body)
+                                            Text("Sticker drawer")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
                             }
                         } header: {
-                            Text("Send Pack")
+                            Text("Providers")
                         }
-                    }
-
-                    if !collection.parts.isEmpty {
-                        WhatsAppPartsSection(model: model, collection: collection)
                     }
 
                     Section {
@@ -1649,16 +1770,25 @@ private struct CollectionView: View {
                             }
                             .disabled(model.working || !model.connected)
                         }
-                        Button(collection.isFileImport ? "Remove pack" : "Stop tracking",
-                               systemImage: "trash", role: .destructive) {
+                        Button(role: .destructive) {
                             confirmingRemoval = true
+                        } label: {
+                            Label(collection.isFileImport ? "Remove pack" : "Stop tracking", systemImage: "trash")
+                                .foregroundStyle(.red)
                         }
+                        .tint(.red)
                         .disabled(model.working)
                     }
                 }
                 .listStyle(.insetGrouped)
-                .navigationTitle("Pack details")
+                .navigationTitle(collection.title)
                 .navigationBarTitleDisplayMode(.inline)
+                .task(id: collection.id) {
+                    if let first = (try? await model.gallerySources(in: collection.id))?.stickers.first,
+                       let cg = await StickerThumbnailLoader.shared.read(first.url) {
+                        coverImage = UIImage(cgImage: cg)
+                    }
+                }
                 .sheet(isPresented: $showingSend) {
                     SendToProviderSheet(model: model, collection: collection)
                 }
@@ -1681,6 +1811,30 @@ private struct CollectionView: View {
             }
         }
     }
+
+    private func metadataColumn(heading: String, value: String, footnote: String) -> some View {
+        VStack(spacing: 4) {
+            Text(heading)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.headline.weight(.bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Text(footnote)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func whatsAppSummary(_ collection: StickerCollection) -> String {
+        let total = collection.parts.count
+        let added = collection.parts.filter { $0.exportedRevision == $0.revision }.count
+        if total <= 1 { return added == 1 ? "Added to WhatsApp" : "Ready to add" }
+        return "\(added) of \(total) parts added"
+    }
 }
 
 @MainActor
@@ -1688,7 +1842,6 @@ private struct StickerGallery: View {
     @ObservedObject var model: LibraryModel
     let id: String
     @State private var sources: (stickers: [StickerSource], partRanges: [Range<Int>])?
-    @State private var selectedPart: Int?
 
     private struct Revision: Equatable {
         let stickerCount: Int
@@ -1705,9 +1858,6 @@ private struct StickerGallery: View {
                     .task(id: Revision(stickerCount: collection.stickerCount, parts: collection.parts.map(\.revision))) {
                         let updated = (try? await model.gallerySources(in: id)) ?? (stickers: [], partRanges: [])
                         guard !Task.isCancelled else { return }
-                        if let selectedPart, !selectableParts(in: updated.partRanges).contains(selectedPart) {
-                            self.selectedPart = nil
-                        }
                         sources = updated
                     }
             } else {
@@ -1721,27 +1871,18 @@ private struct StickerGallery: View {
     private var gallery: some View {
         if let sources, !sources.stickers.isEmpty {
             let stickers = sources.stickers
-            let partRanges = sources.partRanges
-            let parts = selectableParts(in: partRanges)
-            let visible = selectedPart.map { partRanges[$0] } ?? stickers.indices
-            VStack(spacing: 0) {
-                if !parts.isEmpty {
-                    partPicker(parts, ranges: partRanges)
-                }
-                ScrollView {
-                    LazyVGrid(columns: columns, spacing: 10) {
-                        ForEach(visible, id: \.self) { index in
-                            let sticker = stickers[index]
-                            StickerThumbnail(sticker: sticker)
-                                .accessibilityLabel("Sticker \(index + 1) of \(stickers.count)")
-                                .accessibilityValue(sticker.emojis.joined(separator: " "))
-                        }
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(stickers.indices, id: \.self) { index in
+                        let sticker = stickers[index]
+                        StickerThumbnail(sticker: sticker)
+                            .accessibilityLabel("Sticker \(index + 1) of \(stickers.count)")
+                            .accessibilityValue(sticker.emojis.joined(separator: " "))
                     }
-                    .padding()
-                    .frame(maxWidth: 640)
-                    .frame(maxWidth: .infinity)
                 }
-                .id(selectedPart)
+                .padding()
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
             }
             .background(fiestaCanvas)
         } else if sources != nil {
@@ -1749,39 +1890,6 @@ private struct StickerGallery: View {
         } else {
             ProgressView("Loading stickers…")
         }
-    }
-
-    private func selectableParts(in ranges: [Range<Int>]) -> [Int] {
-        let parts = ranges.indices.filter { !ranges[$0].isEmpty }
-        return parts.count > 1 ? parts : []
-    }
-
-    private func partPicker(_ parts: [Int], ranges: [Range<Int>]) -> some View {
-        let selection = selectedPart.map { partTitle($0, range: ranges[$0]) } ?? Text("All stickers")
-        return Menu {
-            Picker("Sticker part", selection: $selectedPart) {
-                Text("All stickers").tag(nil as Int?)
-                ForEach(parts, id: \.self) { part in
-                    partTitle(part, range: ranges[part]).tag(part as Int?)
-                }
-            }
-        } label: {
-            HStack {
-                selection
-                Image(systemName: "chevron.up.chevron.down")
-                    .imageScale(.small)
-            }
-            .font(.subheadline.weight(.semibold))
-            .frame(minHeight: 44)
-        }
-        .accessibilityLabel("Sticker part")
-        .accessibilityValue(selection)
-        .accessibilityIdentifier("gallery.partPicker")
-        .padding(.horizontal)
-    }
-
-    private func partTitle(_ index: Int, range: Range<Int>) -> Text {
-        Text("Part \(index + 1) · Stickers \(range.lowerBound + 1)–\(range.upperBound)")
     }
 }
 
@@ -1793,10 +1901,26 @@ private struct StickerThumbnail: View {
     var body: some View {
         Group {
             if let thumbnail {
-                Image(decorative: thumbnail, scale: 1, orientation: .up)
+                let image = Image(decorative: thumbnail, scale: 1, orientation: .up)
+                image
                     .resizable()
                     .scaledToFit()
                     .padding(8)
+                    .draggable(image)
+                    .contextMenu {
+                        Button {
+                            UIPasteboard.general.image = UIImage(cgImage: thumbnail)
+                        } label: {
+                            Label("Copy sticker", systemImage: "doc.on.doc")
+                        }
+                    } preview: {
+                        image
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 240, height: 240)
+                            .padding(20)
+                            .background(fiestaCard)
+                    }
             } else {
                 Image(systemName: "photo")
                     .foregroundStyle(.secondary)
