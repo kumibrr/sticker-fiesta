@@ -155,6 +155,21 @@ struct LibraryView: View {
                 showingProviders = false
                 sendingCollection = nil
                 navigationPath = [.whatsAppImport(id)]
+            } else if url.scheme?.lowercased() == "stickerfiesta",
+                      url.host?.lowercased() == "pack" {
+                let name = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if !name.isEmpty {
+                    addPackAction = nil
+                    showingProviders = false
+                    sendingCollection = nil
+                    Task {
+                        if let existing = model.collections.first(where: { $0.telegramName.caseInsensitiveCompare(name) == .orderedSame }) {
+                            navigationPath = [.collection(existing.id)]
+                        } else if let id = await model.add(name) {
+                            navigationPath = [.collection(id)]
+                        }
+                    }
+                }
             } else if url.isFileURL {
                 importPackFile(url, provider: url.pathExtension.lowercased() == "wastickers" ? "whatsapp" : "files")
             } else if WhatsAppPackClient.isWhatsAppLink(url.absoluteString) {

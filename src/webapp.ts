@@ -2244,9 +2244,16 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
   <div class="card">
     <h2>Opening Sticker Fiesta…</h2>
     <p>Pack: <strong>${packName}</strong></p>
-    <a class="btn" href="${deepLink}">Open in Sticker Fiesta</a>
+    <a id="open-btn" class="btn" href="${deepLink}" target="_top" rel="noopener">Open in Sticker Fiesta</a>
+    <p style="font-size:13px;color:#6e5a4f;margin-top:14px;">If nothing happens inside Telegram’s browser, tap the share/Safari icon to open this page in Safari.</p>
   </div>
-  <script>window.location.replace(${JSON.stringify(deepLink)});</script>
+  <script>
+    var deepLink = ${JSON.stringify(deepLink)};
+    document.getElementById("open-btn").addEventListener("click", function () {
+      window.location.href = deepLink;
+    });
+    setTimeout(function () { window.location.href = deepLink; }, 150);
+  </script>
 </body>
 </html>`;
     return send(response, 200, html, "text/html; charset=utf-8");
