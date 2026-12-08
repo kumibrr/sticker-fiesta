@@ -2146,15 +2146,6 @@ private struct StickerGallery: View {
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
             }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 12).onChanged { value in
-                    if expandedCollectionID != nil && abs(value.translation.height) > 12 {
-                        withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
-                            expandedCollectionID = nil
-                        }
-                    }
-                }
-            )
             .background(fiestaCanvas)
         } else if sources != nil {
             ContentUnavailableView("Stickers unavailable", systemImage: "photo.on.rectangle")
