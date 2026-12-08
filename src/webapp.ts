@@ -2223,6 +2223,34 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
     });
   }
+  const openPackMatch = /^\/open\/pack\/([A-Za-z0-9_]{1,64})$/.exec(path);
+  if (openPackMatch && (method === "GET" || method === "HEAD")) {
+    const packName = openPackMatch[1];
+    const deepLink = `stickerfiesta://pack/${encodeURIComponent(packName)}`;
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="refresh" content="0;url=${deepLink}" />
+  <title>Open in Sticker Fiesta</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #fefaf0; color: #2e1c14; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 24px; text-align: center; }
+    .card { max-width: 360px; background: #fff; border-radius: 20px; padding: 28px 24px; box-shadow: 0 10px 30px rgba(0,0,0,0.08); }
+    a.btn { display: inline-block; margin-top: 16px; background: #7c3aed; color: #fff; text-decoration: none; font-weight: 600; padding: 14px 24px; border-radius: 14px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Opening Sticker Fiesta…</h2>
+    <p>Pack: <strong>${packName}</strong></p>
+    <a class="btn" href="${deepLink}">Open in Sticker Fiesta</a>
+  </div>
+  <script>window.location.replace(${JSON.stringify(deepLink)});</script>
+</body>
+</html>`;
+    return send(response, 200, html, "text/html; charset=utf-8");
+  }
   const fileMatch = /^\/api\/exports\/([\w-]{16,64})\/file\/([^/]+)$/.exec(path);
   const bundleMatch = /^\/api\/exports\/([\w-]{16,64})\/bundle\.zip$/.exec(path);
   const exportMatch = method === "GET" && /^\/api\/exports\/([\w-]{16,64})$/.exec(path);

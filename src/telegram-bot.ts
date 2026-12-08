@@ -41,7 +41,7 @@ export interface TelegramUpdate {
 
 export interface BotClient {
   getUpdates(offset?: number, timeout?: number, signal?: AbortSignal): TelegramUpdate[] | Promise<TelegramUpdate[]>;
-  sendMessage(chatId: ChatId, text: string, replyTo?: number): unknown;
+  sendMessage(chatId: ChatId, text: string, replyTo?: number, replyMarkup?: Record<string, unknown>): unknown;
   sendDocument(chatId: ChatId, filename: string, data: Buffer, caption?: string, replyTo?: number): unknown;
 }
 
@@ -92,9 +92,15 @@ export class TelegramBotClient implements BotClient {
     return Array.isArray(result) ? result : [];
   }
 
-  sendMessage(chatId: ChatId, text: string, replyTo?: number): Promise<unknown> {
+  sendMessage(chatId: ChatId, text: string, replyTo?: number, replyMarkup?: Record<string, unknown>): Promise<unknown> {
     return this.call("sendMessage", {
-      method: "POST", payload: { chat_id: chatId, text: text.slice(0, 4096), reply_to_message_id: replyTo },
+      method: "POST",
+      payload: {
+        chat_id: chatId,
+        text: text.slice(0, 4096),
+        reply_to_message_id: replyTo,
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+      },
     });
   }
 
@@ -233,11 +239,17 @@ export class StickerFiestaBot {
           return;
         }
         this.store.addTracked("telegram", ref, this.defaultReceiver, { chatId: String(chatId) });
-        const deepLink = `stickerfiesta://pack/${encodeURIComponent(ref)}`;
+        const apiUrl = (process.env.API_URL ?? process.env.STICKER_FIESTA_URL ?? "https://sticker-fiesta-api.fly.dev")
+          .trim()
+          .replace(/\/+$/, "");
+        const openUrl = `${apiUrl}/open/pack/${encodeURIComponent(ref)}`;
         await this.client.sendMessage(
           chatId,
-          `Your sticker pack has been processed!\nOpen it in Sticker Fiesta: ${deepLink}`,
+          `Your sticker pack has been processed!`,
           replyTo,
+          {
+            inline_keyboard: [[{ text: "Open in Sticker Fiesta", url: openUrl }]],
+          },
         );
         return;
       }
