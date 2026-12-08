@@ -322,7 +322,23 @@ struct LibraryView: View {
                 let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
                 VStack(alignment: .leading, spacing: 14) {
                     if let expandedID = expandedCollectionID,
-                       let expanded = model.collections.first(where: { $0.id == expandedID }) {
+                       let expandedIndex = model.collections.firstIndex(where: { $0.id == expandedID }) {
+                        let before = Array(model.collections[..<expandedIndex])
+                        let expanded = model.collections[expandedIndex]
+                        let after = Array(model.collections[(expandedIndex + 1)...])
+
+                        if !before.isEmpty {
+                            LazyVGrid(columns: gridColumns, spacing: 12) {
+                                ForEach(before, id: \.id) { collection in
+                                    PackGridTile(model: model, collection: collection, iconNamespace: packMorphNamespace) {
+                                        withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                                            expandedCollectionID = collection.id
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         GalleryPackCard(
                             model: model,
                             collection: expanded,
@@ -332,10 +348,9 @@ struct LibraryView: View {
                         )
                         .transition(.opacity)
 
-                        let others = model.collections.filter { $0.id != expanded.id }
-                        if !others.isEmpty {
+                        if !after.isEmpty {
                             LazyVGrid(columns: gridColumns, spacing: 12) {
-                                ForEach(others, id: \.id) { collection in
+                                ForEach(after, id: \.id) { collection in
                                     PackGridTile(model: model, collection: collection, iconNamespace: packMorphNamespace) {
                                         withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
                                             expandedCollectionID = collection.id
