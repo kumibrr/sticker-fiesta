@@ -100,6 +100,7 @@ struct LibraryView: View {
     @State private var showingFileImporter = false
     @State private var pendingImportProvider = "files"
     @State private var expandedCollectionID: String?
+    @State private var heroCollectionID: String?
     @Namespace private var packMorphNamespace
     @State private var addPackAction: AddPackAction?
     @State private var sendingCollection: StickerCollection?
@@ -128,10 +129,18 @@ struct LibraryView: View {
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
             }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if expandedCollectionID != nil {
+                    withAnimation(.spring(response: 0.40, dampingFraction: 0.86)) {
+                        expandedCollectionID = nil
+                    }
+                }
+            }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 12).onChanged { value in
                     if expandedCollectionID != nil && abs(value.translation.height) > 12 {
-                        withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                        withAnimation(.spring(response: 0.40, dampingFraction: 0.86)) {
                             expandedCollectionID = nil
                         }
                     }
@@ -330,11 +339,13 @@ struct LibraryView: View {
                         if !before.isEmpty {
                             LazyVGrid(columns: gridColumns, spacing: 12) {
                                 ForEach(before, id: \.id) { collection in
-                                    PackGridTile(model: model, collection: collection, iconNamespace: packMorphNamespace) {
-                                        withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                                    PackGridTile(model: model, collection: collection, iconNamespace: packMorphNamespace, isHero: heroCollectionID == collection.id) {
+                                        heroCollectionID = collection.id
+                                        withAnimation(.spring(response: 0.40, dampingFraction: 0.86)) {
                                             expandedCollectionID = collection.id
                                         }
                                     }
+                                    .transition(.opacity)
                                 }
                             }
                         }
@@ -351,22 +362,26 @@ struct LibraryView: View {
                         if !after.isEmpty {
                             LazyVGrid(columns: gridColumns, spacing: 12) {
                                 ForEach(after, id: \.id) { collection in
-                                    PackGridTile(model: model, collection: collection, iconNamespace: packMorphNamespace) {
-                                        withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                                    PackGridTile(model: model, collection: collection, iconNamespace: packMorphNamespace, isHero: heroCollectionID == collection.id) {
+                                        heroCollectionID = collection.id
+                                        withAnimation(.spring(response: 0.40, dampingFraction: 0.86)) {
                                             expandedCollectionID = collection.id
                                         }
                                     }
+                                    .transition(.opacity)
                                 }
                             }
                         }
                     } else {
                         LazyVGrid(columns: gridColumns, spacing: 12) {
                             ForEach(model.collections, id: \.id) { collection in
-                                PackGridTile(model: model, collection: collection, iconNamespace: packMorphNamespace) {
-                                    withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                                PackGridTile(model: model, collection: collection, iconNamespace: packMorphNamespace, isHero: heroCollectionID == collection.id) {
+                                    heroCollectionID = collection.id
+                                    withAnimation(.spring(response: 0.40, dampingFraction: 0.86)) {
                                         expandedCollectionID = collection.id
                                     }
                                 }
+                                .transition(.opacity)
                             }
                         }
                     }
@@ -506,6 +521,7 @@ private struct PackGridTile: View {
     @ObservedObject var model: LibraryModel
     let collection: StickerCollection
     let iconNamespace: Namespace.ID
+    let isHero: Bool
     let onTap: () -> Void
     @State private var cover: UIImage?
 
@@ -517,16 +533,24 @@ private struct PackGridTile: View {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .fill(fiestaCard)
                         if let cover {
-                            Image(uiImage: cover)
+                            let img = Image(uiImage: cover)
                                 .resizable()
                                 .scaledToFit()
                                 .padding(12)
-                                .matchedGeometryEffect(id: "pack-icon-\(collection.id)", in: iconNamespace)
+                            if isHero {
+                                img.matchedGeometryEffect(id: "pack-icon-\(collection.id)", in: iconNamespace)
+                            } else {
+                                img
+                            }
                         } else {
-                            Image(systemName: "sparkles.rectangle.stack")
+                            let placeholder = Image(systemName: "sparkles.rectangle.stack")
                                 .font(.title2)
                                 .foregroundStyle(.secondary)
-                                .matchedGeometryEffect(id: "pack-icon-\(collection.id)", in: iconNamespace)
+                            if isHero {
+                                placeholder.matchedGeometryEffect(id: "pack-icon-\(collection.id)", in: iconNamespace)
+                            } else {
+                                placeholder
+                            }
                         }
                     }
                     .aspectRatio(1, contentMode: .fit)
