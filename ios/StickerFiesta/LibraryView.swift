@@ -99,6 +99,8 @@ struct LibraryView: View {
     @State private var showingProviders = false
     @State private var showingFileImporter = false
     @State private var pendingImportProvider = "files"
+    @State private var expandedCollectionID: String?
+    @Namespace private var packMorphNamespace
     @State private var addPackAction: AddPackAction?
     @State private var sendingCollection: StickerCollection?
 
@@ -308,14 +310,40 @@ struct LibraryView: View {
                 ContentUnavailableView(model.hasUnreadablePacks ? "Saved packs unavailable" : "No packs yet",
                                        systemImage: "square.stack")
             } else {
-                LazyVStack(spacing: 14) {
-                    ForEach(model.collections, id: \.id) { collection in
+                let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
+                if let expandedID = expandedCollectionID,
+                   let expanded = model.collections.first(where: { $0.id == expandedID }) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Button {
+                            withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                                expandedCollectionID = nil
+                            }
+                        } label: {
+                            Label("All packs", systemImage: "square.grid.3x3")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .tint(accentInk)
+
                         GalleryPackCard(
                             model: model,
-                            collection: collection,
-                            openDetail: { navigationPath.append(.collection(collection.id)) },
-                            openSend: { sendingCollection = collection }
+                            collection: expanded,
+                            openDetail: { navigationPath.append(.collection(expanded.id)) },
+                            openSend: { sendingCollection = expanded }
                         )
+                        .matchedGeometryEffect(id: expanded.id, in: packMorphNamespace)
+                    }
+                } else {
+                    LazyVGrid(columns: gridColumns, spacing: 12) {
+                        ForEach(model.collections, id: \.id) { collection in
+                            PackGridTile(model: model, collection: collection) {
+                                withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                                    expandedCollectionID = collection.id
+                                }
+                            }
+                            .matchedGeometryEffect(id: collection.id, in: packMorphNamespace)
+                        }
                     }
                 }
             }
@@ -444,6 +472,58 @@ private struct FileUploadSheet: View {
             error = nil
         } catch let failure {
             error = failure.localizedDescription
+        }
+    }
+}
+
+@MainActor
+private struct PackGridTile: View {
+    @ObservedObject var model: LibraryModel
+    let collection: StickerCollection
+    let onTap: () -> Void
+    @State private var cover: UIImage?
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(spacing: 6) {
+                ZStack(alignment: .topTrailing) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(fiestaCard)
+                        if let cover {
+                            Image(uiImage: cover)
+                                .resizable()
+                                .scaledToFit()
+                                .padding(12)
+                        } else {
+                            Image(systemName: "sparkles.rectangle.stack")
+                                .font(.title2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(fiestaBorder, lineWidth: 1)
+                    )
+
+                    SourceAppBadge(provider: collection.providerLabel)
+                        .scaleEffect(0.75, anchor: .topTrailing)
+                        .padding(6)
+                }
+
+                Text(collection.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+        }
+        .buttonStyle(.plain)
+        .task(id: collection.id) {
+            if let first = (try? await model.gallerySources(in: collection.id))?.stickers.first,
+               let cg = await StickerThumbnailLoader.shared.read(first.url) {
+                cover = UIImage(cgImage: cg)
+            }
         }
     }
 }
