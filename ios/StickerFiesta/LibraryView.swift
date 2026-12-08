@@ -126,6 +126,9 @@ struct LibraryView: View {
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
             }
+            .refreshable {
+                await model.syncAll()
+            }
             .background(fiestaCanvas)
             .navigationTitle("Sticker Fiesta")
             .navigationDestination(for: LibraryDestination.self) { destination in
@@ -311,7 +314,12 @@ struct LibraryView: View {
                 let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
                 LazyVGrid(columns: gridColumns, spacing: 12) {
                     ForEach(model.collections, id: \.id) { collection in
-                        PackGridTile(model: model, collection: collection) {
+                        PackGridTile(
+                            model: model,
+                            collection: collection,
+                            hasUpdate: model.updatedCollectionIDs.contains(collection.id)
+                        ) {
+                            model.markPackSeen(collection.id)
                             navigationPath.append(.collection(collection.id))
                         }
                     }
@@ -446,12 +454,54 @@ private struct FileUploadSheet: View {
     }
 }
 
+private final class PackCoverCache: @unchecked Sendable {
+    static let shared = PackCoverCache()
+    private let memory = NSCache<NSString, UIImage>()
+    private let diskDirectory: URL
+
+    private init() {
+        memory.countLimit = 120
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        diskDirectory = caches.appendingPathComponent("PackCovers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
+    }
+
+    func cachedInMemory(for id: String) -> UIImage? {
+        memory.object(forKey: id as NSString)
+    }
+
+    func loadFromDisk(for id: String) -> UIImage? {
+        let url = diskDirectory.appendingPathComponent("\(id).png")
+        guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return nil }
+        memory.setObject(image, forKey: id as NSString)
+        return image
+    }
+
+    func store(_ image: UIImage, for id: String) {
+        memory.setObject(image, forKey: id as NSString)
+        let url = diskDirectory.appendingPathComponent("\(id).png")
+        if let png = image.pngData() {
+            try? png.write(to: url, options: .atomic)
+        }
+    }
+}
+
 @MainActor
 private struct PackGridTile: View {
     @ObservedObject var model: LibraryModel
     let collection: StickerCollection
+    let hasUpdate: Bool
     let onTap: () -> Void
     @State private var cover: UIImage?
+
+    init(model: LibraryModel, collection: StickerCollection, hasUpdate: Bool, onTap: @escaping () -> Void) {
+        self.model = model
+        self.collection = collection
+        self.hasUpdate = hasUpdate
+        self.onTap = onTap
+        _cover = State(initialValue: PackCoverCache.shared.cachedInMemory(for: collection.id))
+    }
 
     var body: some View {
         Button(action: onTap) {
@@ -477,6 +527,17 @@ private struct PackGridTile: View {
                             .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                     )
 
+                    if hasUpdate {
+                        Text("New")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(accentInk, in: Capsule())
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .padding(6)
+                    }
+
                     SourceAppBadge(provider: collection.providerLabel)
                         .scaleEffect(0.75, anchor: .topTrailing)
                         .padding(6)
@@ -490,9 +551,19 @@ private struct PackGridTile: View {
         }
         .buttonStyle(.plain)
         .task(id: collection.id) {
-            if let first = (try? await model.gallerySources(in: collection.id))?.stickers.first,
+            if cover != nil { return }
+            let id = collection.id
+            if let diskImage = await Task.detached(priority: .userInitiated, operation: {
+                PackCoverCache.shared.loadFromDisk(for: id)
+            }).value {
+                cover = diskImage
+                return
+            }
+            if let first = (try? await model.gallerySources(in: id))?.stickers.first,
                let cg = await StickerThumbnailLoader.shared.read(first.url) {
-                cover = UIImage(cgImage: cg)
+                let image = UIImage(cgImage: cg)
+                PackCoverCache.shared.store(image, for: id)
+                cover = image
             }
         }
     }

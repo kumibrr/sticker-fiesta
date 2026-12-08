@@ -71,6 +71,7 @@ final class LibraryModel: ObservableObject {
     @Published private(set) var hasLoadedLibrary = false
     @Published private(set) var connected = false
     @Published private(set) var onboardingDismissed = UserDefaults.standard.bool(forKey: "stickerFiestaOnboardingDismissed")
+    @Published private(set) var updatedCollectionIDs: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "stickerFiestaUpdatedPacks") ?? [])
     @Published private(set) var connectedAccount: String?
     @Published private(set) var serverAddress: String = ""
     @Published private(set) var pendingLogin: TelegramLoginChallenge?
@@ -100,6 +101,17 @@ final class LibraryModel: ObservableObject {
     func dismissOnboarding() {
         onboardingDismissed = true
         UserDefaults.standard.set(true, forKey: "stickerFiestaOnboardingDismissed")
+    }
+
+    func markPackSeen(_ id: String) {
+        guard updatedCollectionIDs.remove(id) != nil else { return }
+        UserDefaults.standard.set(Array(updatedCollectionIDs), forKey: "stickerFiestaUpdatedPacks")
+    }
+
+    private func markPacksUpdated(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        updatedCollectionIDs.formUnion(ids)
+        UserDefaults.standard.set(Array(updatedCollectionIDs), forKey: "stickerFiestaUpdatedPacks")
     }
 
     func syncBotPacks() async {
@@ -501,14 +513,22 @@ final class LibraryModel: ObservableObject {
     }
 
     func syncAll() async {
+        await syncBotPacks()
         let candidates = trackedSets
         guard !candidates.isEmpty else { return }
+        let before = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, ($0.stickerCount, $0.parts.map(\.revision))) })
         _ = await perform("Checking Telegram for updates…") {
             try await self.refresh(candidates)
         }
+        let changed = collections.compactMap { item -> String? in
+            guard let prev = before[item.id] else { return nil }
+            return (item.stickerCount != prev.0 || item.parts.map(\.revision) != prev.1) ? item.id : nil
+        }
+        markPacksUpdated(changed)
     }
 
     func sync(_ id: String) async {
+        let before = collections.first { $0.id == id }.map { ($0.stickerCount, $0.parts.map(\.revision)) }
         _ = await perform("Refreshing the sticker set…") {
             let feed = try AppRuntime.feed()
             let library = try AppRuntime.library.get()
