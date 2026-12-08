@@ -1830,10 +1830,11 @@ private struct CollectionView: View {
     }
 
     private func whatsAppSummary(_ collection: StickerCollection) -> String {
-        let total = collection.parts.count
-        let added = collection.parts.filter { $0.exportedRevision == $0.revision }.count
-        if total <= 1 { return added == 1 ? "Added to WhatsApp" : "Ready to add" }
-        return "\(added) of \(total) parts added"
+        let added = collection.confirmedStickerCount
+        let total = collection.stickerCount
+        if added == 0 { return "Ready to add" }
+        if added >= total { return "Added to WhatsApp" }
+        return "\(added) of \(total) stickers added"
     }
 }
 
