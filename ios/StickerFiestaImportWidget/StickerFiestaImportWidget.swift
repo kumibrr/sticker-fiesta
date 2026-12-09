@@ -69,6 +69,8 @@ struct StickerFiestaImportWidget: Widget {
                 packIcon(context.attributes, state: context.state, size: 22)
             } compactTrailing: {
                 CircularProgressArrow(progress: context.state.progress, complete: context.state.complete)
+                    .padding(.leading, 3)
+                    .padding(.trailing, 1)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(context.state.stickerSummary))
             } minimal: {
@@ -119,7 +121,8 @@ private struct CircularProgressArrow: View {
                 .font(.system(size: 9, weight: .bold))
                 .foregroundStyle(.green)
         }
-        .frame(width: 22, height: 22)
+        .padding(1.5)
+        .frame(width: 24, height: 24)
     }
 }
 
