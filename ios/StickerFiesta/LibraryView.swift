@@ -107,15 +107,6 @@ struct LibraryView: View {
         NavigationStack(path: $navigationPath) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    if model.working && !model.awaitingFileDecision {
-                        HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("Syncing the pack")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
                     importActions
                     if model.hasUnreadablePacks {
                         Label("Some saved packs couldn’t be opened. Add them again from their original link or file.",
@@ -155,6 +146,17 @@ struct LibraryView: View {
                 }
             }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if model.working && !model.awaitingFileDecision {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Syncing the pack")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink(value: LibraryDestination.settings) {
                         Label("Settings", systemImage: "gearshape")
@@ -935,6 +937,17 @@ private struct ProvidersSheetView: View {
             .navigationTitle("Add a pack")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if model.working && !model.awaitingFileDecision {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Syncing the pack")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                 }
@@ -1131,6 +1144,17 @@ private struct PrivacyPolicySheet: View {
             .navigationTitle("Privacy policy")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if model.working && !model.awaitingFileDecision {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Syncing the pack")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                 }
@@ -1204,6 +1228,17 @@ private struct SendToProviderSheet: View {
             .navigationTitle("Send \(collection.title)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if model.working && !model.awaitingFileDecision {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Syncing the pack")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                 }
@@ -2012,15 +2047,6 @@ private struct CollectionView: View {
                 List {
                     Section {
                         VStack(alignment: .leading, spacing: 14) {
-                            if model.working {
-                                HStack(spacing: 6) {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                    Text("Syncing the pack")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
                             HStack(alignment: .center, spacing: 14) {
                                 ZStack {
                                     RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -2150,6 +2176,23 @@ private struct CollectionView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .overlay(alignment: .topLeading) {
+                    if model.working {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Syncing the pack")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .padding(.leading, 16)
+                        .padding(.top, 4)
+                        .allowsHitTesting(false)
+                    }
+                }
                 .navigationTitle(collection.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .task(id: collection.parts.first?.revision) {
