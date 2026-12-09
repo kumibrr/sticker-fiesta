@@ -95,6 +95,7 @@ private enum LibraryDestination: Hashable {
 struct LibraryView: View {
     @ObservedObject var model: LibraryModel
     @Binding var incomingURL: URL?
+    @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @State private var navigationPath: [LibraryDestination] = []
     @State private var showingProviders = false
@@ -263,14 +264,36 @@ struct LibraryView: View {
             HStack(spacing: 10) {
                 addPackButton
                 importFileButton
+                openBotButton
             }
             VStack(alignment: .leading, spacing: 10) {
-                addPackButton
-                importFileButton
+                HStack(spacing: 10) {
+                    addPackButton
+                    importFileButton
+                }
+                openBotButton
             }
         }
         .controlSize(.large)
         .disabled(model.working)
+    }
+
+    private var openBotButton: some View {
+        Button {
+            if let url = model.telegramBotURL {
+                openURL(url)
+            } else {
+                Task {
+                    if let url = await model.startTelegramSignIn(serverInput: model.serverAddress, onConnected: {}) {
+                        openURL(url)
+                    }
+                }
+            }
+        } label: {
+            Label("Telegram Bot", systemImage: "paperplane.fill")
+        }
+        .buttonStyle(.bordered)
+        .tint(Color(red: 0.149, green: 0.647, blue: 0.894))
     }
 
     private var addPackButton: some View {

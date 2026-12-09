@@ -86,6 +86,7 @@ final class LibraryModel: ObservableObject {
     @Published private(set) var hasLoadedLibrary = false
     @Published private(set) var connected = false
     @Published private(set) var onboardingDismissed = UserDefaults.standard.bool(forKey: "stickerFiestaOnboardingDismissed")
+    @Published private(set) var telegramBotUsername: String? = UserDefaults.standard.string(forKey: "stickerFiestaTelegramBotUsername")
     @Published private(set) var updatedCollectionIDs: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "stickerFiestaUpdatedPacks") ?? [])
     @Published private(set) var connectedAccount: String?
     @Published private(set) var serverAddress: String = ""
@@ -114,6 +115,19 @@ final class LibraryModel: ObservableObject {
     var hasTrackedSets: Bool { collections.contains { !$0.isFileImport } }
     var hasBundledServerURL: Bool { AppRuntime.bundledServerURL != nil }
     var shouldShowOnboarding: Bool { !connected && !onboardingDismissed }
+
+    var telegramBotURL: URL? {
+        guard let username = telegramBotUsername?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !username.isEmpty else { return nil }
+        return URL(string: "https://t.me/\(username)")
+    }
+
+    func saveTelegramBotUsername(_ username: String) {
+        let cleaned = username.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "@", with: "")
+        guard !cleaned.isEmpty else { return }
+        telegramBotUsername = cleaned
+        UserDefaults.standard.set(cleaned, forKey: "stickerFiestaTelegramBotUsername")
+    }
 
     func dismissOnboarding() {
         onboardingDismissed = true
@@ -472,6 +486,7 @@ final class LibraryModel: ObservableObject {
         do {
             let challenge = try await client.startTelegramLogin()
             guard startingTelegramSignIn, !Task.isCancelled else { return nil }
+            saveTelegramBotUsername(challenge.botUsername)
             pendingLogin = challenge
             beginPollingLogin(client: client, challenge: challenge, onConnected: onConnected)
             return challenge.botURL
