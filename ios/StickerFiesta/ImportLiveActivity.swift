@@ -30,21 +30,25 @@ enum ImportLiveActivity {
     private static func compactIconData(from raw: Data?) -> Data? {
         guard let raw,
               let source = CGImageSourceCreateWithData(raw as CFData, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: 64,
-            kCGImageSourceShouldCacheImmediately: true,
-        ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return nil
-        }
-        let uiImage = UIImage(cgImage: cgImage)
-        // Stay well under ActivityKit's 4 KB total payload limit.
-        if let png = uiImage.pngData(), png.count <= 2_400 {
-            return png
-        }
-        if let jpeg = uiImage.jpegData(compressionQuality: 0.65), jpeg.count <= 2_400 {
-            return jpeg
+        for maxPixels in [64, 48, 36] {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+                kCGImageSourceShouldCacheImmediately: true,
+            ]
+            guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                return nil
+            }
+            let uiImage = UIImage(cgImage: cgImage)
+            // Stay well under ActivityKit's 4 KB total payload limit.
+            if let png = uiImage.pngData(), png.count <= 2_400 {
+                return png
+            }
+            for quality in [0.65, 0.45, 0.25] as [CGFloat] {
+                if let jpeg = uiImage.jpegData(compressionQuality: quality), jpeg.count <= 2_400 {
+                    return jpeg
+                }
+            }
         }
         return nil
     }

@@ -27,10 +27,13 @@ struct StickerFiestaImportWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(context.state.title)
+                        ImportProgressBar(state: context.state)
+                        Text(context.state.complete ? "Import complete!" : "\(context.state.importedParts) of \(context.state.totalParts) parts")
                             .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                        ImportProgressView(state: context.state)
+                            .foregroundStyle(context.state.complete ? .green : .primary)
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .animation(.easeInOut(duration: 0.25), value: context.state.importedParts)
                     }
                     .padding(.horizontal, 4)
                 }
@@ -117,40 +120,48 @@ private struct CircularProgressArrow: View {
     }
 }
 
+private struct ImportProgressBar: View {
+    let state: ImportActivityAttributes.ContentState
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            GeometryReader { geo in
+                let clamped = min(max(Double(state.progress), 0), 1)
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.green.opacity(0.2))
+                        .frame(height: 8)
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [Color(red: 0.486, green: 0.227, blue: 0.929), .green],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: max(8, geo.size.width * clamped), height: 8)
+                        .animation(.easeInOut(duration: 0.35), value: clamped)
+                }
+            }
+            .frame(height: 8)
+
+            if state.complete {
+                ConfettiBurst()
+                    .offset(x: 4)
+                    .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.45, dampingFraction: 0.65), value: state.complete)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct ImportProgressView: View {
     let state: ImportActivityAttributes.ContentState
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .trailing) {
-                GeometryReader { geo in
-                    let clamped = min(max(Double(state.progress), 0), 1)
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.green.opacity(0.2))
-                            .frame(height: 8)
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color(red: 0.486, green: 0.227, blue: 0.929), .green],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: max(8, geo.size.width * clamped), height: 8)
-                            .animation(.easeInOut(duration: 0.35), value: clamped)
-                    }
-                }
-                .frame(height: 8)
-
-                if state.complete {
-                    ConfettiBurst()
-                        .offset(x: 4)
-                        .transition(.scale.combined(with: .opacity))
-                }
-            }
-            .animation(.spring(response: 0.45, dampingFraction: 0.65), value: state.complete)
-            .accessibilityHidden(true)
+            ImportProgressBar(state: state)
 
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline) {
