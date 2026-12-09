@@ -131,6 +131,23 @@ struct LibraryView: View {
                 await model.syncAll()
             }
             .background(fiestaCanvas)
+            .overlay(alignment: .topLeading) {
+                if model.working && !model.awaitingFileDecision {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Syncing the pack")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.leading, 16)
+                    .padding(.top, 4)
+                    .allowsHitTesting(false)
+                }
+            }
             .navigationTitle("Sticker Fiesta")
             .navigationDestination(for: LibraryDestination.self) { destination in
                 switch destination {
@@ -147,17 +164,6 @@ struct LibraryView: View {
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if model.working && !model.awaitingFileDecision {
-                        HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("Syncing the pack")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink(value: LibraryDestination.settings) {
                         Label("Settings", systemImage: "gearshape")
