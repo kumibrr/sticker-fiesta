@@ -1986,23 +1986,6 @@ private struct PackProviderDetailView: View {
                         confettiTrigger += 1
                     }
                 }
-            } else if model.working {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("Syncing the pack")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal)
-                    .padding(.top, 12)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(fiestaCanvas)
-                .navigationTitle(id)
-                .navigationBarTitleDisplayMode(.inline)
             } else {
                 ContentUnavailableView("Pack Unavailable", systemImage: "sparkles.rectangle.stack")
             }
