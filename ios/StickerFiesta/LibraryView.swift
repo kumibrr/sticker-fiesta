@@ -2322,38 +2322,73 @@ private struct StickerGallery: View {
 }
 
 @MainActor
+private struct AnimatedStickerImageView: UIViewRepresentable {
+    let image: UIImage
+
+    func makeUIView(context: Context) -> UIImageView {
+        let view = UIImageView()
+        view.contentMode = .scaleAspectFit
+        view.clipsToBounds = true
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        view.image = image
+        return view
+    }
+
+    func updateUIView(_ uiView: UIImageView, context: Context) {
+        if uiView.image !== image {
+            uiView.image = image
+        }
+    }
+}
+
+@MainActor
 private struct StickerThumbnail: View {
     let sticker: StickerSource
     @State private var thumbnail: CGImage?
+    @State private var animatedImage: UIImage?
 
     init(sticker: StickerSource) {
         self.sticker = sticker
         _thumbnail = State(initialValue: StickerThumbnailLoader.shared.cached(sticker.url))
+        _animatedImage = State(initialValue: StickerThumbnailLoader.shared.cachedAnimation(sticker.url))
     }
 
     var body: some View {
         Group {
             if let thumbnail {
                 let image = Image(decorative: thumbnail, scale: 1, orientation: .up)
-                image
-                    .resizable()
-                    .scaledToFit()
-                    .padding(8)
-                    .draggable(image)
-                    .contextMenu {
-                        Button {
-                            UIPasteboard.general.image = UIImage(cgImage: thumbnail)
-                        } label: {
-                            Label("Copy sticker", systemImage: "doc.on.doc")
-                        }
-                    } preview: {
+                Group {
+                    if let animatedImage {
+                        AnimatedStickerImageView(image: animatedImage)
+                    } else {
                         image
                             .resizable()
                             .scaledToFit()
-                            .frame(width: 240, height: 240)
-                            .padding(20)
-                            .background(fiestaCard)
                     }
+                }
+                .padding(8)
+                .draggable(image)
+                .contextMenu {
+                    Button {
+                        UIPasteboard.general.image = UIImage(cgImage: thumbnail)
+                    } label: {
+                        Label("Copy sticker", systemImage: "doc.on.doc")
+                    }
+                } preview: {
+                    Group {
+                        if let animatedImage {
+                            AnimatedStickerImageView(image: animatedImage)
+                        } else {
+                            image
+                                .resizable()
+                                .scaledToFit()
+                        }
+                    }
+                    .frame(width: 240, height: 240)
+                    .padding(20)
+                    .background(fiestaCard)
+                }
             } else {
                 Image(systemName: "photo")
                     .foregroundStyle(.secondary)
@@ -2367,11 +2402,17 @@ private struct StickerThumbnail: View {
         .task(id: sticker.url) {
             if thumbnail == nil, let hit = StickerThumbnailLoader.shared.cached(sticker.url) {
                 thumbnail = hit
-                return
             }
-            guard thumbnail == nil else { return }
-            let image = await StickerThumbnailLoader.shared.read(sticker.url)
-            if !Task.isCancelled { thumbnail = image }
+            if thumbnail == nil {
+                let image = await StickerThumbnailLoader.shared.read(sticker.url)
+                if !Task.isCancelled { thumbnail = image }
+            }
+            if animatedImage == nil, let hit = StickerThumbnailLoader.shared.cachedAnimation(sticker.url) {
+                animatedImage = hit
+            } else if animatedImage == nil {
+                let animation = await StickerThumbnailLoader.shared.readAnimation(sticker.url)
+                if !Task.isCancelled { animatedImage = animation }
+            }
         }
     }
 }
@@ -2380,15 +2421,23 @@ private struct StickerThumbnail: View {
 private final class StickerThumbnailLoader {
     static let shared = StickerThumbnailLoader()
     private let cache = NSCache<NSURL, CGImage>()
+    private let animationCache = NSCache<NSURL, UIImage>()
     private var pending: [URL: Task<CGImage?, Never>] = [:]
+    private var pendingAnimations: [URL: Task<UIImage?, Never>] = [:]
 
     private init() {
         cache.countLimit = 400
         cache.totalCostLimit = 48 * 1024 * 1024
+        animationCache.countLimit = 80
+        animationCache.totalCostLimit = 48 * 1024 * 1024
     }
 
     func cached(_ url: URL) -> CGImage? {
         cache.object(forKey: url as NSURL)
+    }
+
+    func cachedAnimation(_ url: URL) -> UIImage? {
+        animationCache.object(forKey: url as NSURL)
     }
 
     func read(_ url: URL) async -> CGImage? {
@@ -2405,6 +2454,24 @@ private final class StickerThumbnailLoader {
         }
         pending[url] = nil
         return image
+    }
+
+    func readAnimation(_ url: URL) async -> UIImage? {
+        if let hit = cachedAnimation(url) { return hit }
+        if let task = pendingAnimations[url] { return await task.value }
+        let task = Task.detached(priority: .utility) { () -> UIImage? in
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            return Self.decodeAnimation(source)
+        }
+        pendingAnimations[url] = task
+        let animation = await task.value
+        if let animation {
+            let frames = animation.images?.count ?? 1
+            let cost = Int(animation.size.width * animation.size.height) * 4 * frames
+            animationCache.setObject(animation, forKey: url as NSURL, cost: max(cost, 1))
+        }
+        pendingAnimations[url] = nil
+        return animation
     }
 
     func prewarm(urls: [URL], limit: Int = 60) {
@@ -2444,6 +2511,53 @@ private final class StickerThumbnailLoader {
             kCGImageSourceShouldCacheImmediately: true,
         ]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    private nonisolated static func decodeAnimation(_ source: CGImageSource) -> UIImage? {
+        let count = CGImageSourceGetCount(source)
+        guard count > 1 else { return nil }
+        let maxFrames = 60
+        let strideStep = max(1, (count + maxFrames - 1) / maxFrames)
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 256,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        var frames: [UIImage] = []
+        frames.reserveCapacity(min(count, maxFrames))
+        var totalDuration: TimeInterval = 0
+        var index = 0
+        while index < count {
+            if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) {
+                frames.append(UIImage(cgImage: cgImage))
+                totalDuration += frameDelay(source, at: index) * Double(strideStep)
+            }
+            index += strideStep
+        }
+        guard frames.count > 1 else { return nil }
+        return UIImage.animatedImage(with: frames, duration: max(totalDuration, 0.1))
+    }
+
+    private nonisolated static func frameDelay(_ source: CGImageSource, at index: Int) -> TimeInterval {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] else {
+            return 0.08
+        }
+        let dictionaries: [(CFString, CFString, CFString)] = [
+            (kCGImagePropertyWebPDictionary, kCGImagePropertyWebPUnclampedDelayTime, kCGImagePropertyWebPDelayTime),
+            (kCGImagePropertyGIFDictionary, kCGImagePropertyGIFUnclampedDelayTime, kCGImagePropertyGIFDelayTime),
+            (kCGImagePropertyPNGDictionary, kCGImagePropertyAPNGUnclampedDelayTime, kCGImagePropertyAPNGDelayTime),
+        ]
+        for (dictKey, unclampedKey, delayKey) in dictionaries {
+            if let dict = props[dictKey] as? [CFString: Any] {
+                if let unclamped = dict[unclampedKey] as? Double, unclamped > 0 {
+                    return max(unclamped, 0.02)
+                }
+                if let delay = dict[delayKey] as? Double, delay > 0 {
+                    return max(delay, 0.02)
+                }
+            }
+        }
+        return 0.08
     }
 }
 
