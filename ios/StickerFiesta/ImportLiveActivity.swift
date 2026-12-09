@@ -1,6 +1,8 @@
 import ActivityKit
 import Foundation
+import ImageIO
 import StickerFiestaCore
+import UIKit
 
 @MainActor
 enum ImportLiveActivity {
@@ -8,18 +10,43 @@ enum ImportLiveActivity {
 
     private static var refreshTask: Task<Void, Never>?
 
-    static func startIfNeeded(for collection: StickerCollection) -> ImportActivity? {
-        guard collection.stickerCount > 30, collection.parts.count > collection.confirmedPartCount,
+    static func startIfNeeded(for collection: StickerCollection, iconData: Data? = nil) -> ImportActivity? {
+        guard collection.parts.count > collection.confirmedPartCount,
               ActivityAuthorizationInfo().areActivitiesEnabled,
               !active.contains(where: { $0.attributes.collectionID == collection.id }) else {
             return nil
         }
         // iOS may decline to show an activity. The import works independently.
         return try? ImportActivity.request(
-            attributes: ImportActivityAttributes(collectionID: collection.id),
+            attributes: ImportActivityAttributes(
+                collectionID: collection.id,
+                iconData: compactIconData(from: iconData)
+            ),
             content: content(for: collection),
             pushType: nil
         )
+    }
+
+    private static func compactIconData(from raw: Data?) -> Data? {
+        guard let raw,
+              let source = CGImageSourceCreateWithData(raw as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 64,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        let uiImage = UIImage(cgImage: cgImage)
+        // Stay well under ActivityKit's 4 KB total payload limit.
+        if let png = uiImage.pngData(), png.count <= 2_400 {
+            return png
+        }
+        if let jpeg = uiImage.jpegData(compressionQuality: 0.65), jpeg.count <= 2_400 {
+            return jpeg
+        }
+        return nil
     }
 
     static func cancelStart(_ activity: ImportActivity?) async {
@@ -38,8 +65,7 @@ enum ImportLiveActivity {
             for activity in activities {
                 let id = activity.attributes.collectionID
                 guard !snapshot.unreadableIDs.contains(id) else { continue }
-                guard let collection = snapshot.collections.first(where: { $0.id == id }),
-                      collection.stickerCount > 30 else {
+                guard let collection = snapshot.collections.first(where: { $0.id == id }) else {
                     await activity.end(nil, dismissalPolicy: .immediate)
                     continue
                 }

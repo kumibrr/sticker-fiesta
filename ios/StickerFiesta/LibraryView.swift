@@ -175,11 +175,14 @@ struct LibraryView: View {
         .onChange(of: model.hasLoadedLibrary ? incomingURL : nil, initial: true) { _, pendingURL in
             guard let url = pendingURL else { return }
             incomingURL = nil
-            if let id = ImportActivityAttributes.collectionID(from: url) {
+            if let route = ImportActivityAttributes.route(from: url) {
                 addPackAction = nil
                 showingProviders = false
                 sendingCollection = nil
-                navigationPath = [.whatsAppImport(id)]
+                navigationPath = [.whatsAppImport(route.collectionID)]
+                if route.action != .open {
+                    Task { await model.handleImportAction(route) }
+                }
             } else if let name = telegramPackName(from: url) {
                 addPackAction = nil
                 showingProviders = false

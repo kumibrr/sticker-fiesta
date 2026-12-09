@@ -7,9 +7,8 @@ struct StickerFiestaImportWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: ImportActivityAttributes.self) { context in
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    statusIcon(context.state)
-                        .foregroundStyle(.green)
+                HStack(spacing: 10) {
+                    packIcon(context.attributes, state: context.state, size: 32)
                     Text(context.state.title)
                         .font(.headline)
                         .lineLimit(2)
@@ -23,52 +22,98 @@ struct StickerFiestaImportWidget: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    statusIcon(context.state)
-                        .foregroundStyle(.green)
+                    packIcon(context.attributes, state: context.state, size: 38)
+                        .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(context.state.title)
-                        .font(.headline)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(context.state.title)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        ImportProgressView(state: context.state)
+                    }
+                    .padding(.horizontal, 4)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    ImportProgressView(state: context.state)
+                    HStack(spacing: 10) {
+                        if let retryURL = context.attributes.retryDestination {
+                            Link(destination: retryURL) {
+                                Label("Retry", systemImage: "arrow.counterclockwise")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(Color.white.opacity(0.16), in: Capsule())
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        if let nextURL = context.attributes.nextDestination {
+                            Link(destination: nextURL) {
+                                Label(context.state.complete ? "Done" : "Next", systemImage: context.state.complete ? "checkmark" : "arrow.right")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(Color.green, in: Capsule())
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                    }
+                    .padding(.top, 4)
                 }
             } compactLeading: {
-                statusIcon(context.state)
-                    .foregroundStyle(.green)
+                packIcon(context.attributes, state: context.state, size: 22)
             } compactTrailing: {
-                Text("\(context.state.importedStickers)/\(context.state.totalStickers)")
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
+                CircularProgressArrow(progress: context.state.progress, complete: context.state.complete)
+                    .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(context.state.stickerSummary))
             } minimal: {
-                ZStack {
-                    Circle()
-                        .strokeBorder(Color.green.opacity(0.3), lineWidth: 2)
-                    Circle()
-                        .trim(from: 0, to: context.state.progress)
-                        .stroke(.green, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .padding(1)
-                    statusIcon(context.state)
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.green)
-                }
-                .frame(width: 22, height: 22)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(context.state.stickerSummary))
+                CircularProgressArrow(progress: context.state.progress, complete: context.state.complete)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(context.state.stickerSummary))
             }
             .keylineTint(.green)
             .widgetURL(context.attributes.destination)
         }
     }
 
+    @ViewBuilder
+    private func packIcon(_ attributes: ImportActivityAttributes, state: ImportActivityAttributes.ContentState, size: CGFloat) -> some View {
+        if let data = attributes.iconData, let uiImage = UIImage(data: data) {
+            Image(uiImage: uiImage)
+                .resizable()
+                .scaledToFit()
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+                .accessibilityHidden(true)
+        } else {
+            statusIcon(state)
+                .foregroundStyle(.green)
+                .frame(width: size, height: size)
+        }
+    }
+
     private func statusIcon(_ state: ImportActivityAttributes.ContentState) -> some View {
         Image(systemName: state.complete ? "checkmark" : "square.stack")
             .accessibilityHidden(true)
+    }
+}
+
+private struct CircularProgressArrow: View {
+    let progress: CGFloat
+    let complete: Bool
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.green.opacity(0.28), lineWidth: 2.2)
+            Circle()
+                .trim(from: 0, to: min(max(progress, 0.04), 1))
+                .stroke(.green, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Image(systemName: complete ? "checkmark" : "arrow.right")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.green)
+        }
+        .frame(width: 22, height: 22)
     }
 }
 

@@ -713,7 +713,12 @@ final class LibraryModel: ObservableObject {
             }
 
             let handoff = try await library.prepareWhatsAppHandoff(part, in: id)
-            let started = ImportLiveActivity.startIfNeeded(for: handoff.collection)
+            let coverData: Data? = if let firstPart = handoff.collection.parts.first {
+                try? await library.cover(for: firstPart, in: id)
+            } else {
+                nil
+            }
+            let started = ImportLiveActivity.startIfNeeded(for: handoff.collection, iconData: coverData)
             let pasteboard = UIPasteboard.general
             pasteboard.setItems([["net.whatsapp.third-party.sticker-pack": handoff.payload]], options: [
                 .localOnly: true,
@@ -739,11 +744,38 @@ final class LibraryModel: ObservableObject {
         }
     }
 
+    func handleImportAction(_ route: ImportActivityAttributes.Route) async {
+        guard let collection = collections.first(where: { $0.id == route.collectionID }) else { return }
+        switch route.action {
+        case .open:
+            return
+        case .retry:
+            guard let part = collection.parts.last(where: { $0.opened && !$0.confirmed })
+                ?? collection.parts.last(where: { $0.confirmed })
+                ?? collection.parts.first else { return }
+            await open(part, in: collection.id)
+        case .next:
+            if let opened = collection.parts.first(where: { $0.opened && !$0.confirmed }) {
+                await setImportConfirmation(opened, in: collection.id, confirmed: true)
+            }
+            guard let updated = collections.first(where: { $0.id == route.collectionID }),
+                  let nextPart = updated.parts.first(where: { !$0.confirmed }) else { return }
+            await open(nextPart, in: updated.id)
+        }
+    }
+
     func setImportConfirmation(_ part: StickerPack, in id: String, confirmed: Bool) async {
         _ = await perform("Saving import progress…") {
             let library = try await AppRuntime.library.value
             let updated = try await library.recordConfirmation(part, in: id, confirmed: confirmed)
-            if !confirmed { _ = ImportLiveActivity.startIfNeeded(for: updated) }
+            if !confirmed {
+                let coverData: Data? = if let firstPart = updated.parts.first {
+                    try? await library.cover(for: firstPart, in: id)
+                } else {
+                    nil
+                }
+                _ = ImportLiveActivity.startIfNeeded(for: updated, iconData: coverData)
+            }
             return nil
         }
     }
