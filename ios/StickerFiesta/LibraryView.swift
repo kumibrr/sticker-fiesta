@@ -1869,24 +1869,25 @@ private struct WhatsAppPartActions: View {
     let collectionID: String
     let part: StickerPack
 
-    var body: some View {
-        Group {
-            if part.opened {
-                openButton.buttonStyle(.borderless)
-            } else {
-                openButton.buttonStyle(.borderedProminent)
-            }
-        }
-        .disabled(model.working)
-    }
+    private let whatsAppGreen = Color(red: 0.145, green: 0.827, blue: 0.400)
 
-    private var openButton: some View {
+    var body: some View {
         Button {
             Task { await model.open(part, in: collectionID) }
         } label: {
-            Label(part.opened ? "Open WhatsApp again" : "Open WhatsApp", systemImage: "arrow.up.forward.app")
+            Label("Add to WhatsApp", systemImage: "plus")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .foregroundStyle(part.opened ? whatsAppGreen : .white)
+                .background(
+                    part.opened ? whatsAppGreen.opacity(0.14) : whatsAppGreen,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
         }
+        .buttonStyle(.plain)
         .accessibilityHint(part.title)
+        .disabled(model.working)
     }
 }
 
