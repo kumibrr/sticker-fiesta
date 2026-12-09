@@ -13,6 +13,7 @@ primary_region = "cdg"
 [env]
   PUBLIC_MODE = "1"
   TRUST_PROXY = "1"
+  CLIENT_IP_HEADER = "fly-client-ip"
   API_URL = "https://sticker-fiesta-api.fly.dev"
   RATELIMIT_WINDOW = "60"
   RATELIMIT_MAX = "60"

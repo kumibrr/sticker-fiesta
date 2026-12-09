@@ -3,12 +3,13 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    command: ["node", "src/cli.ts", "serve", "--host", "0.0.0.0", "--port", "8765", "--data", "/var/lib/sticker-fiesta", "--telegram-bot"]
+    command: ["node", "src/cli.ts", "serve", "--host", "0.0.0.0", "--port", "8765", "--data", "/var/lib/sticker-fiesta"]
     env_file: .env
     environment:
       PUBLIC_MODE: "1"
       TRUST_PROXY: "1"
-      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN in deploy/.env}
+      CLIENT_IP_HEADER: "x-forwarded-for"
+    user: "node"
     init: true
     restart: unless-stopped
     stop_grace_period: 30s
@@ -20,7 +21,7 @@ services:
     volumes:
       - public-server-data:/var/lib/sticker-fiesta
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8765/api/info').then(r=>process.exit(r.ok ? 0 : 1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8765/api/ready').then(r=>process.exit(r.ok ? 0 : 1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       start_period: 15s

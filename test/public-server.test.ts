@@ -185,3 +185,79 @@ test("public server supports Telegram webhook delivery and login start without l
     await srv.close();
   }
 });
+
+test("public tracking requires a Telegram account", async () => {
+  const srv = await startPublicServer({});
+  try {
+    assert.equal((await fetch(`${srv.baseUrl}/api/tracked`)).status, 401);
+    assert.equal((await fetch(`${srv.baseUrl}/api/tracked/1`, { method: "DELETE" })).status, 401);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("public rate limiting uses the configured proxy header", async () => {
+  const srv = await startPublicServer({ trustProxy: true, clientIpHeader: "fly-client-ip", rateLimitMax: 1 });
+  try {
+    for (const [claimedIp, status] of [["192.0.2.1", 200], ["192.0.2.2", 429]] as const) {
+      const response = await fetch(`${srv.baseUrl}/api/telegram/sticker-set/fiesta_pack`, {
+        headers: { "fly-client-ip": "203.0.113.1", "cf-connecting-ip": claimedIp, "x-forwarded-for": claimedIp },
+      });
+      assert.equal(response.status, status);
+    }
+  } finally {
+    await srv.close();
+  }
+});
+
+test("pack landing page escapes store links and excludes non-HTTPS destinations", async (t) => {
+  const previous = { APP_STORE_URL: process.env.APP_STORE_URL, PLAY_STORE_URL: process.env.PLAY_STORE_URL };
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.APP_STORE_URL = "https://example.com/store?a=1&b=2";
+  process.env.PLAY_STORE_URL = "javascript:alert(1)";
+  const srv = await startPublicServer({});
+  try {
+    const response = await fetch(`${srv.baseUrl}/open/pack/FiestaPack`);
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.match(html, /stickerfiesta:\/\/pack\/FiestaPack/);
+    assert.match(html, /a=1&amp;b=2/);
+    assert.doesNotMatch(html, /javascript:/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("the public provider catalog omits direct publish destinations", async () => {
+  const srv = await startPublicServer({});
+  try {
+    const response = await fetch(`${srv.baseUrl}/api/providers`);
+    const { receivers } = await response.json() as { receivers: { category: string }[] };
+    assert.ok(receivers.length > 0);
+    assert.ok(receivers.every(({ category }) => category !== "publish"));
+  } finally {
+    await srv.close();
+  }
+});
+
+test("a public deployment rejects direct publishing before loading media", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sf-public-publish-test-"));
+  const store = new FiestaStore(dir, {
+    allowPublishing: false,
+    readPack: () => { throw new Error("Media must not be loaded."); },
+  });
+  try {
+    await assert.rejects(store.convertAndStore("telegram", "FiestaPack", "telegram", { target: "12345" }),
+      /Direct publishing is disabled/);
+    assert.throws(() => store.addTracked("telegram", "FiestaPack", "telegram-update", { target: "FiestaPack" }),
+      /Direct publishing is disabled/);
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

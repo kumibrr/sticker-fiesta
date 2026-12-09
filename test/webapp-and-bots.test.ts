@@ -111,23 +111,21 @@ function update(message: NonNullable<TelegramUpdate["message"]>, updateId = 1): 
   return { update_id: updateId, message: { message_id: 10, chat: { id: 555 }, from: { id: 999 }, ...message } };
 }
 
-test("a forwarded Telegram sticker returns an importable .wastickers file", async (t) => {
-  const pack = await makePack("Cats Pack", 4);
-  const readPack = t.mock.fn(() => pack);
-  const store = await makeStore(t, { readPack });
+test("a forwarded Telegram sticker is tracked and receives an escaped app link", async (t) => {
+  const previous = process.env.API_URL;
+  process.env.API_URL = "https://example.com/test&links";
+  t.after(() => {
+    if (previous === undefined) delete process.env.API_URL;
+    else process.env.API_URL = previous;
+  });
+  const store = await makeStore(t);
   const client = new FakeBotClient();
-  await new StickerFiestaBot(store, client).handleUpdate(update({ sticker: { set_name: "CatsPack" } }));
-  assert.deepEqual(readPack.mock.calls.map((call) => call.arguments), [["telegram", "CatsPack", { title: "" }]]);
-  assert.equal(client.documents.length, 1);
-  const [document] = client.documents;
-  assert.equal(document.chatId, 555);
-  assert.equal(document.replyTo, 10);
-  assert.match(document.filename, /\.wastickers$/);
-  assert.match(document.caption ?? "", /Sticker Maker/);
-  const entries = Object.keys(unzipSync(document.data));
-  assert.ok(entries.includes("title.txt"));
-  assert.ok(entries.includes("cover.png"));
-  assert.equal(entries.filter((name) => name.endsWith(".webp")).length, 4);
+  const bot = new StickerFiestaBot(store, client);
+  await bot.handleUpdate(update({ sticker: { set_name: "CatsPack" } }));
+  assert.deepEqual(store.listTracked({ chatId: "555" }).map((item) => item.reference), ["CatsPack"]);
+  assert.match(client.messages[0].text, /href="https:\/\/example.com\/test&amp;links\/open\/pack\/CatsPack"/);
+  assert.equal(client.messages[0].replyTo, 10);
+  assert.equal(client.documents.length, 0);
 });
 
 test("a WhatsApp share message with 31 stickers sends a single restorable ZIP", async (t) => {

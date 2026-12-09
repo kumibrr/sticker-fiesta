@@ -106,6 +106,7 @@ export type AuthPollResult =
   | { status: "expired" };
 
 export interface FiestaStoreDeps {
+  allowPublishing?: boolean;
   readPack?: (...args: Parameters<typeof readPack>) => Pack | Promise<Pack>;
   executeTransfer?: (...args: Parameters<typeof executeTransfer>) =>
     [Delivery | null, string | null] | ReturnType<typeof executeTransfer>;
@@ -236,7 +237,11 @@ export class FiestaStore {
     this.exportsDir = join(this.root, "exports");
     this.previewsDir = join(this.root, "previews");
     this.dbPath = join(this.root, "fiesta.sqlite3");
-    this.deps = { readPack: deps.readPack ?? readPack, executeTransfer: deps.executeTransfer ?? executeTransfer };
+    this.deps = {
+      allowPublishing: deps.allowPublishing ?? true,
+      readPack: deps.readPack ?? readPack,
+      executeTransfer: deps.executeTransfer ?? executeTransfer,
+    };
     mkdirSync(this.exportsDir, { recursive: true });
     mkdirSync(this.previewsDir, { recursive: true });
     this.db = new DatabaseSync(this.dbPath);
@@ -724,9 +729,16 @@ export class FiestaStore {
     }
   }
 
+  private assertPublishingAllowed(receiver: string): void {
+    if (!this.deps.allowPublishing && PROVIDERS[receiver]?.publish) {
+      throw new TransferError("Direct publishing is disabled on this instance.");
+    }
+  }
+
   async convertAndStore(source: string, reference: string, receiver = "whatsapp",
     { target = "", title = "", selection, generatePreviews = true, ownerId }:
       { target?: string; title?: string; selection?: string; generatePreviews?: boolean; ownerId?: number } = {}): Promise<ExportRecord> {
+    this.assertPublishingAllowed(receiver);
     return this.withAccountWork(ownerId, async () => {
       const pack = await this.deps.readPack(source, reference, selection === undefined ? { title } : { title, selection });
       const [delivery, result] = await this.deps.executeTransfer(pack, source, reference, receiver, {
@@ -745,6 +757,7 @@ export class FiestaStore {
     if (!PROVIDERS[source] || source === "files" || source === "mobile") {
       throw new TransferError(`Tracking is not supported for source '${source}'.`);
     }
+    this.assertPublishingAllowed(receiver);
     const provider = PROVIDERS[receiver];
     if (!provider) throw new TransferError(`Unsupported receiver '${receiver}'.`);
     if (!provider.write && !provider.publish) throw new TransferError(`Provider '${receiver}' cannot receive packs.`);
@@ -886,6 +899,7 @@ export class FiestaStore {
     const now = timestamp();
     try {
       if (!this.getTracked(id)) return { tracked: item, changed: false, export: null, error: "Tracked pack not found." };
+      this.assertPublishingAllowed(receiver);
       const issue = trackingIssue(receiver);
       if (issue) throw new TransferError(issue);
       const active = this.findTrackedAlias(source, trackedSourceReference(source, reference), receiver,

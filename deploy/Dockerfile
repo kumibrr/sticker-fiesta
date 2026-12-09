@@ -16,4 +16,4 @@ COPY src ./src
 COPY assets/privacy/PrivacyPolicy.html ./assets/privacy/PrivacyPolicy.html
 
 EXPOSE 8765
-CMD ["sh", "-c", "mkdir -p /var/lib/sticker-fiesta && chown -R node:node /var/lib/sticker-fiesta && exec su -s /bin/sh node -c 'exec node src/cli.ts serve --host 0.0.0.0 --data /var/lib/sticker-fiesta --sync-interval 60'"]
+CMD ["sh", "-c", "mkdir -p /var/lib/sticker-fiesta && chown -R node:node /var/lib/sticker-fiesta && exec setpriv --reuid=node --regid=node --init-groups -- node src/cli.ts serve --host 0.0.0.0 --data /var/lib/sticker-fiesta --sync-interval 60"]

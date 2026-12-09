@@ -10,6 +10,7 @@ import StickerFiestaCore
 struct StickerFiestaApp: App {
     @UIApplicationDelegateAdaptor(StickerFiestaDelegate.self) private var delegate
     @StateObject private var model = LibraryModel()
+    @State private var incomingURL: URL?
 
     var body: some Scene {
         WindowGroup {
@@ -17,7 +18,14 @@ struct StickerFiestaApp: App {
                 if model.shouldShowOnboarding {
                     OnboardingView(model: model)
                 } else {
-                    LibraryView(model: model)
+                    LibraryView(model: model, incomingURL: $incomingURL)
+                }
+            }
+            .onOpenURL { url in
+                incomingURL = url
+                if model.shouldShowOnboarding,
+                   ImportActivityAttributes.collectionID(from: url) != nil || telegramPackName(from: url) != nil {
+                    model.dismissOnboarding()
                 }
             }
             .task {
@@ -25,6 +33,13 @@ struct StickerFiestaApp: App {
             }
         }
     }
+}
+
+func telegramPackName(from url: URL) -> String? {
+    guard url.scheme?.lowercased() == "stickerfiesta", url.host?.lowercased() == "pack" else { return nil }
+    let name = url.lastPathComponent
+    guard url.pathComponents.count == 2, (try? SetLink.name(from: name)) == name else { return nil }
+    return name
 }
 
 @MainActor
@@ -88,6 +103,7 @@ final class LibraryModel: ObservableObject {
     private var waitingForCurrentAction: [CheckedContinuation<Void, Never>] = []
     private var fileUploadDecision: CheckedContinuation<URL?, Never>?
     private var creatorPackDecision: CheckedContinuation<String?, Never>?
+    private var loading = false
     private var startingTelegramSignIn = false
     private var loginPollTask: Task<Void, Never>?
 
@@ -119,16 +135,24 @@ final class LibraryModel: ObservableObject {
               let session = try? AppRuntime.activeSession(),
               let url = session.url else { return }
         let client = StickerFiestaServerClient(baseURL: url, sessionToken: session.sessionToken)
-        guard let remotePacks = try? await client.trackedTelegramPacks() else { return }
-        let existingNames = Set(collections.map { $0.telegramName.lowercased() })
-        let missing = remotePacks.filter { !existingNames.contains($0.reference.lowercased()) }
+        guard let remotePacks = try? await client.trackedTelegramPacks(),
+              let activeSession = try? AppRuntime.activeSession(),
+              activeSession.url == url, activeSession.sessionToken == session.sessionToken else { return }
+        var existingNames = Set(trackedSets.map { $0.telegramName.lowercased() })
+        let missing = remotePacks.filter { existingNames.insert($0.reference.lowercased()).inserted }
         guard !missing.isEmpty else { return }
         _ = await perform("Syncing packs from Telegram bot…") {
             let library = try AppRuntime.library.get()
             var imported = 0
             for pack in missing {
-                if (try? await library.trackAndSync(pack.reference, from: client)) != nil {
+                try Task.checkCancellation()
+                do {
+                    _ = try await library.trackAndSync(pack.reference, from: client)
                     imported += 1
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    continue
                 }
             }
             return imported > 0 ? "Synced \(imported) new pack\(imported == 1 ? "" : "s") from Telegram bot." : nil
@@ -136,19 +160,28 @@ final class LibraryModel: ObservableObject {
     }
 
     func load() async {
+        guard !loading, !working else { return }
+        loading = true
         await reload()
-        guard connected, !working else { return }
         Task { @MainActor [weak self] in
-            guard let self, self.connected, !self.working else { return }
+            guard let self else { return }
+            defer { self.loading = false }
+            guard self.connected, !self.working else { return }
             await self.syncBotPacks()
             let cutoff = Date().addingTimeInterval(-AppRuntime.interval)
             let due = self.trackedSets.filter { ($0.lastChecked ?? .distantPast) < cutoff }
-            if !due.isEmpty {
-                _ = await self.perform("Checking Telegram for updates…") {
-                    try await self.refresh(due)
-                }
-            }
+            await self.refreshAndMarkUpdates(due)
         }
+    }
+
+    func openTelegramPack(_ name: String) async -> String? {
+        while working {
+            await withCheckedContinuation { waitingForCurrentAction.append($0) }
+        }
+        if let existing = trackedSets.first(where: { $0.telegramName.caseInsensitiveCompare(name) == .orderedSame }) {
+            return existing.id
+        }
+        return await add(name)
     }
 
     func add(_ link: String) async -> String? {
@@ -517,8 +550,11 @@ final class LibraryModel: ObservableObject {
 
     func syncAll() async {
         await syncBotPacks()
-        let candidates = trackedSets
-        guard !candidates.isEmpty else { return }
+        await refreshAndMarkUpdates(trackedSets)
+    }
+
+    private func refreshAndMarkUpdates(_ candidates: [StickerCollection]) async {
+        guard !candidates.isEmpty, !working else { return }
         let before = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, ($0.stickerCount, $0.parts.map(\.revision))) })
         _ = await perform("Checking Telegram for updates…") {
             try await self.refresh(candidates)
@@ -556,6 +592,10 @@ final class LibraryModel: ObservableObject {
                 return "Sticker set checked."
             }
             return "Synced and updated \(updated.joined(separator: ", "))."
+        }
+        if let before, let collection = collections.first(where: { $0.id == id }),
+           collection.stickerCount != before.0 || collection.parts.map(\.revision) != before.1 {
+            markPacksUpdated([id])
         }
     }
 

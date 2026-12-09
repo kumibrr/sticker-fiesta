@@ -96,12 +96,14 @@ function serializeSync(store: FiestaStore, result: SyncResult) {
   };
 }
 
-function providersPayload() {
+function providersPayload(publicMode: boolean) {
   const env: Readonly<Record<string, boolean>> = envStatus();
   const configured = (entry: { env_vars: readonly string[] }) => ({
     ...entry, configured: entry.env_vars.every((name) => env[name]),
   });
-  const receivers = RECEIVER_CATALOG.map((entry) => ({ ...configured(entry), tracking_issue: trackingIssue(entry.id) }));
+  const receivers = RECEIVER_CATALOG
+    .filter((entry) => !publicMode || entry.category !== "publish")
+    .map((entry) => ({ ...configured(entry), tracking_issue: trackingIssue(entry.id) }));
   return { sources: SOURCE_CATALOG.map(configured), receivers, env };
 }
 
@@ -2115,6 +2117,11 @@ async function readJson(request: IncomingMessage): Promise<Record<string, unknow
   return data as Record<string, unknown>;
 }
 
+function storeLink(value: string | undefined, fallback: string): string {
+  const url = URL.parse(value?.trim() ?? "");
+  return url?.protocol === "https:" ? url.href : fallback;
+}
+
 function text(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value.trim() || fallback : fallback;
 }
@@ -2181,7 +2188,7 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
     return json(200, buildInstanceInfo(publicConfig));
   }
   if (publicConfig.publicMode && path.startsWith("/api/") && path !== "/api/health" && path !== "/api/ready" && path !== "/api/info" && path !== "/api/telegram/webhook") {
-    const clientIp = extractClientIp(request, publicConfig.trustProxy);
+    const clientIp = extractClientIp(request, publicConfig);
     const isSessionEndpoint = path === "/api/session";
     const isFileDownload = path === "/api/telegram/file" || path.startsWith("/api/exports/");
     const bucket = isSessionEndpoint ? `session:${clientIp}` : isFileDownload ? `file:${clientIp}` : `api:${clientIp}`;
@@ -2204,7 +2211,7 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
     const input = await readJson(request);
     const turnstileToken = text(input.turnstile_token ?? input.token);
     if (!turnstileToken) return json(400, { error: "Missing Turnstile verification token." });
-    const clientIp = extractClientIp(request, publicConfig.trustProxy);
+    const clientIp = extractClientIp(request, publicConfig);
     const verify = deps.verifyTurnstile ?? defaultTurnstileVerifier;
     const ok = await verify(turnstileToken, clientIp, publicConfig.turnstileSecret);
     if (!ok) return json(401, { error: "Turnstile verification failed." });
@@ -2232,8 +2239,8 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
   if (openPackMatch && (method === "GET" || method === "HEAD")) {
     const packName = openPackMatch[1];
     const deepLink = `stickerfiesta://pack/${encodeURIComponent(packName)}`;
-    const appStoreUrl = (process.env.APP_STORE_URL ?? "https://apps.apple.com/search?term=Sticker+Fiesta").trim();
-    const playStoreUrl = (process.env.PLAY_STORE_URL ?? "https://play.google.com/store/apps/details?id=dev.stickerfiesta.stickers").trim();
+    const appStoreUrl = storeLink(process.env.APP_STORE_URL, "https://apps.apple.com/search?term=Sticker+Fiesta");
+    const playStoreUrl = storeLink(process.env.PLAY_STORE_URL, "https://play.google.com/store/apps/details?id=dev.stickerfiesta.stickers");
     const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -2254,13 +2261,13 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
     <p>Pack: <strong>${packName}</strong></p>
     <a id="open-btn" class="btn" href="${deepLink}" target="_top" rel="noopener">Open in Sticker Fiesta</a>
     <p class="stores">Don’t have the app yet?<br />
-      <a href="${appStoreUrl}">App Store</a> · <a href="${playStoreUrl}">Google Play</a>
+      <a id="app-store" href="${appStoreUrl.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">App Store</a> · <a id="play-store" href="${playStoreUrl.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">Google Play</a>
     </p>
   </div>
   <script>
     var deepLink = ${JSON.stringify(deepLink)};
-    var appStoreUrl = ${JSON.stringify(appStoreUrl)};
-    var playStoreUrl = ${JSON.stringify(playStoreUrl)};
+    var appStoreUrl = document.getElementById("app-store").href;
+    var playStoreUrl = document.getElementById("play-store").href;
     var ua = navigator.userAgent || "";
     var isAndroid = /Android/i.test(ua);
     var isIOS = /iPhone|iPad|iPod/i.test(ua);
@@ -2294,8 +2301,9 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
   const bundleMatch = /^\/api\/exports\/([\w-]{16,64})\/bundle\.zip$/.exec(path);
   const exportMatch = method === "GET" && /^\/api\/exports\/([\w-]{16,64})$/.exec(path);
   const downloadMetadata = method === "HEAD" && Boolean(fileMatch || bundleMatch);
+  const trackingRoute = path === "/api/tracked" || path.startsWith("/api/tracked/");
   const protectedRoute = path === "/api/convert" || path === "/api/upload" || path === "/api/upload/select" ||
-    path === "/api/tracked" || path.startsWith("/api/tracked/") || Boolean(exportMatch);
+    trackingRoute || Boolean(exportMatch);
   const publicApiRoute = protectedRoute || /^\/api\/telegram\/sticker-set\/[A-Za-z0-9_]{1,64}$/.test(path) || path === "/api/telegram/file";
   const publicAuthorized = publicConfig.publicMode && verifyPublicAuthorization(request, publicConfig);
   if (publicConfig.publicMode && publicApiRoute && publicConfig.authRequired && !publicAuthorized && !store.getAuthSession(bearerToken(request))) {
@@ -2305,7 +2313,7 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
   const rawToken = bearerToken(request);
   const session = rawToken ? store.getAuthSession(rawToken) : null;
   const signInRequired = () => json(401, { error: "Sign in with Telegram first." });
-  if (sessionRequired && !session) return signInRequired();
+  if ((sessionRequired || (publicConfig.publicMode && trackingRoute)) && !session) return signInRequired();
   const ownerId = session?.user.id;
   const scope = ownerId === undefined ? { chatId: "" } : { accountId: ownerId };
   async function withSession(work: () => void | Promise<void>) {
@@ -2327,7 +2335,7 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
       const ready = !requireAuth || recentPoll;
       return json(ready ? 200 : 503, { ok: ready, telegram_poll_recent: recentPoll });
     }
-    if (path === "/api/providers") return json(200, providersPayload());
+    if (path === "/api/providers") return json(200, providersPayload(publicConfig.publicMode));
     if (path === "/api/auth/telegram/poll") {
       const nonce = (url.searchParams.get("nonce") ?? "").trim();
       if (!nonce) return json(400, { error: "Missing login nonce." });
@@ -2626,13 +2634,15 @@ export async function serveWebApp(dataDir: string, {
   const useWebhook = Boolean(webhookSecret && process.env.TELEGRAM_BOT_TOKEN?.trim());
   const client = (withTelegramBot || useWebhook) ? new TelegramBotClient(getTelegramToken()) : null;
   const allowedUsers = client ? parseAllowedUsers(allowedUsersRaw ?? process.env.TELEGRAM_ALLOWED_USERS) : undefined;
-  const store = new FiestaStore(dataDir);
+  const publicConfig = loadPublicServerConfig();
+  const store = new FiestaStore(dataDir, { allowPublishing: !publicConfig.publicMode });
   const webhookBot = (useWebhook && client) ? new StickerFiestaBot(store, client, { allowedUsers }) : undefined;
   const controller = new AbortController();
   const { signal } = controller;
   const shutdown = onShutdown(controller);
   const server = createWebServer(store, {
     host,
+    publicConfig,
     requireAuth: requireAuth ?? withTelegramBot,
     syncIntervalMinutes,
     telegramBot: webhookBot,
@@ -2656,7 +2666,8 @@ export async function serveWebApp(dataDir: string, {
         if (!signal.aborted) console.warn("Could not read Telegram bot username on startup.");
       }
       if (signal.aborted) return shutdown.exitCode();
-      if (useWebhook) {
+      if (webhookBot) {
+        background.push(runSyncLoop(() => webhookBot.checkAllAndNotify(), syncIntervalMinutes || 60, signal));
         const apiUrl = (process.env.API_URL ?? process.env.STICKER_FIESTA_URL ?? "").trim().replace(/\/+$/, "");
         if (apiUrl) {
           try {

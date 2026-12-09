@@ -239,14 +239,22 @@ export class StickerFiestaBot {
             "That sticker is not attached to a Telegram sticker set. Send a sticker from a named pack or paste a t.me/addstickers/ link.", replyTo);
           return;
         }
+        if (!/^[A-Za-z0-9_]{1,64}$/.test(ref)) throw new TransferError("Invalid Telegram sticker set name.");
         this.store.addTracked("telegram", ref, this.defaultReceiver, { chatId: String(chatId) });
         const apiUrl = (process.env.API_URL ?? process.env.STICKER_FIESTA_URL ?? "https://sticker-fiesta-api.fly.dev")
           .trim()
           .replace(/\/+$/, "");
-        const openUrl = `${apiUrl}/open/pack/${encodeURIComponent(ref)}`;
+        const baseUrl = URL.parse(apiUrl);
+        if (!baseUrl || !["http:", "https:"].includes(baseUrl.protocol)) {
+          throw new TransferError("The Sticker Fiesta server URL is invalid.");
+        }
+        baseUrl.pathname = `${baseUrl.pathname.replace(/\/+$/, "")}/open/pack/${ref}`;
+        baseUrl.search = "";
+        baseUrl.hash = "";
+        const openUrl = baseUrl.href.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
         await this.client.sendMessage(
           chatId,
-          `Your sticker pack has been processed!\n<a href="${openUrl}">Open in Sticker Fiesta</a>`,
+          `Open this Telegram pack in Sticker Fiesta:\n<a href="${openUrl}">Open in Sticker Fiesta</a>`,
           replyTo,
           { parseMode: "HTML" },
         );

@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { envStatus, SOURCE_CATALOG } from "./registry.ts";
 
@@ -8,6 +9,7 @@ export interface PublicServerConfig {
   version: string;
   startTime: number;
   trustProxy: boolean;
+  clientIpHeader: string;
   authRequired: boolean;
   apiKeys: readonly string[];
   turnstileSitekey: string;
@@ -58,7 +60,8 @@ export function loadPublicServerConfig(
     instanceUrl: (overrides.instanceUrl ?? env.API_URL ?? env.STICKER_FIESTA_URL ?? "").trim().replace(/\/+$/, ""),
     version: overrides.version ?? DEFAULT_VERSION,
     startTime: overrides.startTime ?? Date.now(),
-    trustProxy: overrides.trustProxy ?? parseBool(env.TRUST_PROXY, publicMode),
+    trustProxy: overrides.trustProxy ?? parseBool(env.TRUST_PROXY, false),
+    clientIpHeader: (overrides.clientIpHeader ?? env.CLIENT_IP_HEADER ?? "x-forwarded-for").trim().toLowerCase(),
     authRequired: overrides.authRequired ?? parseBool(env.API_AUTH_REQUIRED, false),
     apiKeys: overrides.apiKeys ?? rawKeys,
     turnstileSitekey,
@@ -72,19 +75,13 @@ export function loadPublicServerConfig(
   };
 }
 
-export function extractClientIp(request: IncomingMessage, trustProxy: boolean): string {
+export function extractClientIp(request: IncomingMessage, { trustProxy, clientIpHeader }: PublicServerConfig): string {
   if (trustProxy) {
-    const cfIp = request.headers["cf-connecting-ip"];
-    if (typeof cfIp === "string" && cfIp.trim()) return cfIp.trim();
-    const forwarded = request.headers["x-forwarded-for"];
-    if (typeof forwarded === "string" && forwarded.trim()) {
-      const first = forwarded.split(",")[0]?.trim();
-      if (first) return first;
-    }
-    const realIp = request.headers["x-real-ip"];
-    if (typeof realIp === "string" && realIp.trim()) return realIp.trim();
+    const forwarded = request.headers[clientIpHeader];
+    const clientIp = typeof forwarded === "string" ? forwarded.split(",").at(-1)?.trim() : undefined;
+    if (clientIp && isIP(clientIp)) return clientIp;
   }
-  return request.socket?.remoteAddress || "unknown";
+  return request.socket.remoteAddress || "unknown";
 }
 
 interface BucketEntry {

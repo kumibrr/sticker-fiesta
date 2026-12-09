@@ -94,6 +94,7 @@ private enum LibraryDestination: Hashable {
 @MainActor
 struct LibraryView: View {
     @ObservedObject var model: LibraryModel
+    @Binding var incomingURL: URL?
     @Environment(\.scenePhase) private var scenePhase
     @State private var navigationPath: [LibraryDestination] = []
     @State private var showingProviders = false
@@ -154,25 +155,22 @@ struct LibraryView: View {
                 }
             }
         }
-        .onOpenURL { url in
+        .onChange(of: model.hasLoadedLibrary ? incomingURL : nil, initial: true) { _, pendingURL in
+            guard let url = pendingURL else { return }
+            incomingURL = nil
             if let id = ImportActivityAttributes.collectionID(from: url) {
                 addPackAction = nil
                 showingProviders = false
                 sendingCollection = nil
                 navigationPath = [.whatsAppImport(id)]
-            } else if url.scheme?.lowercased() == "stickerfiesta",
-                      url.host?.lowercased() == "pack" {
-                let name = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                if !name.isEmpty {
-                    addPackAction = nil
-                    showingProviders = false
-                    sendingCollection = nil
-                    Task {
-                        if let existing = model.collections.first(where: { $0.telegramName.caseInsensitiveCompare(name) == .orderedSame }) {
-                            navigationPath = [.collection(existing.id)]
-                        } else if let id = await model.add(name) {
-                            navigationPath = [.collection(id)]
-                        }
+            } else if let name = telegramPackName(from: url) {
+                addPackAction = nil
+                showingProviders = false
+                sendingCollection = nil
+                Task {
+                    if let id = await model.openTelegramPack(name) {
+                        model.markPackSeen(id)
+                        navigationPath = [.collection(id)]
                     }
                 }
             } else if url.isFileURL {
@@ -466,22 +464,27 @@ private final class PackCoverCache: @unchecked Sendable {
         try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
     }
 
-    func cachedInMemory(for id: String) -> UIImage? {
-        memory.object(forKey: id as NSString)
+    func cachedInMemory(for id: String, revision: UUID) -> UIImage? {
+        memory.object(forKey: "\(id)-\(revision.uuidString)" as NSString)
     }
 
-    func loadFromDisk(for id: String) -> UIImage? {
+    // Prefix the PNG with its revision so each collection only needs one cache file.
+    func loadFromDisk(for id: String, revision: UUID) -> UIImage? {
         let url = diskDirectory.appendingPathComponent("\(id).png")
-        guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return nil }
-        memory.setObject(image, forKey: id as NSString)
+        let header = Data(revision.uuidString.utf8)
+        guard let data = try? Data(contentsOf: url), data.starts(with: header),
+              let image = UIImage(data: Data(data.dropFirst(header.count))) else { return nil }
+        memory.setObject(image, forKey: "\(id)-\(revision.uuidString)" as NSString)
         return image
     }
 
-    func store(_ image: UIImage, for id: String) {
-        memory.setObject(image, forKey: id as NSString)
+    func store(_ image: UIImage, for id: String, revision: UUID) {
+        memory.setObject(image, forKey: "\(id)-\(revision.uuidString)" as NSString)
         let url = diskDirectory.appendingPathComponent("\(id).png")
         if let png = image.pngData() {
-            try? png.write(to: url, options: .atomic)
+            var data = Data(revision.uuidString.utf8)
+            data.append(png)
+            try? data.write(to: url, options: .atomic)
         }
     }
 }
@@ -493,15 +496,20 @@ private struct PackGridTile: View {
     let hasUpdate: Bool
     let onTap: () -> Void
     @State private var cover: UIImage?
+    @State private var coverRevision: UUID?
 
     init(model: LibraryModel, collection: StickerCollection, hasUpdate: Bool, onTap: @escaping () -> Void) {
         self.model = model
         self.collection = collection
         self.hasUpdate = hasUpdate
         self.onTap = onTap
-        let cached = PackCoverCache.shared.cachedInMemory(for: collection.id)
-            ?? PackCoverCache.shared.loadFromDisk(for: collection.id)
+        let revision = collection.parts.first?.revision
+        let cached = revision.flatMap {
+            PackCoverCache.shared.cachedInMemory(for: collection.id, revision: $0)
+                ?? PackCoverCache.shared.loadFromDisk(for: collection.id, revision: $0)
+        }
         _cover = State(initialValue: cached)
+        _coverRevision = State(initialValue: cached == nil ? nil : revision)
     }
 
     var body: some View {
@@ -511,7 +519,7 @@ private struct PackGridTile: View {
                     ZStack {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .fill(fiestaCard)
-                        if let cover {
+                        if let cover, coverRevision == collection.parts.first?.revision {
                             Image(uiImage: cover)
                                 .resizable()
                                 .scaledToFit()
@@ -551,20 +559,19 @@ private struct PackGridTile: View {
             }
         }
         .buttonStyle(.plain)
-        .task(id: collection.id) {
-            if cover != nil { return }
+        .task(id: collection.parts.first?.revision) {
+            guard let revision = collection.parts.first?.revision, coverRevision != revision else { return }
             let id = collection.id
-            if let diskImage = await Task.detached(priority: .userInitiated, operation: {
-                PackCoverCache.shared.loadFromDisk(for: id)
-            }).value {
-                cover = diskImage
-                return
-            }
-            if let first = (try? await model.gallerySources(in: id))?.stickers.first,
-               let cg = await StickerThumbnailLoader.shared.read(first.url) {
+            if let cached = PackCoverCache.shared.cachedInMemory(for: id, revision: revision)
+                ?? PackCoverCache.shared.loadFromDisk(for: id, revision: revision) {
+                cover = cached
+                coverRevision = revision
+            } else if let first = (try? await model.gallerySources(in: id))?.stickers.first,
+                      let cg = await StickerThumbnailLoader.shared.read(first.url), !Task.isCancelled {
                 let image = UIImage(cgImage: cg)
-                PackCoverCache.shared.store(image, for: id)
+                PackCoverCache.shared.store(image, for: id, revision: revision)
                 cover = image
+                coverRevision = revision
             }
         }
     }
@@ -2073,9 +2080,10 @@ private struct CollectionView: View {
                 .listStyle(.insetGrouped)
                 .navigationTitle(collection.title)
                 .navigationBarTitleDisplayMode(.inline)
-                .task(id: collection.id) {
+                .task(id: collection.parts.first?.revision) {
+                    coverImage = nil
                     if let first = (try? await model.gallerySources(in: collection.id))?.stickers.first,
-                       let cg = await StickerThumbnailLoader.shared.read(first.url) {
+                       let cg = await StickerThumbnailLoader.shared.read(first.url), !Task.isCancelled {
                         coverImage = UIImage(cgImage: cg)
                     }
                 }
