@@ -2155,6 +2155,14 @@ private struct CollectionView: View {
                                 Task { await model.sync(collection.id) }
                             }
                             .disabled(model.working || !model.connected)
+
+                            Button("Recreate sticker pack", systemImage: "arrow.triangle.2.circlepath") {
+                                Task {
+                                    await model.recreate(collection.id)
+                                    StickerThumbnailLoader.shared.clear()
+                                }
+                            }
+                            .disabled(model.working || !model.connected)
                         }
                         Button(role: .destructive) {
                             confirmingRemoval = true
@@ -2438,6 +2446,11 @@ private final class StickerThumbnailLoader {
 
     func cachedAnimation(_ url: URL) -> UIImage? {
         animationCache.object(forKey: url as NSURL)
+    }
+
+    func clear() {
+        cache.removeAllObjects()
+        animationCache.removeAllObjects()
     }
 
     func read(_ url: URL) async -> CGImage? {

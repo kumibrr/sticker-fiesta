@@ -635,6 +635,24 @@ final class LibraryModel: ObservableObject {
         }
     }
 
+    func recreate(_ id: String) async {
+        guard let existing = collections.first(where: { $0.id == id }), !existing.isFileImport else { return }
+        let telegramName = existing.telegramName
+        _ = await perform("Recreating the sticker pack…") {
+            let feed = try AppRuntime.feed()
+            let library = try await AppRuntime.library.value
+            let hadMessages = (try? self.messagesStore?.packs().contains(where: { $0.id == id })) == true
+            try await library.remove(id)
+            let recreated = try await library.trackAndSync(telegramName, from: feed)
+            if hadMessages, let messagesStore = self.messagesStore,
+               let source = try? await library.stickerSources(in: recreated.id) {
+                try await self.messagesExporter.publish(id: recreated.id, title: source.title, stickers: source.stickers,
+                                                        to: messagesStore)
+            }
+            return "Sticker pack recreated."
+        }
+    }
+
     @discardableResult
     func addToMessages(_ id: String) async -> Bool {
         guard let messagesStore else { return false }
