@@ -49,12 +49,15 @@ struct StickerFiestaImportWidget: Widget {
                                     .foregroundStyle(.white)
                             }
                         }
-                        if let nextURL = context.attributes.nextDestination {
-                            Link(destination: nextURL) {
-                                Label(context.state.complete ? "Done" : "Next", systemImage: context.state.complete ? "checkmark" : "arrow.right")
+                        if let appURL = context.attributes.destination {
+                            Link(destination: appURL) {
+                                Label("Open Sticker Fiesta", systemImage: "arrow.up.forward.app")
                                     .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 8)
+                                    .padding(.horizontal, 6)
                                     .background(Color.green, in: Capsule())
                                     .foregroundStyle(.white)
                             }
@@ -74,7 +77,7 @@ struct StickerFiestaImportWidget: Widget {
                     .accessibilityLabel(Text(context.state.stickerSummary))
             }
             .keylineTint(.green)
-            .widgetURL(context.attributes.destination)
+            .widgetURL(context.attributes.nextDestination ?? context.attributes.destination)
         }
     }
 
