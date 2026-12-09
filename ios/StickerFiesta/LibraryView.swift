@@ -107,8 +107,16 @@ struct LibraryView: View {
         NavigationStack(path: $navigationPath) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    if model.working && !model.awaitingFileDecision {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Syncing the pack")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     importActions
-                    SyncStatus(label: model.awaitingFileDecision ? nil : model.syncLabel, notice: model.notice)
                     if model.hasUnreadablePacks {
                         Label("Some saved packs couldn’t be opened. Add them again from their original link or file.",
                               systemImage: "exclamationmark.triangle")
@@ -167,10 +175,14 @@ struct LibraryView: View {
                 addPackAction = nil
                 showingProviders = false
                 sendingCollection = nil
+                let targetID = name.lowercased()
+                navigationPath = [.collection(targetID)]
                 Task {
                     if let id = await model.openTelegramPack(name) {
                         model.markPackSeen(id)
-                        navigationPath = [.collection(id)]
+                        if id != targetID {
+                            navigationPath = [.collection(id)]
+                        }
                     }
                 }
             } else if url.isFileURL {
@@ -1974,6 +1986,23 @@ private struct PackProviderDetailView: View {
                         confettiTrigger += 1
                     }
                 }
+            } else if model.working {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Syncing the pack")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal)
+                    .padding(.top, 12)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(fiestaCanvas)
+                .navigationTitle(id)
+                .navigationBarTitleDisplayMode(.inline)
             } else {
                 ContentUnavailableView("Pack Unavailable", systemImage: "sparkles.rectangle.stack")
             }
@@ -2000,6 +2029,15 @@ private struct CollectionView: View {
                 List {
                     Section {
                         VStack(alignment: .leading, spacing: 14) {
+                            if model.working {
+                                HStack(spacing: 6) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("Syncing the pack")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                             HStack(alignment: .center, spacing: 14) {
                                 ZStack {
                                     RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -2060,7 +2098,6 @@ private struct CollectionView: View {
                         }
                         .padding(.vertical, 4)
 
-                        SyncStatus(label: model.syncLabel, notice: model.notice)
                         if let error = collection.lastError, !error.isEmpty {
                             Text(error).foregroundStyle(.red)
                         }
@@ -2161,6 +2198,23 @@ private struct CollectionView: View {
                 } message: {
                     Text("Sticker Fiesta removes its local copies. Any copy already added to WhatsApp or Messages stays there.")
                 }
+            } else if model.working {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Syncing the pack")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal)
+                    .padding(.top, 12)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(fiestaCanvas)
+                .navigationTitle(id)
+                .navigationBarTitleDisplayMode(.inline)
             } else {
                 ContentUnavailableView("Pack Unavailable", systemImage: "sparkles.rectangle.stack")
             }
