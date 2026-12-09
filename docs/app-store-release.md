@@ -85,3 +85,10 @@ When submitting for public App Store review:
 - **Demo and review notes (Guideline 2.1).** Attach or link the original [Fiesta Tickets demo pack](../assets/release-demo/Fiesta-Tickets.stickerfiesta) and tell reviewers to open it from Files. For Telegram sync, keep a review server and its bot running, provide the HTTPS server address and a sample set link in **App Review Information → Notes**, and include the **Settings → Connect with Telegram → Start → return to Sticker Fiesta** steps. Ensure the review path is accessible if your bot restricts sign-in.
 - **Third-party trademarks (Guideline 5.2):** Frame screenshots and description around managing and importing your own or authorized sticker packs ("Compatible with WhatsApp and Telegram", rather than implying affiliation with Meta or Telegram).
 - **FFmpegKit / Open-source notices:** Third-party notices are already bundled in [ios/StickerFiesta/Licenses/Third-Party-Notices.txt](../ios/StickerFiesta/Licenses/Third-Party-Notices.txt) and [ios/FFmpegKitVideo/NOTICE.md](../ios/FFmpegKitVideo/NOTICE.md).
+
+## Pre-Submission Reminder: WhatsApp "View Sticker Pack" Store Links
+
+Before submitting to the App Store and Google Play (once the live store IDs/URLs are known):
+- **iOS (`ios/Core/Sources/StickerFiestaCore/StickerLibrary.swift`):** Add `ios_app_store_link` (`https://apps.apple.com/app/id<APP_STORE_ID>`) and `android_play_store_link` (`https://play.google.com/store/apps/details?id=dev.stickerfiesta.stickers`) to the WhatsApp pasteboard `Payload`.
+- **Android (`app/src/main/java/dev/stickerfiesta/stickers/WhatsAppStickerProvider.java`):** Populate `android_play_store_link` and `ios_app_download_link` in `addPack()`.
+- **Note:** WhatsApp strictly validates official store domains (`apps.apple.com` / `itunes.apple.com` and `play.google.com`) and rejects custom `https://` redirect URLs.
