@@ -20,7 +20,9 @@ enum ImportLiveActivity {
         return try? ImportActivity.request(
             attributes: ImportActivityAttributes(
                 collectionID: collection.id,
-                iconData: compactIconData(from: iconData)
+                iconData: compactIconData(from: iconData),
+                sourceProvider: collection.provider ?? "telegram",
+                targetProvider: "whatsapp"
             ),
             content: content(for: collection),
             pushType: nil

@@ -1711,6 +1711,23 @@ private struct WhatsAppPartsSection: View {
 
     private var isMultipart: Bool { collection.parts.count > 1 }
 
+    private func providerBrandColor(_ provider: String) -> Color {
+        switch provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "telegram":
+            return Color(red: 0.165, green: 0.671, blue: 0.933)
+        case "whatsapp":
+            return Color(red: 0.145, green: 0.827, blue: 0.400)
+        case "signal":
+            return Color(red: 0.227, green: 0.463, blue: 0.941)
+        case "discord":
+            return Color(red: 0.345, green: 0.396, blue: 0.949)
+        case "messages", "apple messages", "imessage":
+            return Color(red: 0.204, green: 0.780, blue: 0.349)
+        default:
+            return accentInk
+        }
+    }
+
     var body: some View {
         let partRanges = collection.whatsAppPartRanges
         Section {
@@ -1726,14 +1743,16 @@ private struct WhatsAppPartsSection: View {
                         .animation(.easeInOut(duration: 0.25), value: added)
 
                     GeometryReader { geo in
+                        let sourceColor = providerBrandColor(collection.provider ?? "telegram")
+                        let targetColor = providerBrandColor("whatsapp")
                         ZStack(alignment: .leading) {
                             Capsule()
-                                .fill(Color.green.opacity(0.2))
+                                .fill(targetColor.opacity(0.2))
                                 .frame(height: 8)
                             Capsule()
                                 .fill(
                                     LinearGradient(
-                                        colors: [accentInk, .green],
+                                        colors: [sourceColor, targetColor],
                                         startPoint: .leading,
                                         endPoint: .trailing
                                     )

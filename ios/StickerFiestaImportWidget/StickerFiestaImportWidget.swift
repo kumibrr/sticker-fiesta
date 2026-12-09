@@ -14,7 +14,11 @@ struct StickerFiestaImportWidget: Widget {
                         .lineLimit(2)
                 }
 
-                ImportProgressView(state: context.state)
+                ImportProgressView(
+                    state: context.state,
+                    sourceColor: providerBrandColor(context.attributes.sourceProvider),
+                    targetColor: providerBrandColor(context.attributes.targetProvider)
+                )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
@@ -27,10 +31,14 @@ struct StickerFiestaImportWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(alignment: .leading, spacing: 6) {
-                        ImportProgressBar(state: context.state)
+                        ImportProgressBar(
+                            state: context.state,
+                            sourceColor: providerBrandColor(context.attributes.sourceProvider),
+                            targetColor: providerBrandColor(context.attributes.targetProvider)
+                        )
                         Text(context.state.complete ? "Import complete!" : "\(context.state.importedParts) of \(context.state.totalParts) parts")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(context.state.complete ? .green : .primary)
+                            .foregroundStyle(context.state.complete ? providerBrandColor(context.attributes.targetProvider) : .primary)
                             .monospacedDigit()
                             .contentTransition(.numericText())
                             .animation(.easeInOut(duration: 0.25), value: context.state.importedParts)
@@ -68,13 +76,23 @@ struct StickerFiestaImportWidget: Widget {
             } compactLeading: {
                 packIcon(context.attributes, state: context.state, size: 22)
             } compactTrailing: {
-                CircularProgressArrow(progress: context.state.progress, complete: context.state.complete)
+                CircularProgressArrow(
+                    progress: context.state.progress,
+                    complete: context.state.complete,
+                    sourceColor: providerBrandColor(context.attributes.sourceProvider),
+                    targetColor: providerBrandColor(context.attributes.targetProvider)
+                )
                     .padding(.leading, 3)
                     .padding(.trailing, 1)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(context.state.stickerSummary))
             } minimal: {
-                CircularProgressArrow(progress: context.state.progress, complete: context.state.complete)
+                CircularProgressArrow(
+                    progress: context.state.progress,
+                    complete: context.state.complete,
+                    sourceColor: providerBrandColor(context.attributes.sourceProvider),
+                    targetColor: providerBrandColor(context.attributes.targetProvider)
+                )
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(context.state.stickerSummary))
             }
@@ -105,21 +123,47 @@ struct StickerFiestaImportWidget: Widget {
     }
 }
 
+private func providerBrandColor(_ provider: String) -> Color {
+    switch provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "telegram":
+        return Color(red: 0.165, green: 0.671, blue: 0.933) // #2AABEE
+    case "whatsapp":
+        return Color(red: 0.145, green: 0.827, blue: 0.400) // #25D366
+    case "signal":
+        return Color(red: 0.227, green: 0.463, blue: 0.941) // #3A76F0
+    case "discord":
+        return Color(red: 0.345, green: 0.396, blue: 0.949) // #5865F2
+    case "messages", "apple messages", "imessage":
+        return Color(red: 0.204, green: 0.780, blue: 0.349) // #34C759
+    default:
+        return Color(red: 0.486, green: 0.227, blue: 0.929) // Fiesta Purple
+    }
+}
+
 private struct CircularProgressArrow: View {
     let progress: CGFloat
     let complete: Bool
+    let sourceColor: Color
+    let targetColor: Color
 
     var body: some View {
         ZStack {
             Circle()
-                .stroke(Color.green.opacity(0.28), lineWidth: 2.2)
+                .stroke(targetColor.opacity(0.26), lineWidth: 2.2)
             Circle()
                 .trim(from: 0, to: min(max(progress, 0.04), 1))
-                .stroke(.green, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                .stroke(
+                    LinearGradient(
+                        colors: [sourceColor, targetColor],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                )
                 .rotationEffect(.degrees(-90))
             Image(systemName: complete ? "checkmark" : "arrow.right")
                 .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(.green)
+                .foregroundStyle(targetColor)
         }
         .padding(1.5)
         .frame(width: 24, height: 24)
@@ -128,6 +172,8 @@ private struct CircularProgressArrow: View {
 
 private struct ImportProgressBar: View {
     let state: ImportActivityAttributes.ContentState
+    let sourceColor: Color
+    let targetColor: Color
 
     var body: some View {
         ZStack(alignment: .trailing) {
@@ -135,12 +181,12 @@ private struct ImportProgressBar: View {
                 let clamped = min(max(Double(state.progress), 0), 1)
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(Color.green.opacity(0.2))
+                        .fill(targetColor.opacity(0.2))
                         .frame(height: 8)
                     Capsule()
                         .fill(
                             LinearGradient(
-                                colors: [Color(red: 0.486, green: 0.227, blue: 0.929), .green],
+                                colors: [sourceColor, targetColor],
                                 startPoint: .leading,
                                 endPoint: .trailing
                             )
@@ -164,10 +210,12 @@ private struct ImportProgressBar: View {
 
 private struct ImportProgressView: View {
     let state: ImportActivityAttributes.ContentState
+    let sourceColor: Color
+    let targetColor: Color
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ImportProgressBar(state: state)
+            ImportProgressBar(state: state, sourceColor: sourceColor, targetColor: targetColor)
 
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline) {

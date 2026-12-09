@@ -23,10 +23,19 @@ struct ImportActivityAttributes: ActivityAttributes, Sendable {
 
     let collectionID: String
     let iconData: Data?
+    let sourceProvider: String
+    let targetProvider: String
 
-    init(collectionID: String, iconData: Data? = nil) {
+    init(
+        collectionID: String,
+        iconData: Data? = nil,
+        sourceProvider: String = "Telegram",
+        targetProvider: String = "WhatsApp"
+    ) {
         self.collectionID = collectionID
         self.iconData = iconData
+        self.sourceProvider = sourceProvider
+        self.targetProvider = targetProvider
     }
 
     var destination: URL? {
