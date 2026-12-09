@@ -81,13 +81,7 @@ final class LibraryModel: ObservableObject {
         }
     }
 
-    @Published private(set) var collections: [StickerCollection] = {
-        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return [] }
-        let url = caches.appendingPathComponent("collections-index.json")
-        guard let data = try? Data(contentsOf: url),
-              let cached = try? JSONDecoder().decode([StickerCollection].self, from: data) else { return [] }
-        return cached
-    }()
+    @Published private(set) var collections: [StickerCollection] = []
     @Published private(set) var hasUnreadablePacks = false
     @Published private(set) var hasLoadedLibrary = false
     @Published private(set) var connected = false
@@ -104,7 +98,7 @@ final class LibraryModel: ObservableObject {
     @Published private(set) var whatsAppCatalogRetry: WhatsAppCatalogRetry?
     @Published var errorMessage: String?
 
-    private let messagesStore = MessagesStickerStore.configured()
+    private lazy var messagesStore = MessagesStickerStore.configured()
     private let messagesExporter = MessagesExporter()
     private var waitingForCurrentAction: [CheckedContinuation<Void, Never>] = []
     private var fileUploadDecision: CheckedContinuation<URL?, Never>?
@@ -117,6 +111,7 @@ final class LibraryModel: ObservableObject {
     var awaitingFileDecision: Bool { fileUploadRequest != nil || creatorPackRequest != nil || convertingFileUpload }
     var supportsMessages: Bool { messagesStore != nil }
     var trackedSets: [StickerCollection] { collections.filter { !$0.isFileImport } }
+    var hasTrackedSets: Bool { collections.contains { !$0.isFileImport } }
     var hasBundledServerURL: Bool { AppRuntime.bundledServerURL != nil }
     var shouldShowOnboarding: Bool { !connected && !onboardingDismissed }
 
@@ -148,7 +143,7 @@ final class LibraryModel: ObservableObject {
         let missing = remotePacks.filter { existingNames.insert($0.reference.lowercased()).inserted }
         guard !missing.isEmpty else { return }
         _ = await perform("Syncing packs from Telegram bot…") {
-            let library = try AppRuntime.library.get()
+            let library = try await AppRuntime.library.value
             var imported = 0
             for pack in missing {
                 try Task.checkCancellation()
@@ -168,6 +163,17 @@ final class LibraryModel: ObservableObject {
     func load() async {
         guard !loading, !working else { return }
         loading = true
+        if !hasLoadedLibrary {
+            _ = AppRuntime.library // Initialize the library alongside the disk index and Keychain reads.
+            async let warmSession: Void = ServerSessionStore.preload()
+            let cached = await Task.detached(priority: .userInitiated) {
+                CollectionIndex.read()
+            }.value
+            if !hasLoadedLibrary, collections.isEmpty, !cached.isEmpty {
+                collections = cached
+            }
+            await warmSession
+        }
         await reload()
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -195,7 +201,7 @@ final class LibraryModel: ObservableObject {
         let imported = await perform("Preparing the sticker set…") {
             let name = try SetLink.name(from: link)
             let feed = try AppRuntime.feed()
-            let library = try AppRuntime.library.get()
+            let library = try await AppRuntime.library.value
             let collection = try await library.trackAndSync(name, from: feed)
             collectionID = collection.id
             return "Sticker set is ready."
@@ -211,7 +217,7 @@ final class LibraryModel: ObservableObject {
         }
         var collectionID: String?
         let imported = await perform("Importing the sticker pack…") {
-            let library = try AppRuntime.library.get()
+            let library = try await AppRuntime.library.value
             let fileExtension = url.pathExtension.lowercased()
             let snapshot: StickerImportSnapshot
             switch try await library.importLocalFile(url, provider: provider) {
@@ -330,7 +336,7 @@ final class LibraryModel: ObservableObject {
     }
 
     private func importWhatsAppCatalogPack(_ packID: String) async throws -> StickerCollection {
-        let library = try AppRuntime.library.get()
+        let library = try await AppRuntime.library.value
         let catalog: WhatsAppCatalogPack
         do {
             catalog = try await WhatsAppPackClient.fetchCatalogPack(packID)
@@ -350,7 +356,7 @@ final class LibraryModel: ObservableObject {
             let reference = try SharedPackLink.reference(from: reference, for: source)
             let client = try self.makeServerClient()
             let packData = try await client.fetchMobilePack(source: source, reference: reference)
-            let library = try AppRuntime.library.get()
+            let library = try await AppRuntime.library.value
             let collection = try await library.importData(packData, provider: source)
             collectionID = collection.id
             return "Imported \"\(collection.title)\" from \(collection.providerLabel)."
@@ -361,7 +367,7 @@ final class LibraryModel: ObservableObject {
     func prepareBackup(collectionID: String) async -> StickerExportFile? {
         var backup: StickerExportFile?
         let prepared = await perform("Preparing sticker file…") {
-            let library = try AppRuntime.library.get()
+            let library = try await AppRuntime.library.value
             backup = try await library.prepareBackup(in: collectionID)
             return nil
         }
@@ -384,7 +390,7 @@ final class LibraryModel: ObservableObject {
         var sendResult: SendPackResult?
         let ok = await perform("Sending sticker pack to \(label)…") {
             let client = try self.makeServerClient()
-            let library = try AppRuntime.library.get()
+            let library = try await AppRuntime.library.value
             let pack = try await library.prepareTransfer(in: collectionID)
             let result = try await client.sendPack(pack, receiver: receiver, target: target)
             sendResult = result
@@ -431,7 +437,7 @@ final class LibraryModel: ObservableObject {
         serverAddress = address?.absoluteString ?? ""
         connected = session != nil
         connectedAccount = session?.displayName
-        AppRuntime.scheduleBackground(enabled: connected && !trackedSets.isEmpty)
+        AppRuntime.scheduleBackground(enabled: connected && hasTrackedSets)
     }
 
     private func makeServerClient(destination: URL? = nil) throws -> StickerFiestaServerClient {
@@ -576,7 +582,7 @@ final class LibraryModel: ObservableObject {
         let before = collections.first { $0.id == id }.map { ($0.stickerCount, $0.parts.map(\.revision)) }
         _ = await perform("Refreshing the sticker set…") {
             let feed = try AppRuntime.feed()
-            let library = try AppRuntime.library.get()
+            let library = try await AppRuntime.library.value
             _ = try await library.sync(id, from: feed)
             var updated: [String] = []
             if let messagesStore = self.messagesStore,
@@ -607,7 +613,7 @@ final class LibraryModel: ObservableObject {
 
     func remove(_ id: String) async {
         _ = await perform("Removing the sticker pack…") {
-            try await AppRuntime.library.get().remove(id)
+            try await AppRuntime.library.value.remove(id)
             try self.messagesStore?.remove(id)
             ExportedDestinationStore.remove(collectionID: id)
             return "Sticker pack removed from Sticker Fiesta."
@@ -618,7 +624,7 @@ final class LibraryModel: ObservableObject {
     func addToMessages(_ id: String) async -> Bool {
         guard let messagesStore else { return false }
         return await perform("Preparing stickers for Messages…") {
-            let library = try AppRuntime.library.get()
+            let library = try await AppRuntime.library.value
             let source = try await library.stickerSources(in: id)
             try await self.messagesExporter.publish(id: id, title: source.title, stickers: source.stickers,
                                                     to: messagesStore)
@@ -627,25 +633,34 @@ final class LibraryModel: ObservableObject {
     }
 
     func cover(_ part: StickerPack, in id: String) async -> Data? {
-        try? await AppRuntime.library.get().cover(for: part, in: id)
+        try? await AppRuntime.library.value.cover(for: part, in: id)
     }
 
-    func gallerySources(in id: String) async throws -> (stickers: [StickerSource], partRanges: [Range<Int>]) {
-        try await AppRuntime.library.get().gallerySources(in: id)
+    func stickerSources(in id: String) async throws -> [StickerSource] {
+        let library = try await AppRuntime.library.value
+        return try await library.stickerSources(in: id).stickers
+    }
+
+    func firstStickerURL(in id: String) async -> URL? {
+        let stickers = try? await stickerSources(in: id)
+        return stickers?.first?.url
     }
 
     func previewStickers(in id: String, limit: Int = 4) async -> [Data] {
-        guard let library = try? AppRuntime.library.get() else { return [] }
+        guard let library = try? await AppRuntime.library.value else { return [] }
         if let source = try? await library.stickerSources(in: id) {
-            var images: [Data] = []
-            var seen: Set<URL> = []
-            for item in source.stickers {
-                guard images.count < limit else { break }
-                guard seen.insert(item.url).inserted else { continue }
-                if let bytes = try? Data(contentsOf: item.url) {
-                    images.append(bytes)
+            let images = await Task.detached(priority: .userInitiated) {
+                var images: [Data] = []
+                var seen: Set<URL> = []
+                for item in source.stickers {
+                    guard images.count < limit else { break }
+                    guard seen.insert(item.url).inserted else { continue }
+                    if let bytes = try? Data(contentsOf: item.url) {
+                        images.append(bytes)
+                    }
                 }
-            }
+                return images
+            }.value
             if !images.isEmpty { return images }
         }
         if let collection = collections.first(where: { $0.id == id }),
@@ -658,7 +673,7 @@ final class LibraryModel: ObservableObject {
 
     func open(_ part: StickerPack, in id: String) async {
         _ = await perform("Opening the pack in WhatsApp…") {
-            let library = try AppRuntime.library.get()
+            let library = try await AppRuntime.library.value
             let destination = URL(string: "whatsapp://stickerPack")!
             guard UIApplication.shared.canOpenURL(destination) else {
                 throw StickerFiestaError.failure("Install WhatsApp on this iPhone and try again.")
@@ -693,7 +708,7 @@ final class LibraryModel: ObservableObject {
 
     func setImportConfirmation(_ part: StickerPack, in id: String, confirmed: Bool) async {
         _ = await perform("Saving import progress…") {
-            let library = try AppRuntime.library.get()
+            let library = try await AppRuntime.library.value
             let updated = try await library.recordConfirmation(part, in: id, confirmed: confirmed)
             if !confirmed { _ = ImportLiveActivity.startIfNeeded(for: updated) }
             return nil
@@ -701,7 +716,7 @@ final class LibraryModel: ObservableObject {
     }
 
     private func refresh(_ candidates: [StickerCollection]) async throws -> String {
-        let library = try AppRuntime.library.get()
+        let library = try await AppRuntime.library.value
         let feed = try AppRuntime.feed()
         let failures = try await AppRuntime.sync(candidates, library: library, feed: feed)
         guard failures == 0 else {
@@ -713,22 +728,21 @@ final class LibraryModel: ObservableObject {
     private func reload() async {
         defer { if !hasLoadedLibrary { hasLoadedLibrary = true } }
         do {
-            let library = try AppRuntime.library.get()
+            let library = try await AppRuntime.library.value
             let snapshot = try await library.snapshot()
             collections = snapshot.collections
-            let indexCollections = snapshot.collections
-            Task.detached(priority: .utility) {
-                guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
-                      let data = try? JSONEncoder().encode(indexCollections) else { return }
-                try? data.write(to: caches.appendingPathComponent("collections-index.json"), options: .atomic)
-            }
-            hasUnreadablePacks = !snapshot.unreadableIDs.isEmpty
+            CollectionIndex.write(snapshot.collections)
+            let unreadable = !snapshot.unreadableIDs.isEmpty
+            if hasUnreadablePacks != unreadable { hasUnreadablePacks = unreadable }
             let session = try ServerSessionStore.read()
             let url = AppRuntime.serverURL(for: session)
-            serverAddress = url?.absoluteString ?? ""
-            connected = url != nil && session?.url == url
-            connectedAccount = connected ? session?.displayName : nil
-            let shouldSchedule = connected && !trackedSets.isEmpty
+            let address = url?.absoluteString ?? ""
+            let isConnected = url != nil && session?.url == url
+            let account = isConnected ? session?.displayName : nil
+            if serverAddress != address { serverAddress = address }
+            if connected != isConnected { connected = isConnected }
+            if connectedAccount != account { connectedAccount = account }
+            let shouldSchedule = connected && hasTrackedSets
             Task(priority: .utility) {
                 await ImportLiveActivity.refresh(from: library)
                 await MainActor.run {
@@ -773,7 +787,28 @@ final class LibraryModel: ObservableObject {
     }
 }
 
-private struct ServerSession: Codable {
+private enum CollectionIndex {
+    private static let writes = DispatchQueue(label: "dev.stickerfiesta.collection-index", qos: .utility)
+
+    private static var url: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("collections-index.json")
+    }
+
+    static func read() -> [StickerCollection] {
+        guard let url, let data = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode([StickerCollection].self, from: data)) ?? []
+    }
+
+    static func write(_ collections: [StickerCollection]) {
+        writes.async {
+            guard let url, let data = try? JSONEncoder().encode(collections) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+}
+
+private struct ServerSession: Codable, Sendable {
     let serverURL: String
     let sessionToken: String
     let displayName: String
@@ -781,14 +816,40 @@ private struct ServerSession: Codable {
     var url: URL? { try? ServerURL.parse(serverURL) }
 }
 
+@MainActor
 private enum ServerSessionStore {
-    private static let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "dev.stickerfiesta.stickers",
-        kSecAttrAccount as String: "telegram-session"
-    ]
+    private enum Cache {
+        case unloaded
+        case loaded(ServerSession?)
+    }
+
+    private static var cache = Cache.unloaded
+    private nonisolated static var query: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "dev.stickerfiesta.stickers",
+            kSecAttrAccount as String: "telegram-session"
+        ]
+    }
+
+    static func preload() async {
+        guard case .unloaded = cache else { return }
+        let result = await Task.detached(priority: .userInitiated) {
+            Result { try readKeychain() }
+        }.value
+        if case .unloaded = cache, case .success(let session) = result {
+            cache = .loaded(session)
+        }
+    }
 
     static func read() throws -> ServerSession? {
+        if case .loaded(let session) = cache { return session }
+        let session = try readKeychain()
+        cache = .loaded(session)
+        return session
+    }
+
+    private nonisolated static func readKeychain() throws -> ServerSession? {
         var request = query
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -815,6 +876,7 @@ private enum ServerSessionStore {
         guard status == errSecSuccess else {
             throw StickerFiestaError.failure("Could not save your Telegram session to Keychain.")
         }
+        cache = .loaded(session)
     }
 
     static func remove() throws {
@@ -822,6 +884,7 @@ private enum ServerSessionStore {
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw StickerFiestaError.failure("Could not remove your Telegram session from Keychain.")
         }
+        cache = .loaded(nil)
     }
 }
 
@@ -837,7 +900,11 @@ private enum AppRuntime {
         }
         return try? ServerURL.parse(raw)
     }()
-    static let library: Result<StickerLibrary, Error> = Result {
+    static let library = Task.detached(priority: .userInitiated) {
+        try makeLibrary()
+    }
+
+    private nonisolated static func makeLibrary() throws -> StickerLibrary {
         let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                   appropriateFor: nil, create: true)
         var directory = support.appendingPathComponent("Sticker Library", isDirectory: true)
@@ -919,8 +986,10 @@ private enum AppRuntime {
     static func runBackground(_ processing: BGProcessingTask) {
         let task = Task {
             do {
-                let library = try Self.library.get()
+                async let warmSession: Void = ServerSessionStore.preload()
+                let library = try await Self.library.value
                 let sources = try await library.collections().filter { !$0.isFileImport }
+                await warmSession
                 let session = try activeSession()
                 scheduleBackground(enabled: session != nil && !sources.isEmpty)
                 guard let session, let url = session.url, !sources.isEmpty else {

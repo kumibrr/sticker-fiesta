@@ -63,6 +63,24 @@ test("Telegram reads a custom emoji set and its thumbnail", async (t) => {
   assert.equal((await sharp(result.cover!).metadata()).format, "png");
 });
 
+test("Telegram downloads stickers concurrently and preserves pack order", async (t) => {
+  withEnv(t, telegramEnv);
+  let active = 0;
+  let peak = 0;
+  const entries = Array.from({ length: 10 }, (_, index) => ({ file_id: String(index), emoji: String(index) }));
+  mockFetch(async (url) => {
+    if (url.pathname.endsWith("/getStickerSet")) return telegram({ title: "Cats", stickers: entries });
+    if (url.pathname.endsWith("/getFile")) return telegram({ file_path: `stickers/${url.searchParams.get("file_id")}.png` });
+    peak = Math.max(peak, ++active);
+    await new Promise((resolve) => setTimeout(resolve, url.pathname.endsWith("/0.png") ? 20 : 1));
+    active--;
+    return image();
+  });
+  const result = await readTelegram("Cats");
+  assert.ok(peak > 1 && peak <= 6, `peak downloads: ${peak}`);
+  assert.deepEqual(result.stickers.map((sticker) => sticker.emojis[0]), entries.map((entry) => entry.emoji));
+});
+
 test("Telegram stages all assets before creating a set and adds overflow sequentially", async (t) => {
   withEnv(t, telegramEnv);
   const actions: string[] = [];

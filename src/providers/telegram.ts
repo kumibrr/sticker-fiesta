@@ -8,6 +8,7 @@ import { createPack, createSticker, TransferError } from "../model.ts";
 import type { Pack, Sticker } from "../model.ts";
 
 const API = "https://api.telegram.org";
+const DOWNLOAD_CONCURRENCY = 6;
 const STATIC_LIMIT = 512 * 1024;
 const CANVAS = 512;
 const MAX_INITIAL = 50;
@@ -140,12 +141,16 @@ export async function readTelegram(reference: string): Promise<Pack> {
     throw new TransferError("Telegram returned an invalid sticker list.");
   }
   const stickers = [];
-  for (const [index, entry] of entries.entries()) {
-    const data = await download(token, entry);
-    const format = entry.is_animated ? "tgs" : entry.is_video ? "webm" :
-      data.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE) ? "png" : "webp";
-    const emoji = entry.emoji;
-    stickers.push(createSticker({ name: `Sticker ${index + 1}`, data, format, emojis: typeof emoji === "string" && emoji ? [emoji] : [] }));
+  for (let start = 0; start < entries.length; start += DOWNLOAD_CONCURRENCY) {
+    const batch = await Promise.all(entries.slice(start, start + DOWNLOAD_CONCURRENCY).map(async (entry, offset) => {
+      const data = await download(token, entry);
+      const format = entry.is_animated ? "tgs" : entry.is_video ? "webm" :
+        data.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE) ? "png" : "webp";
+      const emoji = entry.emoji;
+      return createSticker({ name: `Sticker ${start + offset + 1}`, data, format,
+        emojis: typeof emoji === "string" && emoji ? [emoji] : [] });
+    }));
+    stickers.push(...batch);
   }
   const endpoint = result.sticker_type === "custom_emoji" ? "addemoji" : "addstickers";
   const title = result.title || name;

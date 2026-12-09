@@ -28,12 +28,14 @@ struct StickerZIP {
         let entryCount = halfWord(at: end + 10)
         guard halfWord(at: end + 4) == 0, halfWord(at: end + 6) == 0,
               halfWord(at: end + 8) == entryCount, directory <= end,
-              Int(word(at: end + 12)) == end - directory else {
+              Int(word(at: end + 12)) == end - directory,
+              entryCount <= (end - directory) / 46 else {
             throw invalidArchive
         }
 
         var cursor = directory
         var entries: [Entry] = []
+        entries.reserveCapacity(entryCount)
         for _ in 0..<entryCount {
             guard end - cursor >= 46, word(at: cursor) == 0x02014b50, halfWord(at: cursor + 34) == 0 else {
                 throw invalidArchive
@@ -90,7 +92,7 @@ struct StickerZIP {
         guard let end = try? endOfDirectory() else { return nil }
         let length = halfWord(at: end + 20)
         guard (1...limit).contains(length) else { return nil }
-        return Data(bytes.suffix(length))
+        return Data(UnsafeRawBufferPointer(rebasing: bytes.suffix(length)))
     }
 
     private func endOfDirectory() throws -> Int {
@@ -114,18 +116,21 @@ struct StickerZIP {
         let data: Data
         switch entry.method {
         case 0:
-            guard compressed.count == entry.uncompressedSize else { throw invalidArchive }
-            data = Data(compressed)
+            guard compressed.count == entry.uncompressedSize, checksum(compressed) == entry.checksum else {
+                throw invalidArchive
+            }
+            return Data(compressed)
         case 8:
             data = try inflateRawDeflate(compressed, size: entry.uncompressedSize)
         default:
             throw invalidArchive
         }
-        let checksum = data.withUnsafeBytes { buffer in
-            crc32(0, buffer.bindMemory(to: Bytef.self).baseAddress, uInt(buffer.count))
-        }
-        guard checksum == entry.checksum else { throw invalidArchive }
+        guard data.withUnsafeBytes(checksum) == entry.checksum else { throw invalidArchive }
         return data
+    }
+
+    private func checksum(_ buffer: UnsafeRawBufferPointer) -> UInt32 {
+        UInt32(crc32(0, buffer.bindMemory(to: Bytef.self).baseAddress, uInt(buffer.count)))
     }
 
     private func inflateRawDeflate(_ compressed: UnsafeRawBufferPointer, size: Int) throws -> Data {

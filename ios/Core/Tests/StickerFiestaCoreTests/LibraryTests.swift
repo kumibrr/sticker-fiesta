@@ -58,6 +58,22 @@ final class LibraryTests: XCTestCase {
                        [Data("still-item-1".utf8), Data("still-item-0".utf8)])
     }
 
+    func testSyncFetchesRepeatedAssetsOnceAndPreservesStickerOrder() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try StickerLibrary(root: root, processor: FakeProcessor())
+        let stickers = (0..<32).map { sticker($0 % 2) }
+        let feed = CountingFeed(stickers: stickers)
+        let collection = try await library.trackAndSync("Example", from: feed)
+
+        let fetchCounts = await feed.fetchCounts
+        XCTAssertEqual(fetchCounts, ["item-0": 1, "item-1": 1])
+        let gallery = try await library.gallerySources(in: collection.id)
+        XCTAssertEqual(gallery.partRanges, [0..<29, 29..<32])
+        XCTAssertEqual(try gallery.stickers.map { try Data(contentsOf: $0.url) },
+                       stickers.map { Data("still-\($0.fileID)".utf8) })
+    }
+
     func testGalleryUsesPersistedPartBoundariesAndOriginalStickerOrder() async throws {
         let root = temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1191,6 +1207,25 @@ private struct FakeFeed: StickerFeed {
 
     func fetchSticker(_ sticker: RemoteSticker) async throws -> Data {
         if fails { throw CocoaError(.fileReadUnknown) }
+        return Data(sticker.fileID.utf8)
+    }
+}
+
+private actor CountingFeed: StickerFeed {
+    let stickers: [RemoteSticker]
+    private(set) var fetchCounts: [String: Int] = [:]
+
+    init(stickers: [RemoteSticker]) {
+        self.stickers = stickers
+    }
+
+    func fetchSet(_ name: String) async throws -> RemoteSet {
+        RemoteSet(title: "Example", stickers: stickers)
+    }
+
+    func fetchSticker(_ sticker: RemoteSticker) async throws -> Data {
+        fetchCounts[sticker.fileID, default: 0] += 1
+        try await Task.sleep(nanoseconds: 20_000_000)
         return Data(sticker.fileID.utf8)
     }
 }

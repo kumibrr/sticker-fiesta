@@ -197,6 +197,8 @@ enum PackRules {
 }
 
 public actor StickerLibrary {
+    private static let hexDigits = Array("0123456789abcdef".utf8)
+
     private let root: URL
     private let processor: any StickerProcessor
     private var syncing: Set<String> = []
@@ -215,12 +217,13 @@ public actor StickerLibrary {
         let directories = try FileManager.default.contentsOfDirectory(at: root,
             includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
         var collections: [StickerCollection] = []
+        collections.reserveCapacity(directories.count)
         var unreadableIDs: Set<String> = []
         for directory in directories {
             let id = directory.lastPathComponent
             guard Self.isCollectionID(id) else { continue }
             do {
-                if let collection = try read(id) { collections.append(collection) }
+                if let collection = try readIndex(in: directory, id: id) { collections.append(collection) }
             } catch is DecodingError {
                 unreadableIDs.insert(id)
             }
@@ -423,7 +426,9 @@ public actor StickerLibrary {
         let url = directory.appendingPathComponent(filename + ".stickerfiesta")
         try files.createDirectory(at: directory, withIntermediateDirectories: false)
         do {
-            try Data().write(to: url)
+            guard files.createFile(atPath: url.path, contents: nil) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
             let output = try FileHandle(forWritingTo: url)
             defer { try? output.close() }
             let byteCount = try writeExport(collection, preservingImportedID: preservingImportedID, to: output)
@@ -457,11 +462,21 @@ public actor StickerLibrary {
         )
         let encoder = JSONEncoder()
         var total = 0
+        let bufferLimit = 256 * 1024
+        var buffer = Data(capacity: bufferLimit)
         func append(_ bytes: Data) throws {
             guard bytes.count <= StickerPackFile.maxFileSize - total else {
                 throw StickerFiestaError.failure("The sticker file exceeds 128 MiB.")
             }
-            try output.write(contentsOf: bytes)
+            if !buffer.isEmpty, buffer.count + bytes.count > bufferLimit {
+                try output.write(contentsOf: buffer)
+                buffer.removeAll(keepingCapacity: true)
+            }
+            if bytes.count >= bufferLimit {
+                try output.write(contentsOf: bytes)
+            } else {
+                buffer.append(bytes)
+            }
             total += bytes.count
         }
         try append(encoder.encode(header).dropLast())
@@ -477,6 +492,7 @@ public actor StickerLibrary {
             try append(encoder.encode(ExportSticker(data: bytes, emojis: sticker.emojis)))
         }
         try append(Data("]}".utf8))
+        try output.write(contentsOf: buffer)
         return total
     }
 
@@ -595,51 +611,51 @@ public actor StickerLibrary {
             let assets = try assetDirectory(id)
             try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
 
-            var updated: [StickerPack] = []
-            for (index, batch) in batches.enumerated() {
-                let stickers: [CachedSticker] = try await withThrowingTaskGroup(of: (Int, CachedSticker).self) { group in
-                    let maxConcurrency = 8
-                    var nextIndex = 0
-                    var results = Array<CachedSticker?>(repeating: nil, count: batch.count)
-
-                    while nextIndex < min(maxConcurrency, batch.count) {
-                        let i = nextIndex
-                        let sticker = batch[i]
-                        nextIndex += 1
-                        group.addTask {
-                            try Task.checkCancellation()
-                            let asset = try await self.prepare(sticker, animated: animated, feed: feed, in: assets)
-                            let emoji = sticker.emoji.count == 1 ? sticker.emoji : "🙂"
-                            return (i, CachedSticker(asset: asset, emoji: emoji, additionalEmojis: nil))
-                        }
+            var work: [(asset: String, sticker: RemoteSticker)] = []
+            work.reserveCapacity(remote.stickers.count)
+            var seenAssets: Set<String> = []
+            let stickerBatches = try batches.map { batch in
+                try batch.map { sticker in
+                    let asset = try Self.assetName(for: sticker, animated: animated)
+                    if seenAssets.insert(asset).inserted {
+                        work.append((asset, sticker))
                     }
-
-                    while let (i, cached) = try await group.next() {
-                        results[i] = cached
-                        if nextIndex < batch.count {
-                            let next = nextIndex
-                            let sticker = batch[next]
-                            nextIndex += 1
-                            group.addTask {
-                                try Task.checkCancellation()
-                                let asset = try await self.prepare(sticker, animated: animated, feed: feed, in: assets)
-                                let emoji = sticker.emoji.count == 1 ? sticker.emoji : "🙂"
-                                return (next, CachedSticker(asset: asset, emoji: emoji, additionalEmojis: nil))
-                            }
-                        }
-                    }
-                    return results.compactMap { $0 }
+                    let emoji = sticker.emoji.count == 1 ? sticker.emoji : "🙂"
+                    return CachedSticker(asset: asset, emoji: emoji, additionalEmojis: nil)
                 }
+            }
+
+            let processor = self.processor
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                let maxConcurrency = 8
+                for (index, item) in work.enumerated() {
+                    if index >= maxConcurrency { _ = try await group.next() }
+                    try Task.checkCancellation()
+                    group.addTask {
+                        try await Self.prepare(item.sticker, asset: item.asset, animated: animated,
+                                               feed: feed, processor: processor, in: assets)
+                    }
+                }
+                try await group.waitForAll()
+            }
+
+            var readyTrays: Set<String> = []
+            var updated: [StickerPack] = []
+            updated.reserveCapacity(stickerBatches.count)
+            for (index, stickers) in stickerBatches.enumerated() {
+                try Task.checkCancellation()
                 let cover = stickers[0].asset
                 let trayName = "tray-" + cover + ".png"
-                let trayURL = assets.appendingPathComponent(trayName)
-                let traySize = try? trayURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
-                if !(1...50_000).contains(traySize ?? 0) {
-                    let still = try await processor.tray(from: Data(contentsOf: assets.appendingPathComponent(cover)))
-                    guard (1...50_000).contains(still.count) else {
-                        throw StickerFiestaError.failure("The cover image exceeds WhatsApp’s tray limit.")
+                if readyTrays.insert(trayName).inserted {
+                    let trayURL = assets.appendingPathComponent(trayName)
+                    let traySize = try? trayURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    if !(1...50_000).contains(traySize ?? 0) {
+                        let still = try await processor.tray(from: Data(contentsOf: assets.appendingPathComponent(cover)))
+                        guard (1...50_000).contains(still.count) else {
+                            throw StickerFiestaError.failure("The cover image exceeds WhatsApp’s tray limit.")
+                        }
+                        try still.write(to: trayURL, options: .atomic)
                     }
-                    try still.write(to: trayURL, options: .atomic)
                 }
                 let number = index + 1
                 let identifier = Self.partID(id, animated: animated, number: number)
@@ -689,20 +705,29 @@ public actor StickerLibrary {
 
     public func stickerSources(in id: String) throws -> (title: String, stickers: [StickerSource]) {
         guard let collection = try read(id) else { throw StickerFiestaError.packMissing }
-        return (collection.title, try stickerSources(for: collection))
+        return (collection.title, try gallerySources(for: collection).stickers)
     }
 
     public func gallerySources(in id: String) throws -> (stickers: [StickerSource], partRanges: [Range<Int>]) {
         guard let collection = try read(id) else { throw StickerFiestaError.packMissing }
-        return (try stickerSources(for: collection), collection.whatsAppPartRanges)
+        return try gallerySources(for: collection)
     }
 
-    private func stickerSources(for collection: StickerCollection) throws -> [StickerSource] {
+    private func gallerySources(for collection: StickerCollection) throws -> (stickers: [StickerSource],
+                                                                                 partRanges: [Range<Int>]) {
         let assets = try assetDirectory(collection.id)
-        let stickers = collection.parts.lazy.flatMap(\.stickers).prefix(collection.stickerCount)
-        return stickers.map { sticker in
-            StickerSource(url: assets.appendingPathComponent(sticker.asset), emojis: sticker.emojis)
+        var sources: [StickerSource] = []
+        sources.reserveCapacity(collection.stickerCount)
+        var ranges: [Range<Int>] = []
+        ranges.reserveCapacity(collection.parts.count)
+        for part in collection.parts {
+            let start = sources.count
+            for sticker in part.stickers.prefix(collection.stickerCount - start) {
+                sources.append(StickerSource(url: assets.appendingPathComponent(sticker.asset), emojis: sticker.emojis))
+            }
+            ranges.append(start..<sources.count)
         }
+        return (sources, ranges)
     }
 
     public func payload(for pack: StickerPack, in id: String) throws -> Data {
@@ -789,15 +814,25 @@ public actor StickerLibrary {
         return (entry, index)
     }
 
-    private func prepare(_ sticker: RemoteSticker, animated: Bool, feed: any StickerFeed,
-                         in assets: URL) async throws -> String {
+    private static func assetName(for sticker: RemoteSticker, animated: Bool) throws -> String {
         // Telegram's file_unique_id is stable across bot tokens. Hex keeps path names case-safe.
-        let identifier = Data(sticker.uniqueID.utf8)
+        let identifier = sticker.uniqueID.utf8
         guard (1...96).contains(identifier.count) else {
             throw StickerFiestaError.failure("Telegram returned an invalid sticker identifier.")
         }
-        let key = identifier.map { String(format: "%02x", $0) }.joined()
-        let asset = "v1-" + (animated ? "a-" : "s-") + sticker.format.rawValue + "-" + key + ".webp"
+        var hex: [UInt8] = []
+        hex.reserveCapacity(identifier.count * 2)
+        for byte in identifier {
+            hex.append(hexDigits[Int(byte >> 4)])
+            hex.append(hexDigits[Int(byte & 0x0f)])
+        }
+        return "v1-" + (animated ? "a-" : "s-") + sticker.format.rawValue + "-"
+            + String(decoding: hex, as: UTF8.self) + ".webp"
+    }
+
+    private static func prepare(_ sticker: RemoteSticker, asset: String, animated: Bool,
+                                feed: any StickerFeed, processor: any StickerProcessor, in assets: URL) async throws {
+        try Task.checkCancellation()
         let file = assets.appendingPathComponent(asset)
         let limit = animated ? 500_000 : 100_000
         let cachedSize = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize
@@ -807,9 +842,9 @@ public actor StickerLibrary {
             guard (1...limit).contains(bytes.count) else {
                 throw StickerFiestaError.failure("A converted sticker exceeds WhatsApp’s size limit.")
             }
+            try Task.checkCancellation()
             try bytes.write(to: file, options: .atomic)
         }
-        return asset
     }
 
     private static func partID(_ id: String, animated: Bool, number: Int) -> String {
@@ -830,9 +865,18 @@ public actor StickerLibrary {
     }
 
     private func read(_ id: String) throws -> StickerCollection? {
-        let index = try directory(id).appendingPathComponent("index.json")
-        guard FileManager.default.fileExists(atPath: index.path) else { return nil }
-        let entry = try JSONDecoder().decode(StickerCollection.self, from: Data(contentsOf: index))
+        try readIndex(in: directory(id), id: id)
+    }
+
+    private func readIndex(in directory: URL, id: String) throws -> StickerCollection? {
+        let index = directory.appendingPathComponent("index.json")
+        let data: Data
+        do {
+            data = try Data(contentsOf: index)
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        }
+        let entry = try JSONDecoder().decode(StickerCollection.self, from: data)
         let storedCount = entry.parts.reduce(0) { $0 + $1.stickerCount }
         // A pending tracked set has no parts. A small imported set can have fewer originals than its payload.
         guard entry.id == id, (0...storedCount).contains(entry.stickerCount),

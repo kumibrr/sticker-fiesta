@@ -248,6 +248,10 @@ export class FiestaStore {
     this.db.exec(`
       PRAGMA busy_timeout=10000;
       PRAGMA journal_mode=WAL;
+      PRAGMA synchronous=NORMAL;
+      PRAGMA temp_store=MEMORY;
+      PRAGMA mmap_size=67108864;
+      PRAGMA cache_size=-8192;
       CREATE TABLE IF NOT EXISTS exports (
         token TEXT PRIMARY KEY,
         owner_id INTEGER,

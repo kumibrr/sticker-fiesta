@@ -15,6 +15,7 @@ import {
   fetchTelegramBotUsername, fetchTelegramFileRaw, fetchTelegramStickerSetRaw, getTelegramToken,
 } from "./providers/telegram.ts";
 import type { RawTelegramStickerSet } from "./providers/telegram.ts";
+import { TelegramProxyCache } from "./telegram-proxy-cache.ts";
 import { parseWhatsappLink } from "./providers/whatsapp.ts";
 import {
   applyRateLimitHeaders, buildInstanceInfo, defaultTurnstileVerifier, extractClientIp,
@@ -2175,7 +2176,8 @@ async function resolveBotUsername(store: FiestaStore, deps: WebServerDeps): Prom
 }
 
 async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveUploads, request: IncomingMessage, response: ServerResponse,
-  deps: WebServerDeps, requireAuth: boolean, publicConfig: PublicServerConfig, rateLimiter: SlidingRateLimiter): Promise<void> {
+  deps: WebServerDeps, requireAuth: boolean, publicConfig: PublicServerConfig, rateLimiter: SlidingRateLimiter,
+  telegramCache: { sets: TelegramProxyCache; files: TelegramProxyCache }): Promise<void> {
   const json = (status: number, data: object | null) => send(response, status, JSON.stringify(data), "application/json; charset=utf-8");
   const method = request.method;
   if ((method === "POST" || method === "DELETE") && !originAllowed(request)) {
@@ -2304,14 +2306,15 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
   const trackingRoute = path === "/api/tracked" || path.startsWith("/api/tracked/");
   const protectedRoute = path === "/api/convert" || path === "/api/upload" || path === "/api/upload/select" ||
     trackingRoute || Boolean(exportMatch);
-  const publicApiRoute = protectedRoute || /^\/api\/telegram\/sticker-set\/[A-Za-z0-9_]{1,64}$/.test(path) || path === "/api/telegram/file";
+  const stickerSetMatch = /^\/api\/telegram\/sticker-set\/([A-Za-z0-9_]{1,64})$/.exec(path);
+  const publicApiRoute = protectedRoute || stickerSetMatch || path === "/api/telegram/file";
   const publicAuthorized = publicConfig.publicMode && verifyPublicAuthorization(request, publicConfig);
-  if (publicConfig.publicMode && publicApiRoute && publicConfig.authRequired && !publicAuthorized && !store.getAuthSession(bearerToken(request))) {
+  const rawToken = bearerToken(request);
+  const session = rawToken ? store.getAuthSession(rawToken) : null;
+  if (publicConfig.publicMode && publicApiRoute && publicConfig.authRequired && !publicAuthorized && !session) {
     return json(401, { error: "Valid API key or session token required." });
   }
   const sessionRequired = !publicConfig.publicMode && protectedRoute && (requireAuth || request.headers.authorization !== undefined);
-  const rawToken = bearerToken(request);
-  const session = rawToken ? store.getAuthSession(rawToken) : null;
   const signInRequired = () => json(401, { error: "Sign in with Telegram first." });
   if ((sessionRequired || (publicConfig.publicMode && trackingRoute)) && !session) return signInRequired();
   const ownerId = session?.user.id;
@@ -2359,22 +2362,24 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
         ],
       });
     }
-    const stickerSetMatch = /^\/api\/telegram\/sticker-set\/([A-Za-z0-9_]{1,64})$/.exec(path);
     if (stickerSetMatch) {
-      if (!publicAuthorized && !store.getAuthSession(bearerToken(request))) {
-        return json(401, { error: "Sign in with Telegram first." });
-      }
-      const set = await (deps.fetchStickerSet ?? fetchTelegramStickerSetRaw)(stickerSetMatch[1]);
-      return json(200, set);
+      if (!publicAuthorized && !session) return signInRequired();
+      const name = stickerSetMatch[1];
+      const body = await telegramCache.sets.get(name, async () => {
+        const set = await (deps.fetchStickerSet ?? fetchTelegramStickerSetRaw)(name);
+        return Buffer.from(JSON.stringify(set));
+      });
+      return send(response, 200, body, "application/json; charset=utf-8");
     }
     if (path === "/api/telegram/file") {
-      if (!publicAuthorized && !store.getAuthSession(bearerToken(request))) {
-        return json(401, { error: "Sign in with Telegram first." });
-      }
+      if (!publicAuthorized && !session) return signInRequired();
       const fileId = (url.searchParams.get("file_id") ?? "").trim();
       if (!fileId || fileId.length > 512) return json(400, { error: "Missing or invalid file_id." });
-      const data = await (deps.fetchStickerFile ?? fetchTelegramFileRaw)(fileId);
-      return send(response, 200, data, "application/octet-stream");
+      const data = await telegramCache.files.get(fileId, () => (deps.fetchStickerFile ?? fetchTelegramFileRaw)(fileId));
+      return send(response, 200, data, "application/octet-stream", {
+        "Cache-Control": "public, max-age=86400, immutable",
+        Vary: "Authorization",
+      });
     }
     if (path === "/api/tracked") {
       return json(200, { items: store.listTracked(scope).map((item) => serializeTracked(store, item)) });
@@ -2602,6 +2607,10 @@ export function createWebServer(store: FiestaStore, deps: WebServerDeps = {}): S
   const pendingUploads = new PendingArchiveUploads();
   const publicConfig = loadPublicServerConfig(deps.publicConfig);
   const rateLimiter = new SlidingRateLimiter();
+  const telegramCache = {
+    sets: new TelegramProxyCache(60_000, 128, 4 * 1024 * 1024),
+    files: new TelegramProxyCache(86_400_000, 1024, 32 * 1024 * 1024),
+  };
   const authRequired = !publicConfig.publicMode && (deps.requireAuth === true || process.env.STICKER_FIESTA_REQUIRE_AUTH === "1" ||
     (deps.host !== undefined && !LOOPBACK_HOSTS.has(deps.host.toLowerCase())));
   const server = createServer((request, response) => {
@@ -2610,7 +2619,7 @@ export function createWebServer(store: FiestaStore, deps: WebServerDeps = {}): S
     const directLocalRequest = LOOPBACK_AUTHORITY.test(request.headers.host ?? "") &&
       !PROXY_HEADERS.some((header) => request.headers[header] !== undefined);
     const effectiveRequireAuth = !publicConfig.publicMode && (authRequired || nonLoopback || !directLocalRequest);
-    void handleRequest(store, pendingUploads, request, response, deps, effectiveRequireAuth, publicConfig, rateLimiter).catch((error: unknown) => {
+    void handleRequest(store, pendingUploads, request, response, deps, effectiveRequireAuth, publicConfig, rateLimiter, telegramCache).catch((error: unknown) => {
       if (response.headersSent) {
         response.destroy();
         return;

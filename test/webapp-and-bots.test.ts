@@ -3438,13 +3438,17 @@ test("web tracked packs can sync and be deleted, with CSRF checks on mutations",
 test("Telegram bot sign-in authenticates mobile clients and proxies sticker sets", async (t) => {
   const store = await makeStore(t);
   const stickerBytes = Buffer.from("webp-demo-bytes");
+  let setFetches = 0;
+  let fileFetches = 0;
   const server = createWebServer(store, {
     fetchBotUsername: async () => "StickerFiestaBot",
-    fetchStickerSet: async (name) => ({
-      title: `Set ${name}`,
-      stickers: [{ file_id: "fid_1", file_unique_id: "uid_1", emoji: "🎉", is_animated: false, is_video: false }],
-    }),
+    fetchStickerSet: async (name) => {
+      setFetches++;
+      return { title: `Set ${name}`,
+        stickers: [{ file_id: "fid_1", file_unique_id: "uid_1", emoji: "🎉", is_animated: false, is_video: false }] };
+    },
     fetchStickerFile: async (fileId) => {
+      fileFetches++;
       assert.equal(fileId, "fid_1");
       return stickerBytes;
     },
@@ -3510,6 +3514,16 @@ test("Telegram bot sign-in authenticates mobile clients and proxies sticker sets
   const fileRes = await fetch(`${origin}/api/telegram/file?file_id=fid_1`, { headers: auth });
   assert.equal(fileRes.status, 200);
   assert.deepEqual(Buffer.from(await fileRes.arrayBuffer()), stickerBytes);
+
+  const repeatSet = await fetch(`${origin}/api/telegram/sticker-set/DemoPack`, { headers: auth });
+  const repeatFile = await fetch(`${origin}/api/telegram/file?file_id=fid_1`, { headers: auth });
+  assert.deepEqual(await repeatSet.json(), setData);
+  assert.deepEqual(Buffer.from(await repeatFile.arrayBuffer()), stickerBytes);
+  assert.equal(setFetches, 1);
+  assert.equal(fileFetches, 1);
+  assert.equal(fileRes.headers.get("cache-control"), "public, max-age=86400, immutable");
+  assert.equal(fileRes.headers.get("vary"), "Authorization");
+  assert.equal((await fetch(`${origin}/api/telegram/file?file_id=fid_1`)).status, 401);
 
   // Logout revokes the session token.
   assert.equal((await fetch(`${origin}/api/auth/logout`, { method: "POST", headers: auth })).status, 200);

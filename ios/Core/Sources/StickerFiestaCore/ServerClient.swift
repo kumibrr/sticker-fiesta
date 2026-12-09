@@ -186,16 +186,25 @@ public enum ServerURL {
 }
 
 public struct StickerFiestaServerClient: StickerFeed {
-    private static let session = makeSession(requestTimeout: 20, resourceTimeout: 45)
-    private static let packTransferSession = makeSession(requestTimeout: 180, resourceTimeout: 240)
+    private static let session = makeSession(requestTimeout: 20, resourceTimeout: 45, cacheCapacity: 32 * 1024 * 1024)
+    private static let packTransferDelegate = ServerSessionDelegate()
+    private static let packTransferSession = makeSession(requestTimeout: 180, resourceTimeout: 240,
+                                                         delegate: packTransferDelegate)
     private static let publishUnconfirmed = "Publishing could not be confirmed. Check the destination before trying again."
     private static let unsupportedSize = "The server returned a file outside the supported size range."
 
-    private static func makeSession(requestTimeout: TimeInterval, resourceTimeout: TimeInterval) -> URLSession {
+    private static func makeSession(requestTimeout: TimeInterval, resourceTimeout: TimeInterval,
+                                    cacheCapacity: Int = 0,
+                                    delegate: ServerSessionDelegate = ServerSessionDelegate()) -> URLSession {
         let settings = URLSessionConfiguration.ephemeral
         settings.timeoutIntervalForRequest = requestTimeout
         settings.timeoutIntervalForResource = resourceTimeout
-        return URLSession(configuration: settings, delegate: ServerNoRedirects(), delegateQueue: nil)
+        settings.httpMaximumConnectionsPerHost = 8
+        // Keep cacheable sticker responses in memory and leave freshness and Vary handling to URLSession.
+        settings.urlCache = cacheCapacity > 0
+            ? URLCache(memoryCapacity: cacheCapacity, diskCapacity: 0, diskPath: nil)
+            : nil
+        return URLSession(configuration: settings, delegate: delegate, delegateQueue: nil)
     }
 
     public let baseURL: URL
@@ -611,7 +620,7 @@ public struct StickerFiestaServerClient: StickerFeed {
             if let file {
                 (data, response) = try await session.upload(for: request, fromFile: file)
             } else if downloadToFile {
-                (data, response) = try await download(request, limit: limit, over: session)
+                (data, response) = try await download(request, limit: limit)
             } else {
                 (data, response) = try await session.data(for: request)
             }
@@ -649,28 +658,54 @@ public struct StickerFiestaServerClient: StickerFeed {
         return data
     }
 
-    private func download(_ request: URLRequest, limit: Int, over session: URLSession) async throws -> (Data, URLResponse) {
+    private func download(_ request: URLRequest, limit: Int) async throws -> (Data, URLResponse) {
         let files = FileManager.default
         let file = files.temporaryDirectory.appendingPathComponent("StickerFiesta-\(UUID().uuidString).download")
-        try Data().write(to: file)
+        guard files.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
         defer { try? files.removeItem(at: file) }
         let output = try FileHandle(forWritingTo: file)
         defer { try? output.close() }
         let download = PackDownload(output: output, limit: limit, sizeError: Self.unsupportedSize)
-        let response = try await download.load(request, configuration: session.configuration)
+        let response = try await download.load(request, over: Self.packTransferSession, delegate: Self.packTransferDelegate)
         try Task.checkCancellation()
         return (try Data(contentsOf: file, options: .mappedIfSafe), response)
     }
 }
 
-private final class ServerNoRedirects: NSObject, URLSessionTaskDelegate {
+private final class ServerSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var downloads: [Int: PackDownload] = [:]
+
+    func register(_ download: PackDownload, for task: URLSessionDataTask) {
+        lock.withLock { downloads[task.taskIdentifier] = download }
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
     }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        let download = lock.withLock { downloads[dataTask.taskIdentifier] }
+        let allowed = download?.accepts(response) ?? true
+        completionHandler(allowed ? .allow : .cancel)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let download = lock.withLock { downloads[dataTask.taskIdentifier] }
+        download?.receive(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let download = lock.withLock { downloads.removeValue(forKey: task.taskIdentifier) }
+        download?.complete(response: task.response, error: error)
+    }
 }
 
-private final class PackDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+private final class PackDownload: @unchecked Sendable {
     private let output: FileHandle
     private let limit: Int
     private let sizeError: String
@@ -686,9 +721,7 @@ private final class PackDownload: NSObject, URLSessionDataDelegate, @unchecked S
         self.sizeError = sizeError
     }
 
-    func load(_ request: URLRequest, configuration: URLSessionConfiguration) async throws -> URLResponse {
-        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
+    func load(_ request: URLRequest, over session: URLSession, delegate: ServerSessionDelegate) async throws -> URLResponse {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 lock.withLock {
@@ -699,6 +732,7 @@ private final class PackDownload: NSObject, URLSessionDataDelegate, @unchecked S
                     completion = continuation
                     let task = session.dataTask(with: request)
                     self.task = task
+                    delegate.register(self, for: task)
                     task.resume()
                 }
             }
@@ -707,20 +741,15 @@ private final class PackDownload: NSObject, URLSessionDataDelegate, @unchecked S
         }
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        completionHandler(.allow)
-        if response.expectedContentLength > Int64(limit) {
-            finish(.failure(StickerFiestaError.failure(sizeError)), cancelTask: true)
+    func accepts(_ response: URLResponse) -> Bool {
+        guard response.expectedContentLength <= Int64(limit) else {
+            finish(.failure(StickerFiestaError.failure(sizeError)))
+            return false
         }
+        return true
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    func receive(_ data: Data) {
         let failure = lock.withLock { () -> Error? in
             guard completion != nil else { return nil }
             guard data.count <= limit - bytesWritten else { return StickerFiestaError.failure(sizeError) }
@@ -735,10 +764,10 @@ private final class PackDownload: NSObject, URLSessionDataDelegate, @unchecked S
         if let failure { finish(.failure(failure), cancelTask: true) }
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    func complete(response: URLResponse?, error: Error?) {
         if let error {
             finish(.failure(error))
-        } else if let response = task.response {
+        } else if let response {
             finish(.success(response))
         } else {
             finish(.failure(URLError(.badServerResponse)))

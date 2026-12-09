@@ -29,11 +29,21 @@ public struct MessagesStickerStore: Sendable {
     #endif
 
     public func packs() throws -> [Pack] {
-        guard FileManager.default.fileExists(atPath: root.path) else { return [] }
-        let directories = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil,
-                                                                      options: [.skipsHiddenFiles])
-        return try directories.map(\.lastPathComponent).filter(StickerLibrary.isCollectionID)
-            .compactMap(read).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        let directories: [URL]
+        do {
+            directories = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil,
+                                                                       options: [.skipsHiddenFiles])
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
+        var packs: [Pack] = []
+        packs.reserveCapacity(directories.count)
+        for directory in directories {
+            let id = directory.lastPathComponent
+            guard StickerLibrary.isCollectionID(id) else { continue }
+            if let pack = try read(id, in: directory) { packs.append(pack) }
+        }
+        return packs.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
     public func file(for index: Int, in pack: Pack) -> URL {
@@ -44,7 +54,7 @@ public struct MessagesStickerStore: Sendable {
     public func publish(id: String, title: String, stickerCount: Int,
                         makeSticker: (Int) throws -> (image: Data, description: String)) throws {
         guard StickerLibrary.isCollectionID(id), stickerCount > 0 else { throw StickerFiestaError.packMissing }
-        let previous = try read(id)
+        let previous = try read(id, in: directory(id))
         let revision = UUID()
         let staging = directory(id, revision: revision)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -54,6 +64,7 @@ public struct MessagesStickerStore: Sendable {
         }
 
         var descriptions: [String] = []
+        descriptions.reserveCapacity(min(stickerCount, 500))
         for index in 0..<stickerCount {
             try Task.checkCancellation()
             let sticker = try makeSticker(index)
@@ -84,8 +95,8 @@ public struct MessagesStickerStore: Sendable {
         try? FileManager.default.removeItem(at: removed)
     }
 
-    private func read(_ id: String) throws -> Pack? {
-        let index = directory(id).appendingPathComponent("index.json")
+    private func read(_ id: String, in directory: URL) throws -> Pack? {
+        let index = directory.appendingPathComponent("index.json")
         do {
             let pack = try JSONDecoder().decode(Pack.self, from: Data(contentsOf: index))
             guard pack.id == id else { throw CocoaError(.fileReadCorruptFile) }

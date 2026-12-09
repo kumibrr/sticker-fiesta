@@ -26,6 +26,21 @@ struct StickerMedia: StickerProcessor {
         let limit = (format == .tgs ? 4 : 2) * 1024 * 1024
         guard (1...limit).contains(data.count) else { throw MediaError.unreadable }
 
+        let stillImage: CGImage?
+        if format == .still {
+            let picture = try image(data)
+            if picture.width == Self.stickerSize, picture.height == Self.stickerSize,
+               data.count <= Self.staticLimit, let webP = StickerWebP(data), webP.isStill {
+                guard animated else { return data }
+                guard let held = webP.holdingStill() else { throw MediaError.encoding }
+                return held
+            }
+            stillImage = picture
+        } else {
+            guard animated else { throw MediaError.needsAnimatedPack }
+            stillImage = nil
+        }
+
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
             "stickerfiesta-media-\(UUID().uuidString)", isDirectory: true
         )
@@ -34,20 +49,24 @@ struct StickerMedia: StickerProcessor {
 
         switch format {
         case .still:
-            let still = try encodeStill(data, in: folder)
+            guard let stillImage else { throw MediaError.unreadable }
+            let still = try encodeStill(stillImage, in: folder)
             guard animated else { return still }
             guard let result = StickerWebP(still)?.holdingStill() else { throw MediaError.encoding }
             return result
         case .tgs:
-            guard animated else { throw MediaError.needsAnimatedPack }
-            let (duration, count) = try await renderTGS(data, in: folder)
+            let lottieJSON = data.starts(with: [0x1f, 0x8b]) ? StickerFiestaNativeMedia.inflateStickerGzip(data) : data
+            guard let json = lottieJSON,
+                  let animation = try? JSONDecoder().decode(LottieAnimation.self, from: json) else {
+                throw MediaError.invalidVector
+            }
+            let (duration, count) = try await renderTGS(animation, in: folder)
             let input = [
                 "-f", "image2", "-framerate", "\(count * 1_000)/\(duration)",
                 "-start_number", "0", "-i", folder.appendingPathComponent("frame-%04d.png").path,
             ]
             return try encodeAnimation(input: input, minimumFPS: (2_000 + duration - 1) / duration, in: folder)
         case .webm:
-            guard animated else { throw MediaError.needsAnimatedPack }
             let video = folder.appendingPathComponent("source.webm")
             try data.write(to: video)
             // The native FFmpeg VP9 decoder ignores WebM's optional alpha plane.
@@ -64,13 +83,7 @@ struct StickerMedia: StickerProcessor {
         return data
     }
 
-    private func encodeStill(_ data: Data, in folder: URL) throws -> Data {
-        let original = try image(data)
-        if original.width == Self.stickerSize, original.height == Self.stickerSize,
-           data.count <= Self.staticLimit, StickerWebP(data)?.isStill == true {
-            return data
-        }
-
+    private func encodeStill(_ original: CGImage, in folder: URL) throws -> Data {
         let input = folder.appendingPathComponent("still.png")
         let output = folder.appendingPathComponent("still.webp")
         let square = try fit(original, size: Self.stickerSize)
@@ -84,7 +97,7 @@ struct StickerMedia: StickerProcessor {
             if setting.resolution != lastResolution {
                 let picture = setting.resolution == Self.stickerSize ? square :
                     try fit(fit(square, size: setting.resolution), size: Self.stickerSize)
-                try png(picture).write(to: input)
+                try writePNG(picture, to: input)
                 lastResolution = setting.resolution
             }
             let arguments = [
@@ -128,7 +141,13 @@ struct StickerMedia: StickerProcessor {
             if container.isValidAnimation { return result }
             if let held = container.repeatOnlyFrame() { return held }
             if container.isStill {
-                let normalized = try encodeStill(result, in: folder)
+                let picture = try image(result)
+                let normalized: Data
+                if result.count <= Self.staticLimit, picture.width == Self.stickerSize, picture.height == Self.stickerSize {
+                    normalized = result
+                } else {
+                    normalized = try encodeStill(picture, in: folder)
+                }
                 if let held = StickerWebP(normalized)?.holdingStill() {
                     return held
                 }
@@ -151,12 +170,7 @@ struct StickerMedia: StickerProcessor {
     }
 
     @MainActor
-    private func renderTGS(_ data: Data, in folder: URL) async throws -> (duration: Int, count: Int) {
-        let lottieJSON = data.starts(with: [0x1f, 0x8b]) ? StickerFiestaNativeMedia.inflateStickerGzip(data) : data
-        guard let json = lottieJSON,
-              let animation = try? JSONDecoder().decode(LottieAnimation.self, from: json) else {
-            throw MediaError.invalidVector
-        }
+    private func renderTGS(_ animation: LottieAnimation, in folder: URL) async throws -> (duration: Int, count: Int) {
         let milliseconds = animation.duration * 1_000
         let bounds = animation.bounds
         guard milliseconds.isFinite, milliseconds >= 16, milliseconds <= Double(Self.maxDurationMS),
@@ -180,7 +194,7 @@ struct StickerMedia: StickerProcessor {
         let y = (side - bounds.height * scale) / 2
         for frame in 0 ..< frameCount {
             try Task.checkCancellation()
-            try autoreleasepool {
+            let picture = try autoreleasepool {
                 let context = try canvas(size: Self.stickerSize)
                 // Core Animation draws with its origin in the upper left on iOS.
                 context.translateBy(x: x, y: side - y)
@@ -192,12 +206,10 @@ struct StickerMedia: StickerProcessor {
                 layer.render(in: context)
                 CATransaction.commit()
                 guard let picture = context.makeImage() else { throw MediaError.invalidVector }
-                let file = String(format: "frame-%04d.png", frame)
-                try png(picture).write(to: folder.appendingPathComponent(file))
+                return picture
             }
-            if frame % 4 == 0 {
-                await Task.yield()
-            }
+            let file = folder.appendingPathComponent(String(format: "frame-%04d.png", frame))
+            try await writeFrame(picture, to: file)
         }
         return (duration, frameCount)
     }
@@ -242,14 +254,32 @@ struct StickerMedia: StickerProcessor {
         return result
     }
 
+    private func writeFrame(_ image: CGImage, to url: URL) async throws {
+        try Task.checkCancellation()
+        try autoreleasepool {
+            try writePNG(image, to: url)
+        }
+    }
+
+    private func writePNG(_ image: CGImage, to url: URL) throws {
+        guard let encoder = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+            throw MediaError.encoding
+        }
+        try encodePNG(image, with: encoder)
+    }
+
     private func png(_ image: CGImage) throws -> Data {
         let result = NSMutableData()
         guard let encoder = CGImageDestinationCreateWithData(result as CFMutableData, UTType.png.identifier as CFString, 1, nil) else {
             throw MediaError.encoding
         }
+        try encodePNG(image, with: encoder)
+        return result as Data
+    }
+
+    private func encodePNG(_ image: CGImage, with encoder: CGImageDestination) throws {
         CGImageDestinationAddImage(encoder, image, nil)
         guard CGImageDestinationFinalize(encoder) else { throw MediaError.encoding }
-        return result as Data
     }
 
     private enum MediaError: LocalizedError {

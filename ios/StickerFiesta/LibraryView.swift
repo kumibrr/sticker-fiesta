@@ -294,7 +294,7 @@ struct LibraryView: View {
                 }
             }
 
-            if model.connected && !model.trackedSets.isEmpty {
+            if model.connected && model.hasTrackedSets {
                 Button {
                     Task { await model.syncAll() }
                 } label: {
@@ -304,7 +304,10 @@ struct LibraryView: View {
                 .disabled(model.working)
             }
 
-            if model.collections.isEmpty {
+            if model.collections.isEmpty && !model.hasLoadedLibrary {
+                ProgressView("Loading saved packs…")
+                    .frame(maxWidth: .infinity)
+            } else if model.collections.isEmpty {
                 ContentUnavailableView(model.hasUnreadablePacks ? "Saved packs unavailable" : "No packs yet",
                                        systemImage: "square.stack")
             } else {
@@ -451,51 +454,80 @@ private struct FileUploadSheet: View {
     }
 }
 
-private final class PackCoverCache: @unchecked Sendable {
+@MainActor
+private final class PackCoverCache {
     static let shared = PackCoverCache()
-    private let memory = NSCache<NSString, UIImage>()
-    private let diskDirectory: URL
+    private let memory = NSCache<NSString, CGImage>()
+    private let disk = DispatchQueue(label: "dev.stickerfiesta.pack-covers", qos: .utility)
+    private var pending: [String: Task<CGImage?, Never>] = [:]
 
     private init() {
         memory.countLimit = 120
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        diskDirectory = caches.appendingPathComponent("PackCovers", isDirectory: true)
-        try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
+        memory.totalCostLimit = 24 * 1024 * 1024
     }
 
-    func cachedInMemory(for id: String, revision: UUID) -> UIImage? {
+    private nonisolated static func diskURL(for id: String) -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return caches.appendingPathComponent("PackCovers", isDirectory: true)
+            .appendingPathComponent("\(id).png")
+    }
+
+    func cached(for id: String, revision: UUID) -> CGImage? {
         memory.object(forKey: "\(id)-\(revision.uuidString)" as NSString)
     }
 
-    // Prefix the PNG with its revision so each collection only needs one cache file.
-    func loadFromDisk(for id: String, revision: UUID) -> UIImage? {
-        let url = diskDirectory.appendingPathComponent("\(id).png")
-        let header = Data(revision.uuidString.utf8)
-        guard let data = try? Data(contentsOf: url), data.starts(with: header),
-              let image = UIImage(data: Data(data.dropFirst(header.count))) else { return nil }
-        memory.setObject(image, forKey: "\(id)-\(revision.uuidString)" as NSString)
-        return image
-    }
+    func load(for id: String, revision: UUID, model: LibraryModel) async -> CGImage? {
+        let key = "\(id)-\(revision.uuidString)"
+        if let hit = memory.object(forKey: key as NSString) { return hit }
+        if let task = pending[key] { return await task.value }
 
-    func store(_ image: UIImage, for id: String, revision: UUID) {
-        memory.setObject(image, forKey: "\(id)-\(revision.uuidString)" as NSString)
-        let url = diskDirectory.appendingPathComponent("\(id).png")
-        if let png = image.pngData() {
-            var data = Data(revision.uuidString.utf8)
-            data.append(png)
-            try? data.write(to: url, options: .atomic)
+        let task = Task<CGImage?, Never> {
+            let fromDisk = await Task.detached(priority: .userInitiated) {
+                let header = Data(revision.uuidString.utf8)
+                guard let data = try? Data(contentsOf: Self.diskURL(for: id)), data.starts(with: header) else {
+                    return nil as CGImage?
+                }
+                return StickerThumbnailLoader.decode(Data(data.dropFirst(header.count)))
+            }.value
+            if let fromDisk {
+                memory.setObject(fromDisk, forKey: key as NSString, cost: fromDisk.bytesPerRow * fromDisk.height)
+                return fromDisk
+            }
+
+            guard let first = await model.firstStickerURL(in: id),
+                  let image = await StickerThumbnailLoader.shared.read(first) else { return nil }
+            memory.setObject(image, forKey: key as NSString, cost: image.bytesPerRow * image.height)
+            disk.async {
+                // Keep one file per collection, with a revision header for older cache entries.
+                let url = Self.diskURL(for: id)
+                let buffer = NSMutableData()
+                guard let encoder = CGImageDestinationCreateWithData(
+                    buffer as CFMutableData, UTType.png.identifier as CFString, 1, nil
+                ) else { return }
+                CGImageDestinationAddImage(encoder, image, nil)
+                guard CGImageDestinationFinalize(encoder) else { return }
+                var data = Data(revision.uuidString.utf8)
+                data.append(buffer as Data)
+                try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? data.write(to: url, options: .atomic)
+            }
+            return image
         }
+        pending[key] = task
+        let image = await task.value
+        pending[key] = nil
+        return image
     }
 }
 
 @MainActor
 private struct PackGridTile: View {
-    @ObservedObject var model: LibraryModel
+    let model: LibraryModel
     let collection: StickerCollection
     let hasUpdate: Bool
     let onTap: () -> Void
-    @State private var cover: UIImage?
+    @State private var cover: CGImage?
     @State private var coverRevision: UUID?
 
     init(model: LibraryModel, collection: StickerCollection, hasUpdate: Bool, onTap: @escaping () -> Void) {
@@ -505,8 +537,7 @@ private struct PackGridTile: View {
         self.onTap = onTap
         let revision = collection.parts.first?.revision
         let cached = revision.flatMap {
-            PackCoverCache.shared.cachedInMemory(for: collection.id, revision: $0)
-                ?? PackCoverCache.shared.loadFromDisk(for: collection.id, revision: $0)
+            PackCoverCache.shared.cached(for: collection.id, revision: $0)
         }
         _cover = State(initialValue: cached)
         _coverRevision = State(initialValue: cached == nil ? nil : revision)
@@ -520,7 +551,7 @@ private struct PackGridTile: View {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .fill(fiestaCard)
                         if let cover, coverRevision == collection.parts.first?.revision {
-                            Image(uiImage: cover)
+                            Image(decorative: cover, scale: 1)
                                 .resizable()
                                 .scaledToFit()
                                 .padding(12)
@@ -561,18 +592,10 @@ private struct PackGridTile: View {
         .buttonStyle(.plain)
         .task(id: collection.parts.first?.revision) {
             guard let revision = collection.parts.first?.revision, coverRevision != revision else { return }
-            let id = collection.id
-            if let cached = PackCoverCache.shared.cachedInMemory(for: id, revision: revision)
-                ?? PackCoverCache.shared.loadFromDisk(for: id, revision: revision) {
-                cover = cached
-                coverRevision = revision
-            } else if let first = (try? await model.gallerySources(in: id))?.stickers.first,
-                      let cg = await StickerThumbnailLoader.shared.read(first.url), !Task.isCancelled {
-                let image = UIImage(cgImage: cg)
-                PackCoverCache.shared.store(image, for: id, revision: revision)
-                cover = image
-                coverRevision = revision
-            }
+            guard let image = await PackCoverCache.shared.load(for: collection.id, revision: revision, model: model),
+                  !Task.isCancelled else { return }
+            cover = image
+            coverRevision = revision
         }
     }
 }
@@ -707,7 +730,11 @@ private struct GalleryPackCard: View {
         )
         .task(id: "\(collection.id)-\(collection.stickerCount)-\(collection.parts.map(\.revision.uuidString).joined())") {
             let rawImages = await model.previewStickers(in: collection.id, limit: 4)
-            previews = rawImages.compactMap(UIImage.init(data:))
+            let images = await Task.detached(priority: .userInitiated) {
+                rawImages.compactMap { StickerThumbnailLoader.decode($0) }
+            }.value
+            guard !Task.isCancelled else { return }
+            previews = images.map { UIImage(cgImage: $0) }
         }
         .confirmationDialog(
             collection.isFileImport ? "Remove \(collection.title)?" : "Stop tracking \(collection.title)?",
@@ -1938,7 +1965,8 @@ private struct CollectionView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingRemoval = false
     @State private var showingSend = false
-    @State private var coverImage: UIImage?
+    @State private var coverImage: CGImage?
+    @State private var coverRevision: UUID?
 
     private var collection: StickerCollection? {
         model.collections.first { $0.id == id }
@@ -1955,8 +1983,10 @@ private struct CollectionView: View {
                                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                                         .fill(fiestaTile)
                                         .frame(width: 78, height: 78)
-                                    if let coverImage {
-                                        Image(uiImage: coverImage)
+                                    if let revision = collection.parts.first?.revision,
+                                       let image = (coverRevision == revision ? coverImage : nil)
+                                        ?? PackCoverCache.shared.cached(for: collection.id, revision: revision) {
+                                        Image(decorative: image, scale: 1)
                                             .resizable()
                                             .scaledToFit()
                                             .frame(width: 64, height: 64)
@@ -2081,11 +2111,12 @@ private struct CollectionView: View {
                 .navigationTitle(collection.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .task(id: collection.parts.first?.revision) {
-                    coverImage = nil
-                    if let first = (try? await model.gallerySources(in: collection.id))?.stickers.first,
-                       let cg = await StickerThumbnailLoader.shared.read(first.url), !Task.isCancelled {
-                        coverImage = UIImage(cgImage: cg)
-                    }
+                    guard let revision = collection.parts.first?.revision,
+                          coverRevision != revision,
+                          let image = await PackCoverCache.shared.load(for: collection.id, revision: revision, model: model),
+                          !Task.isCancelled else { return }
+                    coverImage = image
+                    coverRevision = revision
                 }
                 .sheet(isPresented: $showingSend) {
                     SendToProviderSheet(model: model, collection: collection)
@@ -2140,7 +2171,7 @@ private struct CollectionView: View {
 private struct StickerGallery: View {
     @ObservedObject var model: LibraryModel
     let id: String
-    @State private var sources: (stickers: [StickerSource], partRanges: [Range<Int>])?
+    @State private var stickers: [StickerSource]?
 
     private struct Revision: Equatable {
         let stickerCount: Int
@@ -2155,9 +2186,9 @@ private struct StickerGallery: View {
                 gallery
                     .navigationTitle(collection.title)
                     .task(id: Revision(stickerCount: collection.stickerCount, parts: collection.parts.map(\.revision))) {
-                        let updated = (try? await model.gallerySources(in: id)) ?? (stickers: [], partRanges: [])
+                        let updated = (try? await model.stickerSources(in: id)) ?? []
                         guard !Task.isCancelled else { return }
-                        sources = updated
+                        stickers = updated
                     }
             } else {
                 ContentUnavailableView("Pack unavailable", systemImage: "square.stack")
@@ -2168,13 +2199,13 @@ private struct StickerGallery: View {
 
     @ViewBuilder
     private var gallery: some View {
-        if let sources, !sources.stickers.isEmpty {
-            let stickers = sources.stickers
+        if let stickers, !stickers.isEmpty {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(stickers.indices, id: \.self) { index in
                         let sticker = stickers[index]
                         StickerThumbnail(sticker: sticker)
+                            .id(sticker.url)
                             .accessibilityLabel("Sticker \(index + 1) of \(stickers.count)")
                             .accessibilityValue(sticker.emojis.joined(separator: " "))
                     }
@@ -2184,7 +2215,7 @@ private struct StickerGallery: View {
                 .frame(maxWidth: .infinity)
             }
             .background(fiestaCanvas)
-        } else if sources != nil {
+        } else if stickers != nil {
             ContentUnavailableView("Stickers unavailable", systemImage: "photo.on.rectangle")
         } else {
             ProgressView("Loading stickers…")
@@ -2196,6 +2227,11 @@ private struct StickerGallery: View {
 private struct StickerThumbnail: View {
     let sticker: StickerSource
     @State private var thumbnail: CGImage?
+
+    init(sticker: StickerSource) {
+        self.sticker = sticker
+        _thumbnail = State(initialValue: StickerThumbnailLoader.shared.cached(sticker.url))
+    }
 
     var body: some View {
         Group {
@@ -2231,7 +2267,7 @@ private struct StickerThumbnail: View {
                     in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .ignore)
         .task(id: sticker.url) {
-            thumbnail = nil
+            guard thumbnail == nil else { return }
             let image = await StickerThumbnailLoader.shared.read(sticker.url)
             if !Task.isCancelled { thumbnail = image }
         }
@@ -2239,12 +2275,15 @@ private struct StickerThumbnail: View {
     }
 }
 
-private final class StickerThumbnailLoader: @unchecked Sendable {
+@MainActor
+private final class StickerThumbnailLoader {
     static let shared = StickerThumbnailLoader()
     private let cache = NSCache<NSURL, CGImage>()
+    private var pending: [URL: Task<CGImage?, Never>] = [:]
 
     private init() {
         cache.countLimit = 400
+        cache.totalCostLimit = 48 * 1024 * 1024
     }
 
     func cached(_ url: URL) -> CGImage? {
@@ -2252,18 +2291,33 @@ private final class StickerThumbnailLoader: @unchecked Sendable {
     }
 
     func read(_ url: URL) async -> CGImage? {
-        if let hit = cache.object(forKey: url as NSURL) { return hit }
-        return await Task.detached(priority: .userInitiated) { [cache] in
-            guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-            let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 256,
-                kCGImageSourceShouldCacheImmediately: true,
-            ]
-            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-            cache.setObject(image, forKey: url as NSURL)
-            return image
-        }.value
+        if let hit = cached(url) { return hit }
+        if let task = pending[url] { return await task.value }
+        let task = Task.detached(priority: .userInitiated) { () -> CGImage? in
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            return Self.decode(source)
+        }
+        pending[url] = task
+        let image = await task.value
+        if let image {
+            cache.setObject(image, forKey: url as NSURL, cost: image.bytesPerRow * image.height)
+        }
+        pending[url] = nil
+        return image
+    }
+
+    nonisolated static func decode(_ data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return decode(source)
+    }
+
+    private nonisolated static func decode(_ source: CGImageSource) -> CGImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 256,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 }
 
@@ -2275,14 +2329,14 @@ private struct PackRow: View {
     let title: String
     let stickerCount: Int
     let stickerRange: Range<Int>?
-    @State private var cover: UIImage?
+    @State private var cover: CGImage?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 Group {
                     if let cover {
-                        Image(uiImage: cover)
+                        Image(decorative: cover, scale: 1)
                             .resizable()
                             .scaledToFit()
                     } else {
@@ -2309,9 +2363,11 @@ private struct PackRow: View {
             WhatsAppPartActions(model: model, collectionID: collectionID, part: part)
         }
         .task(id: part.revision) {
-            if let data = await model.cover(part, in: collectionID) {
-                cover = UIImage(data: data)
-            }
+            let data = await model.cover(part, in: collectionID)
+            let image = await Task.detached(priority: .userInitiated) {
+                data.flatMap { StickerThumbnailLoader.decode($0) }
+            }.value
+            if !Task.isCancelled { cover = image }
         }
     }
 
