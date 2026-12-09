@@ -154,7 +154,6 @@ struct LibraryView: View {
                 }
             }
         }
-        .task { await model.load() }
         .onOpenURL { url in
             if let id = ImportActivityAttributes.collectionID(from: url) {
                 addPackAction = nil
@@ -500,7 +499,9 @@ private struct PackGridTile: View {
         self.collection = collection
         self.hasUpdate = hasUpdate
         self.onTap = onTap
-        _cover = State(initialValue: PackCoverCache.shared.cachedInMemory(for: collection.id))
+        let cached = PackCoverCache.shared.cachedInMemory(for: collection.id)
+            ?? PackCoverCache.shared.loadFromDisk(for: collection.id)
+        _cover = State(initialValue: cached)
     }
 
     var body: some View {

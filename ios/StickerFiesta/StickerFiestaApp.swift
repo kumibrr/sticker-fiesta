@@ -138,12 +138,15 @@ final class LibraryModel: ObservableObject {
     func load() async {
         await reload()
         guard connected, !working else { return }
-        await syncBotPacks()
-        let cutoff = Date().addingTimeInterval(-AppRuntime.interval)
-        let due = trackedSets.filter { ($0.lastChecked ?? .distantPast) < cutoff }
-        if !due.isEmpty {
-            _ = await perform("Checking Telegram for updates…") {
-                try await self.refresh(due)
+        Task { @MainActor [weak self] in
+            guard let self, self.connected, !self.working else { return }
+            await self.syncBotPacks()
+            let cutoff = Date().addingTimeInterval(-AppRuntime.interval)
+            let due = self.trackedSets.filter { ($0.lastChecked ?? .distantPast) < cutoff }
+            if !due.isEmpty {
+                _ = await self.perform("Checking Telegram for updates…") {
+                    try await self.refresh(due)
+                }
             }
         }
     }
@@ -668,13 +671,18 @@ final class LibraryModel: ObservableObject {
             let snapshot = try await library.snapshot()
             collections = snapshot.collections
             hasUnreadablePacks = !snapshot.unreadableIDs.isEmpty
-            await ImportLiveActivity.refresh(from: library)
             let session = try ServerSessionStore.read()
             let url = AppRuntime.serverURL(for: session)
             serverAddress = url?.absoluteString ?? ""
             connected = url != nil && session?.url == url
             connectedAccount = connected ? session?.displayName : nil
-            AppRuntime.scheduleBackground(enabled: connected && !trackedSets.isEmpty)
+            let shouldSchedule = connected && !trackedSets.isEmpty
+            Task(priority: .utility) {
+                await ImportLiveActivity.refresh(from: library)
+                await MainActor.run {
+                    AppRuntime.scheduleBackground(enabled: shouldSchedule)
+                }
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
