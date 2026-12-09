@@ -297,16 +297,6 @@ struct LibraryView: View {
                 }
             }
 
-            if model.connected && model.hasTrackedSets {
-                Button {
-                    Task { await model.syncAll() }
-                } label: {
-                    Label("Sync all", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(.bordered)
-                .disabled(model.working)
-            }
-
             if model.collections.isEmpty && !model.hasLoadedLibrary {
                 ProgressView("Loading saved packs…")
                     .frame(maxWidth: .infinity)
