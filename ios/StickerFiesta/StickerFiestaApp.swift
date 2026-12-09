@@ -81,7 +81,13 @@ final class LibraryModel: ObservableObject {
         }
     }
 
-    @Published private(set) var collections: [StickerCollection] = []
+    @Published private(set) var collections: [StickerCollection] = {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return [] }
+        let url = caches.appendingPathComponent("collections-index.json")
+        guard let data = try? Data(contentsOf: url),
+              let cached = try? JSONDecoder().decode([StickerCollection].self, from: data) else { return [] }
+        return cached
+    }()
     @Published private(set) var hasUnreadablePacks = false
     @Published private(set) var hasLoadedLibrary = false
     @Published private(set) var connected = false
@@ -710,6 +716,12 @@ final class LibraryModel: ObservableObject {
             let library = try AppRuntime.library.get()
             let snapshot = try await library.snapshot()
             collections = snapshot.collections
+            let indexCollections = snapshot.collections
+            Task.detached(priority: .utility) {
+                guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
+                      let data = try? JSONEncoder().encode(indexCollections) else { return }
+                try? data.write(to: caches.appendingPathComponent("collections-index.json"), options: .atomic)
+            }
             hasUnreadablePacks = !snapshot.unreadableIDs.isEmpty
             let session = try ServerSessionStore.read()
             let url = AppRuntime.serverURL(for: session)

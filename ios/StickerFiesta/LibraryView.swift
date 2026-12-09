@@ -2239,17 +2239,31 @@ private struct StickerThumbnail: View {
     }
 }
 
-private actor StickerThumbnailLoader {
+private final class StickerThumbnailLoader: @unchecked Sendable {
     static let shared = StickerThumbnailLoader()
+    private let cache = NSCache<NSURL, CGImage>()
 
-    func read(_ url: URL) -> CGImage? {
-        guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: 256,
-            kCGImageSourceShouldCacheImmediately: true,
-        ]
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    private init() {
+        cache.countLimit = 400
+    }
+
+    func cached(_ url: URL) -> CGImage? {
+        cache.object(forKey: url as NSURL)
+    }
+
+    func read(_ url: URL) async -> CGImage? {
+        if let hit = cache.object(forKey: url as NSURL) { return hit }
+        return await Task.detached(priority: .userInitiated) { [cache] in
+            guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 256,
+                kCGImageSourceShouldCacheImmediately: true,
+            ]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+            cache.setObject(image, forKey: url as NSURL)
+            return image
+        }.value
     }
 }
 

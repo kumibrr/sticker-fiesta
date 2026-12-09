@@ -597,12 +597,38 @@ public actor StickerLibrary {
 
             var updated: [StickerPack] = []
             for (index, batch) in batches.enumerated() {
-                var stickers: [CachedSticker] = []
-                for sticker in batch {
-                    try Task.checkCancellation()
-                    let asset = try await prepare(sticker, animated: animated, feed: feed, in: assets)
-                    let emoji = sticker.emoji.count == 1 ? sticker.emoji : "🙂"
-                    stickers.append(CachedSticker(asset: asset, emoji: emoji, additionalEmojis: nil))
+                let stickers: [CachedSticker] = try await withThrowingTaskGroup(of: (Int, CachedSticker).self) { group in
+                    let maxConcurrency = 8
+                    var nextIndex = 0
+                    var results = Array<CachedSticker?>(repeating: nil, count: batch.count)
+
+                    while nextIndex < min(maxConcurrency, batch.count) {
+                        let i = nextIndex
+                        let sticker = batch[i]
+                        nextIndex += 1
+                        group.addTask {
+                            try Task.checkCancellation()
+                            let asset = try await self.prepare(sticker, animated: animated, feed: feed, in: assets)
+                            let emoji = sticker.emoji.count == 1 ? sticker.emoji : "🙂"
+                            return (i, CachedSticker(asset: asset, emoji: emoji, additionalEmojis: nil))
+                        }
+                    }
+
+                    while let (i, cached) = try await group.next() {
+                        results[i] = cached
+                        if nextIndex < batch.count {
+                            let next = nextIndex
+                            let sticker = batch[next]
+                            nextIndex += 1
+                            group.addTask {
+                                try Task.checkCancellation()
+                                let asset = try await self.prepare(sticker, animated: animated, feed: feed, in: assets)
+                                let emoji = sticker.emoji.count == 1 ? sticker.emoji : "🙂"
+                                return (next, CachedSticker(asset: asset, emoji: emoji, additionalEmojis: nil))
+                            }
+                        }
+                    }
+                    return results.compactMap { $0 }
                 }
                 let cover = stickers[0].asset
                 let trayName = "tray-" + cover + ".png"
