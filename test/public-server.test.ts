@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { signPublicJwt, verifyApiKey, verifyPublicJwt } from "../src/public-server.ts";
 import { FiestaStore } from "../src/tracker.ts";
 import { createWebServer } from "../src/webapp.ts";
@@ -259,5 +261,54 @@ test("a public deployment rejects direct publishing before loading media", async
   } finally {
     store.close();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+function rawGet(url: string, headers: Record<string, string> = {}): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const req = http.get(url, { headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
+    });
+    req.on("error", reject);
+  });
+}
+
+test("server compresses large HTML/JSON with brotli or gzip and skips small or binary responses", async () => {
+  const binaryPayload = Buffer.alloc(4096, 0xab);
+  const srv = await startPublicServer(
+    { rateLimitMax: 20 },
+    { fetchStickerFile: async () => binaryPayload },
+  );
+  try {
+    // Brotli on large HTML (/privacy)
+    const brHtml = await rawGet(`${srv.baseUrl}/privacy`, { "Accept-Encoding": "gzip, br" });
+    assert.equal(brHtml.status, 200);
+    assert.equal(brHtml.headers["content-encoding"], "br");
+    assert.match(String(brHtml.headers.vary), /Accept-Encoding/i);
+    assert.match(brotliDecompressSync(brHtml.body).toString("utf8"), /Privacy/i);
+
+    // Gzip on large JSON (/api/providers)
+    const gzipJson = await rawGet(`${srv.baseUrl}/api/providers`, { "Accept-Encoding": "gzip" });
+    assert.equal(gzipJson.status, 200);
+    assert.equal(gzipJson.headers["content-encoding"], "gzip");
+    assert.match(String(gzipJson.headers.vary), /Accept-Encoding/i);
+    const parsed = JSON.parse(gunzipSync(gzipJson.body).toString("utf8")) as { sources: unknown[] };
+    assert.ok(Array.isArray(parsed.sources) && parsed.sources.length > 0);
+
+    // Small JSON (< 1 KiB) stays uncompressed
+    const smallJson = await rawGet(`${srv.baseUrl}/api/ready`, { "Accept-Encoding": "br, gzip" });
+    assert.equal(smallJson.status, 200);
+    assert.equal(smallJson.headers["content-encoding"], undefined);
+    assert.deepEqual(JSON.parse(smallJson.body.toString("utf8")), { ok: true, mode: "public" });
+
+    // Binary response stays uncompressed even when >= 1 KiB
+    const binRes = await rawGet(`${srv.baseUrl}/api/telegram/file?file_id=test-bin`, { "Accept-Encoding": "br, gzip" });
+    assert.equal(binRes.status, 200);
+    assert.equal(binRes.headers["content-encoding"], undefined);
+    assert.deepEqual(binRes.body, binaryPayload);
+  } finally {
+    await srv.close();
   }
 });

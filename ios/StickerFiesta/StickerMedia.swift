@@ -15,6 +15,7 @@ struct StickerMedia: StickerProcessor {
     private static let trayLimit = 50_000
     private static let maxDurationMS = 10_000
     private static let vectorRenderRate = 24
+    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     private static let ffmpegOptions = [
         "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "2",
         "-max_alloc", "67108864", "-protocol_whitelist", "file", "-threads", "2",
@@ -192,10 +193,14 @@ struct StickerMedia: StickerProcessor {
         let scale = side / max(bounds.width, bounds.height)
         let x = (side - bounds.width * scale) / 2
         let y = (side - bounds.height * scale) / 2
+        let context = try canvas(size: Self.stickerSize)
+        let canvasRect = CGRect(x: 0, y: 0, width: Self.stickerSize, height: Self.stickerSize)
         for frame in 0 ..< frameCount {
             try Task.checkCancellation()
             let picture = try autoreleasepool {
-                let context = try canvas(size: Self.stickerSize)
+                context.saveGState()
+                defer { context.restoreGState() }
+                context.clear(canvasRect)
                 // Core Animation draws with its origin in the upper left on iOS.
                 context.translateBy(x: x, y: side - y)
                 context.scaleBy(x: scale, y: -scale)
@@ -233,7 +238,7 @@ struct StickerMedia: StickerProcessor {
     private func canvas(size: Int) throws -> CGContext {
         guard let context = CGContext(
             data: nil, width: size, height: size, bitsPerComponent: 8,
-            bytesPerRow: size * 4, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bytesPerRow: size * 4, space: Self.sRGBColorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
             throw MediaError.encoding

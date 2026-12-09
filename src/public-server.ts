@@ -34,6 +34,11 @@ export interface TurnstileVerifier {
 }
 
 const DEFAULT_VERSION = "1.0.0";
+const TRUTHY_RE = /^(1|true|yes|on)$/i;
+const API_KEY_HEADER_RE = /^Api-Key\s+([^\s]+)$/i;
+const BEARER_HEADER_RE = /^Bearer\s+([^\s]+)$/i;
+const JWT_HEADER_B64 = Buffer.from('{"alg":"HS256","typ":"JWT"}').toString("base64url");
+const MAX_RATE_LIMIT_BUCKETS = 50_000;
 
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
   const parsed = Number.parseInt((raw ?? "").trim(), 10);
@@ -42,7 +47,7 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
 
 function parseBool(raw: string | undefined, fallback: boolean): boolean {
   if (raw === undefined || raw.trim() === "") return fallback;
-  return /^(1|true|yes|on)$/i.test(raw.trim());
+  return TRUTHY_RE.test(raw.trim());
 }
 
 export function loadPublicServerConfig(
@@ -78,8 +83,11 @@ export function loadPublicServerConfig(
 export function extractClientIp(request: IncomingMessage, { trustProxy, clientIpHeader }: PublicServerConfig): string {
   if (trustProxy) {
     const forwarded = request.headers[clientIpHeader];
-    const clientIp = typeof forwarded === "string" ? forwarded.split(",").at(-1)?.trim() : undefined;
-    if (clientIp && isIP(clientIp)) return clientIp;
+    if (typeof forwarded === "string") {
+      const lastComma = forwarded.lastIndexOf(",");
+      const clientIp = (lastComma === -1 ? forwarded : forwarded.slice(lastComma + 1)).trim();
+      if (clientIp && isIP(clientIp)) return clientIp;
+    }
   }
   return request.socket.remoteAddress || "unknown";
 }
@@ -95,22 +103,30 @@ export class SlidingRateLimiter {
 
   check(key: string, limit: number, windowSeconds: number, now = Date.now()): RateLimitResult {
     const windowMs = windowSeconds * 1000;
-    if (now - this.lastCleanup > windowMs) {
+    if (this.buckets.size > 0 && (now - this.lastCleanup > windowMs || this.buckets.size >= MAX_RATE_LIMIT_BUCKETS)) {
       for (const [k, entry] of this.buckets) {
         if (entry.resetAt <= now) this.buckets.delete(k);
       }
       this.lastCleanup = now;
+      if (this.buckets.size >= MAX_RATE_LIMIT_BUCKETS) {
+        const oldestKey = this.buckets.keys().next().value;
+        if (oldestKey !== undefined) this.buckets.delete(oldestKey);
+      }
     }
 
     let entry = this.buckets.get(key);
-    if (!entry || entry.resetAt <= now) {
-      entry = { count: 0, resetAt: now + windowMs };
+    if (!entry) {
+      entry = { count: 1, resetAt: now + windowMs };
       this.buckets.set(key, entry);
+    } else if (entry.resetAt <= now) {
+      entry.count = 1;
+      entry.resetAt = now + windowMs;
+    } else {
+      entry.count += 1;
     }
 
-    entry.count += 1;
     const allowed = entry.count <= limit;
-    const remaining = Math.max(0, limit - entry.count);
+    const remaining = allowed ? limit - entry.count : 0;
     const resetSeconds = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
     return { allowed, limit, remaining, resetSeconds };
   }
@@ -135,23 +151,28 @@ function base64UrlDecode(input: string): string {
 
 export function signPublicJwt(secret: string, lifetimeSeconds: number, nowSeconds = Math.floor(Date.now() / 1000)): { token: string; exp: number } {
   const exp = nowSeconds + lifetimeSeconds;
-  const header = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-  const payload = base64UrlEncode(JSON.stringify({ iat: nowSeconds, exp, scope: "public" }));
-  const signingInput = `${header}.${payload}`;
+  const payload = base64UrlEncode(`{"iat":${nowSeconds},"exp":${exp},"scope":"public"}`);
+  const signingInput = `${JWT_HEADER_B64}.${payload}`;
   const sig = createHmac("sha256", secret).update(signingInput).digest("base64url");
   return { token: `${signingInput}.${sig}`, exp };
 }
 
 export function verifyPublicJwt(token: string, secret: string, nowSeconds = Math.floor(Date.now() / 1000)): boolean {
-  const parts = token.split(".");
-  if (parts.length !== 3) return false;
-  const [header, payload, sig] = parts;
-  if (!header || !payload || !sig) return false;
-  const expected = createHmac("sha256", secret).update(`${header}.${payload}`).digest("base64url");
+  const firstDot = token.indexOf(".");
+  if (firstDot <= 0) return false;
+  const secondDot = token.indexOf(".", firstDot + 1);
+  if (secondDot <= firstDot + 1 || secondDot === token.length - 1) return false;
+  if (token.indexOf(".", secondDot + 1) !== -1) return false;
+
+  const signingInput = token.slice(0, secondDot);
+  const sig = token.slice(secondDot + 1);
+  const expected = createHmac("sha256", secret).update(signingInput).digest("base64url");
+  if (sig.length !== expected.length) return false;
   const sigBuf = Buffer.from(sig);
   const expBuf = Buffer.from(expected);
   if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) return false;
   try {
+    const payload = token.slice(firstDot + 1, secondDot);
     const decoded = JSON.parse(base64UrlDecode(payload)) as { exp?: unknown; scope?: unknown };
     return decoded.scope === "public" && typeof decoded.exp === "number" && decoded.exp > nowSeconds;
   } catch {
@@ -161,12 +182,14 @@ export function verifyPublicJwt(token: string, secret: string, nowSeconds = Math
 
 export function verifyApiKey(header: string | undefined, keys: readonly string[]): boolean {
   if (!header || !keys.length) return false;
-  const match = /^Api-Key\s+([^\s]+)$/i.exec(header.trim());
+  const match = API_KEY_HEADER_RE.exec(header.trim());
   if (!match?.[1]) return false;
   const provided = Buffer.from(match[1]);
-  for (const key of keys) {
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (Buffer.byteLength(key) !== provided.length) continue;
     const candidate = Buffer.from(key);
-    if (provided.length === candidate.length && timingSafeEqual(provided, candidate)) {
+    if (timingSafeEqual(provided, candidate)) {
       return true;
     }
   }
@@ -176,9 +199,11 @@ export function verifyApiKey(header: string | undefined, keys: readonly string[]
 export function verifyPublicAuthorization(request: IncomingMessage, config: PublicServerConfig): boolean {
   if (!config.authRequired) return true;
   const header = request.headers.authorization;
-  if (typeof header !== "string" || !header.trim()) return false;
-  if (verifyApiKey(header, config.apiKeys)) return true;
-  const bearer = /^Bearer\s+([^\s]+)$/i.exec(header.trim());
+  if (typeof header !== "string") return false;
+  const trimmed = header.trim();
+  if (!trimmed) return false;
+  if (verifyApiKey(trimmed, config.apiKeys)) return true;
+  const bearer = BEARER_HEADER_RE.exec(trimmed);
   if (bearer?.[1] && verifyPublicJwt(bearer[1], config.jwtSecret)) return true;
   return false;
 }

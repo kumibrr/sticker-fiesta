@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import { encodeFrames, encodeStaticPng, imageInfo, packCover, promoteStillWebp, 
 import type { RenderedAnimation } from "./media.ts";
 import { TransferError } from "./model.ts";
 import type { Pack, Sticker } from "./model.ts";
+import { mapOrdered } from "./transfer.ts";
 
 type Size = [number, number];
 type ZipFiles = Record<string, Uint8Array>;
@@ -16,39 +18,40 @@ const text = (value: string) => Buffer.from(value);
 const shorten = (value: string, length: number) => Array.from(value).slice(0, length).join("");
 const PNG_END = Buffer.from("0000000049454e44ae426082", "hex");
 
+// A single animated sticker can hold hundreds of MiB of decoded frames.
+const STICKER_CONCURRENCY = Math.min(2, availableParallelism());
+
 async function whatsappAssets(pack: Pack, { keepOriginalCover = false } = {}): Promise<WhatsAppArtwork> {
-  const cache = new Map<string, { data: Buffer; animated: boolean }>();
-  const converted: Array<{ data: Buffer; animated: boolean }> = [];
-  for (const sticker of pack.stickers) {
+  const cache = new Map<string, ReturnType<typeof whatsappWebp>>();
+  const converted = await mapOrdered(pack.stickers, STICKER_CONCURRENCY, async (sticker) => {
     const key = sticker.format + ":" + createHash("sha256").update(sticker.data).digest("hex");
     let asset = cache.get(key);
     if (!asset) {
-      asset = await whatsappWebp(sticker);
+      asset = whatsappWebp(sticker);
       cache.set(key, asset);
     }
-    converted.push(asset);
-  }
+    return asset;
+  });
   const animated = converted.some((asset) => asset.animated);
-  const promoted = new Map<Buffer, Buffer>();
-  const media: Buffer[] = [];
-  for (const asset of converted) {
-    if (!animated || asset.animated) {
-      media.push(asset.data);
-    } else {
-      let data = promoted.get(asset.data);
-      if (!data) {
-        data = await promoteStillWebp(asset.data);
-        promoted.set(asset.data, data);
-      }
-      media.push(data);
+  const promoted = new Map<Buffer, ReturnType<typeof promoteStillWebp>>();
+  const media = await mapOrdered(converted, STICKER_CONCURRENCY, async ({ data, animated: isAnimated }) => {
+    if (!animated || isAnimated) return data;
+    let asset = promoted.get(data);
+    if (!asset) {
+      asset = promoteStillWebp(data);
+      promoted.set(data, asset);
     }
-  }
-  let cover = pack.cover ? await encodeStaticPng(pack.cover, [96, 96], 50_000) : await packCover(media[0]);
+    return asset;
+  });
+
   if (keepOriginalCover && pack.cover && pack.cover.length <= 50_000 && pack.cover.subarray(-12).equals(PNG_END)) {
     const info = await imageInfo(pack.cover);
     // Both apps use cover bytes to decide whether an imported WhatsApp part changed.
-    if (info.format === "png" && info.width === 96 && info.height === 96) cover = pack.cover;
+    if (info.format === "png" && info.width === 96 && info.height === 96) {
+      return { media, cover: pack.cover, animated };
+    }
   }
+  const cover = pack.cover ? await encodeStaticPng(pack.cover, [96, 96], 50_000) : await packCover(media[0]);
   return { media, cover, animated };
 }
 
@@ -123,35 +126,51 @@ function checkStatic(sticker: Sticker, frames: RenderedAnimation["frames"]) {
   }
 }
 
-async function pngAsset(sticker: Sticker, size: Size, maximum: number, options: {
-  staticOnly?: boolean; maxDuration?: number;
-} = {}) {
-  const { frames, durations } = await renderFrames(sticker);
-  if (options.staticOnly) checkStatic(sticker, frames);
-  if (options.maxDuration !== undefined && frames.length > 1 &&
-      durations.reduce((a, b) => a + b, 0) > options.maxDuration) {
-    throw new TransferError(`${sticker.name} exceeds the receiver's ${options.maxDuration / 1000}-second animation limit.`);
+type PngAssetOptions = { staticOnly?: boolean; maxDuration?: number };
+
+async function encodePngAsset(sticker: Sticker, { frames, durations }: RenderedAnimation, size: Size, maximum: number,
+  { staticOnly, maxDuration }: PngAssetOptions,
+) {
+  if (staticOnly) checkStatic(sticker, frames);
+  if (maxDuration !== undefined && frames.length > 1 &&
+      durations.reduce((a, b) => a + b, 0) > maxDuration) {
+    throw new TransferError(`${sticker.name} exceeds the receiver's ${maxDuration / 1000}-second animation limit.`);
   }
   return checkSize(await encodeFrames(frames, durations, "PNG", size), maximum, sticker.name);
+}
+
+async function pngAsset(sticker: Sticker, size: Size, maximum: number, options: PngAssetOptions = {}) {
+  return encodePngAsset(sticker, await renderFrames(sticker), size, maximum, options);
+}
+
+async function coverFramePng(first: RenderedAnimation["frames"][number], size: Size, maximum: number) {
+  return checkSize(await encodeFrames([first], [100], "PNG", size), maximum, "The pack cover");
 }
 
 async function coverPng(pack: Pack, size: Size, maximum: number) {
   if (pack.cover) return encodeStaticPng(pack.cover, size, maximum);
   const { frames } = await renderFrames(pack.stickers[0], { firstFrameOnly: true });
-  return checkSize(await encodeFrames([frames[0]], [100], "PNG", size), maximum, "The pack cover");
+  return coverFramePng(frames[0], size, maximum);
 }
 
 export async function writeSignal(pack: Pack, directory: string): Promise<void> {
   if (pack.stickers.length > 200) throw new TransferError("Signal accepts up to 200 stickers in one pack.");
   const output: ZipFiles = {};
-  const files: [string, string][] = [];
-  for (const [index, sticker] of pack.stickers.entries()) {
-    const data = await pngAsset(sticker, [512, 512], 300_000, { maxDuration: 3000 });
-    const name = `stickers/${number(index + 1, 3)}.png`;
+  const artwork = await mapOrdered(pack.stickers, STICKER_CONCURRENCY, async (sticker, index) => {
+    const size: Size = [512, 512];
+    const animation = await renderFrames(sticker);
+    const data = await encodePngAsset(sticker, animation, size, 300_000, { maxDuration: 3000 });
+    const format = await rasterFormat(data);
+    const cover = index === 0 && !pack.cover
+      ? format === "png" ? data : await coverFramePng(animation.frames[0], size, 300_000)
+      : undefined;
+    return { name: `stickers/${number(index + 1, 3)}.png`, data, format, cover };
+  });
+  const files: [string, string][] = artwork.map(({ name, data, format }) => {
     output[name] = data;
-    files.push([name, await rasterFormat(data)]);
-  }
-  output["cover.png"] = await coverPng(pack, [512, 512], 300_000);
+    return [name, format];
+  });
+  output["cover.png"] = artwork[0].cover ?? await coverPng(pack, [512, 512], 300_000);
   output["pack.json"] = text(manifestData(pack, files, "cover.png"));
   output["Instructions.txt"] = text(
     "Unzip this folder. Open Signal Desktop and choose File > Create/Upload Sticker Pack.\n" +
@@ -172,9 +191,9 @@ export async function writeLine(pack: Pack, directory: string): Promise<void> {
     throw new TransferError("The static LINE profile accepts exactly 8, 16, 24, 32, or 40 stickers.");
   }
   const files: ZipFiles = {};
-  for (const [index, sticker] of pack.stickers.entries()) {
-    files[`${number(index + 1, 2)}.png`] = await pngAsset(sticker, [370, 320], 1_000_000, { staticOnly: true });
-  }
+  const artwork = await mapOrdered(pack.stickers, STICKER_CONCURRENCY,
+    (sticker) => pngAsset(sticker, [370, 320], 1_000_000, { staticOnly: true }));
+  for (const [index, data] of artwork.entries()) files[`${number(index + 1, 2)}.png`] = data;
   files["main.png"] = await coverPng(pack, [240, 240], 1_000_000);
   files["tab.png"] = await coverPng(pack, [96, 74], 1_000_000);
   const data = createZip(files);
@@ -199,12 +218,18 @@ export async function writeLineAnimated(pack: Pack, directory: string): Promise<
     throw new TransferError("The animated LINE profile accepts exactly 8, 16, or 24 stickers.");
   }
   const files: ZipFiles = {};
-  for (const [index, sticker] of pack.stickers.entries()) {
+  const artwork = await mapOrdered(pack.stickers, STICKER_CONCURRENCY, async (sticker, index) => {
     const animation = await renderFrames(sticker);
-    files[`${number(index + 1, 2)}.png`] = await lineAnimation(animation, [320, 270], sticker.name);
-    if (index === 0) files["main.png"] = await lineAnimation(animation, [240, 240], sticker.name);
+    const data = await lineAnimation(animation, [320, 270], sticker.name);
+    const main = index === 0 ? await lineAnimation(animation, [240, 240], sticker.name) : undefined;
+    const tab = index === 0 && !pack.cover ? await coverFramePng(animation.frames[0], [96, 74], 1_000_000) : undefined;
+    return { data, main, tab };
+  });
+  for (const [index, { data, main }] of artwork.entries()) {
+    files[`${number(index + 1, 2)}.png`] = data;
+    if (main) files["main.png"] = main;
   }
-  files["tab.png"] = await coverPng(pack, [96, 74], 1_000_000);
+  files["tab.png"] = artwork[0].tab ?? await coverPng(pack, [96, 74], 1_000_000);
   await writeFile(join(directory, "line-animated.zip"), createZip(files));
   await lineInstructions(pack, directory, "animated");
 }
@@ -215,10 +240,12 @@ export async function writeImessage(pack: Pack, directory: string): Promise<void
   const info = { author: "xcode", version: 1 };
   const files: ZipFiles = { [`${catalog}/Contents.json`]: text(JSON.stringify({ info })) };
   const stickers: { filename: string }[] = [];
+  const artwork = await mapOrdered(pack.stickers, STICKER_CONCURRENCY,
+    (sticker) => pngAsset(sticker, [408, 408], 500_000));
   for (const [index, sticker] of pack.stickers.entries()) {
     const folder = `${number(index + 1, 3)}.sticker`;
     stickers.push({ filename: folder });
-    files[`${root}/${folder}/sticker.png`] = await pngAsset(sticker, [408, 408], 500_000);
+    files[`${root}/${folder}/sticker.png`] = artwork[index];
     const properties = { filename: "sticker.png", "accessibility-label": sticker.description || sticker.name };
     files[`${root}/${folder}/Contents.json`] = text(JSON.stringify({ info, properties }));
   }
@@ -265,8 +292,7 @@ export async function preparedArtwork(pack: Pack, receiver: string): Promise<Arr
   sticker: Sticker; name: string; data: Buffer; format: string;
 }>> {
   const profile = assetProfile(receiver);
-  const artwork: Array<{ sticker: Sticker; name: string; data: Buffer; format: string }> = [];
-  for (const [index, sticker] of pack.stickers.entries()) {
+  return mapOrdered(pack.stickers, STICKER_CONCURRENCY, async (sticker, index) => {
     const { frames, durations } = await renderFrames(sticker);
     if (profile.staticOnly) checkStatic(sticker, frames);
     const kind = frames.length === 1 && receiver !== "giphy" ? "PNG" : profile.format ?? "PNG";
@@ -277,9 +303,8 @@ export async function preparedArtwork(pack: Pack, receiver: string): Promise<Arr
     }
     const batch = Math.floor(index / (profile.batch ?? 500)) + 1;
     const name = `stickers-${number(batch, 2)}/${number(index + 1, 3)}.${kind.toLowerCase()}`;
-    artwork.push({ sticker, name, data, format: info.format });
-  }
-  return artwork;
+    return { sticker, name, data, format: info.format };
+  });
 }
 
 export async function writeAssets(pack: Pack, directory: string, receiver: string): Promise<void> {

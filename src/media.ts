@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { crc32, gunzipSync } from "node:zlib";
@@ -34,11 +36,11 @@ function* pngChunks(data: Buffer) {
   throw new TransferError("Missing PNG end chunk.");
 }
 
-export async function imageInfo(data: Buffer): Promise<{
-  format: RasterFormat; width: number; height: number; animated: boolean; pages: number;
-}> {
+type ImageInfo = { format: RasterFormat; width: number; height: number; animated: boolean; pages: number };
+
+async function inspectImage(input: ReturnType<typeof sharp>, data: Buffer): Promise<{ info: ImageInfo; delay?: number[] }> {
   try {
-    const meta = await sharp(data, { limitInputPixels: MAX_PIXELS }).metadata();
+    const meta = await input.metadata();
     let format: string = meta.format;
     let pages = meta.pages ?? 1;
     if (format === "png") {
@@ -57,18 +59,26 @@ export async function imageInfo(data: Buffer): Promise<{
     if (format !== "png" && format !== "apng" && format !== "jpeg" && format !== "webp" && format !== "gif") {
       throw new TransferError("Unsupported raster image format.");
     }
-    return { format, width: meta.width, height: meta.pageHeight ?? meta.height, animated: pages > 1, pages };
+    return {
+      info: { format, width: meta.width, height: meta.pageHeight ?? meta.height, animated: pages > 1, pages },
+      delay: meta.delay,
+    };
   } catch (error) {
     if (error instanceof TransferError) throw error;
     throw new TransferError("Invalid raster sticker image.");
   }
 }
 
+export async function imageInfo(data: Buffer): Promise<ImageInfo> {
+  const { info } = await inspectImage(sharp(data, { limitInputPixels: MAX_PIXELS }), data);
+  return info;
+}
+
 export async function rasterFormat(data: Buffer): Promise<RasterFormat> {
   return (await imageInfo(data)).format;
 }
 
-function ffmpeg(input: Buffer | null, args: string[], maxBuffer: number): Promise<Buffer> {
+function ffmpeg(input: Buffer | readonly Buffer[] | null, args: string[], maxBuffer: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const child = execFile("ffmpeg", ["-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "1", ...args], {
       encoding: "buffer", maxBuffer, timeout: 60_000,
@@ -76,8 +86,15 @@ function ffmpeg(input: Buffer | null, args: string[], maxBuffer: number): Promis
       if (error) reject(new TransferError(`FFmpeg failed: ${stderr.toString().trim() || error.message}`));
       else resolve(stdout);
     });
-    child.stdin?.on("error", () => { /* The child exit reports decoding failures. */ });
-    child.stdin?.end(input ?? undefined);
+    if (child.stdin && Array.isArray(input)) {
+      // Stream the sampled frames with backpressure instead of building another raw video buffer.
+      void pipeline(Readable.from(input, { objectMode: false }), child.stdin).catch(() => {
+        // The child exit reports decoding and broken-pipe failures.
+      });
+    } else {
+      child.stdin?.on("error", () => { /* The child exit reports decoding failures. */ });
+      child.stdin?.end(Buffer.isBuffer(input) ? input : undefined);
+    }
   });
 }
 
@@ -159,7 +176,8 @@ function renderLottie(data: Buffer, rejectLong: boolean, maxFrames = Infinity): 
     const length = Math.min(maxFrames, Math.ceil(Math.min(10, count / fr) * 20));
     const frames = Array.from({ length }, (_, index) => {
       animation.goToAndStop(Math.min(count - 1, Math.round(index * fr / 20)), true);
-      const rgba = Buffer.from(context.getImageData(0, 0, 512, 512).data);
+      const pixels = context.getImageData(0, 0, 512, 512).data;
+      const rgba = Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength);
       return { width: 512, height: 512, rgba };
     });
     return { frames, durations: frames.map(() => 50) };
@@ -169,7 +187,8 @@ function renderLottie(data: Buffer, rejectLong: boolean, maxFrames = Infinity): 
 }
 
 async function renderRaster(data: Buffer, firstFrameOnly: boolean): Promise<RenderedAnimation> {
-  const { format, width, height, pages } = await imageInfo(data);
+  const input = sharp(data, { animated: !firstFrameOnly, limitInputPixels: MAX_PIXELS });
+  const { info: { format, width, height, pages }, delay } = await inspectImage(input, data);
   if (pages > 240 || width * height * pages > MAX_PIXELS) {
     throw new TransferError("The sticker has too many animation pixels.");
   }
@@ -201,8 +220,6 @@ async function renderRaster(data: Buffer, firstFrameOnly: boolean): Promise<Rend
       await rm(directory, { recursive: true, force: true });
     }
   }
-  const input = sharp(data, { animated: !firstFrameOnly, limitInputPixels: MAX_PIXELS });
-  const { delay } = await input.metadata();
   const raw = await input.toColourspace("srgb").ensureAlpha().raw().toBuffer();
   const frames = unpackFrames(raw, width, height);
   return { frames, durations: frames.map((_, index) => Math.max(1, delay?.[index] || 100)) };
@@ -231,7 +248,8 @@ export async function renderFrames(
         },
       });
       if (!Object.hasOwn(files, name)) throw new TransferError("The WAS sticker is missing its Lottie drawing.");
-      return renderLottie(Buffer.from(files[name]), rejectLong, vectorLimit);
+      const bytes = files[name];
+      return renderLottie(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), rejectLong, vectorLimit);
     }
     return await renderRaster(sticker.data, firstFrameOnly);
   } catch (error) {
@@ -245,11 +263,13 @@ function fitted(frame: RenderedFrame, [width, height]: Size): Promise<Buffer> {
     .resize(width, height, { fit: "contain", background: TRANSPARENT }).raw().toBuffer();
 }
 
-function pngChunk(kind: string, payload: Buffer) {
-  const chunk = Buffer.allocUnsafe(12 + payload.length);
-  chunk.writeUInt32BE(payload.length);
+function pngChunk(kind: string, payload: Buffer, sequence?: number) {
+  const offset = sequence === undefined ? 8 : 12;
+  const chunk = Buffer.allocUnsafe(offset + 4 + payload.length);
+  chunk.writeUInt32BE(chunk.length - 12);
   chunk.write(kind, 4, "ascii");
-  payload.copy(chunk, 8);
+  if (sequence !== undefined) chunk.writeUInt32BE(sequence, 8);
+  payload.copy(chunk, offset);
   chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
   return chunk;
 }
@@ -292,28 +312,41 @@ async function encodeApng(frames: Buffer[], durations: number[], size: Size, loo
           started = true;
         }
         if (index === 0) result.push(pngChunk("IDAT", payload));
-        else {
-          const number = Buffer.alloc(4);
-          number.writeUInt32BE(sequence++);
-          result.push(pngChunk("fdAT", Buffer.concat([number, payload])));
-        }
+        else result.push(pngChunk("fdAT", payload, sequence++));
       }
     }
   }
   return Buffer.concat([...result, pngChunk("IEND", Buffer.alloc(0))]);
 }
 
+function frameStrip(frames: Buffer[], [width, height]: Size) {
+  // A decoder may already have returned adjacent views of the complete frame strip.
+  const first = frames[0];
+  const frameBytes = width * height * 4;
+  const contiguous = frames.every((frame, index) => frame.buffer === first.buffer &&
+    frame.byteLength === frameBytes && frame.byteOffset === first.byteOffset + index * frameBytes);
+  const pixels = contiguous
+    ? Buffer.from(first.buffer, first.byteOffset, frameBytes * frames.length)
+    : Buffer.concat(frames);
+  return sharp(pixels, { raw: { width, height: height * frames.length, pageHeight: height, channels: 4 } });
+}
+
+function webpEncoder(frames: Buffer[], durations: number[], size: Size, effort?: number) {
+  const input = frameStrip(frames, size);
+  const timing = frames.length > 1 ? { loop: 0, delay: durations } : {};
+  return (quality: number) => input.clone().webp({ ...timing, quality, effort }).toBuffer();
+}
+
 async function encodeFitted(
   frames: Buffer[], durations: number[], format: "PNG" | "GIF" | "WEBP",
-  size: Size, { loop = 0, quality, effort }: { loop?: number; quality?: number; effort?: number },
+  size: Size, { loop = 0, quality }: { loop?: number; quality?: number },
 ): Promise<Buffer> {
   if (format === "PNG") {
     return frames.length === 1 ? staticPng(frames[0], size) : encodeApng(frames, durations, size, loop);
   }
-  const [width, height] = size;
-  const input = sharp(Buffer.concat(frames), { raw: { width, height: height * frames.length, pageHeight: height, channels: 4 } });
+  const input = frameStrip(frames, size);
   const timing = frames.length > 1 ? { loop, delay: durations } : {};
-  return format === "GIF" ? input.gif(timing).toBuffer() : input.webp({ ...timing, quality, effort }).toBuffer();
+  return format === "GIF" ? input.gif(timing).toBuffer() : input.webp({ ...timing, quality }).toBuffer();
 }
 
 function checkTiming(frames: RenderedFrame[], durations: number[]) {
@@ -333,8 +366,9 @@ export async function encodeFrames(
 }
 
 export async function encodeStaticPng(data: Buffer, size: Size, maxBytes?: number): Promise<Buffer> {
-  const info = await imageInfo(data);
-  const rgba = await sharp(data).toColourspace("srgb").ensureAlpha().raw().toBuffer();
+  const input = sharp(data, { limitInputPixels: MAX_PIXELS });
+  const { info } = await inspectImage(input, data);
+  const rgba = await input.toColourspace("srgb").ensureAlpha().raw().toBuffer();
   const result = await encodeFrames([{ width: info.width, height: info.height, rgba }], [100], "PNG", size);
   if (maxBytes !== undefined && result.length >= maxBytes) {
     throw new TransferError(`The PNG does not fit the receiver's ${Math.floor(maxBytes / 1000)} KB limit.`);
@@ -356,7 +390,7 @@ export async function promoteStillWebp(data: Buffer): Promise<Buffer> {
     throw new TransferError("Expected a static WebP.");
   }
   const chunks: Buffer[] = [];
-  let profile = Buffer.alloc(0);
+  let profile: Buffer = Buffer.alloc(0);
   const end = data.readUInt32LE(4) + 8;
   for (let offset = 12; offset + 8 <= end;) {
     const kind = data.toString("ascii", offset, offset + 4);
@@ -364,7 +398,7 @@ export async function promoteStillWebp(data: Buffer): Promise<Buffer> {
     const next = offset + 8 + size + size % 2;
     if (next > Math.min(end, data.length)) throw new TransferError("The static WebP has a truncated chunk.");
     if (["ALPH", "VP8 ", "VP8L"].includes(kind)) chunks.push(data.subarray(offset, next));
-    if (kind === "ICCP") profile = Buffer.from(data.subarray(offset, next));
+    if (kind === "ICCP") profile = data.subarray(offset, next);
     offset = next;
   }
   if (!chunks.some((chunk) => ["VP8 ", "VP8L"].includes(chunk.toString("ascii", 0, 4)))) {
@@ -469,8 +503,9 @@ function isImageOnlyStillWebp(data: Buffer): boolean {
 
 async function staticWebp(frame: RenderedFrame, size: Size, name: string) {
   const rgba = await fitted(frame, size);
+  const encode = webpEncoder([rgba], [100], size);
   for (const quality of [90, 75, 60, 45, 30, 15]) {
-    const data = await encodeFitted([rgba], [100], "WEBP", size, { quality });
+    const data = await encode(quality);
     if (data.length <= WHATSAPP_STATIC_LIMIT) return { data, animated: false };
   }
   throw new TransferError(`${name} does not fit WhatsApp's 100 KB limit.`);
@@ -480,8 +515,15 @@ const WHATSAPP_ANIMATION_LIMIT = 500_000;
 const WHATSAPP_ANIMATION_STRIDES = [1, 2, 3, 5, 8, 12, 20, 32];
 
 function sampleAnimation(frames: Buffer[], durations: number[], stride: number) {
-  const sampled = frames.filter((_, index) => index % stride === 0);
-  const timing = sampled.map((_, index) => durations.slice(index * stride, (index + 1) * stride).reduce((a, b) => a + b, 0));
+  if (stride === 1) return { sampled: frames, timing: durations };
+  const sampled: Buffer[] = [];
+  const timing: number[] = [];
+  for (let index = 0; index < frames.length; index += stride) {
+    sampled.push(frames[index]);
+    let duration = 0;
+    for (let frame = index; frame < Math.min(index + stride, frames.length); frame++) duration += durations[frame];
+    timing.push(duration);
+  }
   return { sampled, timing };
 }
 
@@ -491,7 +533,7 @@ async function encodeWasForWhatsApp(frames: Buffer[], durations: number[], size:
     if (stride < minimumStride) continue;
     const { sampled, timing } = sampleAnimation(frames, durations, stride);
     if (sampled.length < 2) break;
-    const encode = (quality: number) => encodeFitted(sampled, timing, "WEBP", size, { quality, effort: 2 });
+    const encode = webpEncoder(sampled, timing, size, 2);
     const fullQuality = await encode(82);
     if (fullQuality.length <= WHATSAPP_ANIMATION_LIMIT) return fullQuality;
     const smallest = await encode(14);
@@ -542,8 +584,9 @@ export async function whatsappWebp(sticker: Sticker): Promise<{ data: Buffer; an
   for (const stride of WHATSAPP_ANIMATION_STRIDES) {
     const { sampled, timing } = sampleAnimation(resized, normalized, stride);
     if (sampled.length < 2) break;
+    const encode = webpEncoder(sampled, timing, size);
     for (const quality of [82, 65, 48, 30, 14]) {
-      const data = await encodeFitted(sampled, timing, "WEBP", size, { quality });
+      const data = await encode(quality);
       if (data.length > WHATSAPP_ANIMATION_LIMIT) continue;
       if ((await imageInfo(data)).animated) return { data, animated: true };
       if (stride === 1) return staticWebp(frames[0], size, sticker.name);
@@ -566,12 +609,11 @@ export async function telegramVideo(sticker: Sticker, frames: RenderedFrame[], d
     const rgba = await fitted(frame, [512, 512]);
     while (samples.length < end) samples.push(rgba);
   }
-  const raw = Buffer.concat(samples);
   for (const quality of [27, 35, 43, 51, 58]) {
-    const data = await ffmpeg(raw, [
+    const data = await ffmpeg(samples, [
       "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", "512x512", "-framerate", "30", "-i", "pipe:0",
       "-an", "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-crf", String(quality), "-b:v", "0",
-      "-auto-alt-ref", "0", "-deadline", "good", "-cpu-used", "4", "-threads", "2", "-f", "webm", "pipe:1",
+      "-auto-alt-ref", "0", "-deadline", "good", "-cpu-used", "4", "-row-mt", "1", "-threads", "2", "-f", "webm", "pipe:1",
     ], 16 * 1024 * 1024);
     if (data.length <= 256_000) return data;
   }

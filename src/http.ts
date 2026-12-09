@@ -57,14 +57,23 @@ export function setFetchForTesting(impl: FetchImpl | null): void {
   testFetch = impl;
 }
 
+const RETRY_AFTER_NUMERIC_RE = /^\d+(?:\.\d+)?$/;
+const RETRY_AFTER_HTTP_DATE_RE = /^[A-Za-z]{3}/;
+const MULTIPART_ESCAPE_RE = /["\r\n]/g;
+const CRLF_BUF = Buffer.from("\r\n", "utf8");
+
+function escapeMultipartName(val: string): string {
+  return val.replace(MULTIPART_ESCAPE_RE, "_");
+}
+
 function parseRetryAfter(value: string | null): number | null {
   if (!value) return null;
   const trimmed = value.trim();
-  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+  if (RETRY_AFTER_NUMERIC_RE.test(trimmed)) {
     const seconds = Number(trimmed);
     return Number.isFinite(seconds) ? seconds : null;
   }
-  const parsed = /^[A-Za-z]{3}/.test(trimmed) ? Date.parse(trimmed) : NaN;
+  const parsed = RETRY_AFTER_HTTP_DATE_RE.test(trimmed) ? Date.parse(trimmed) : NaN;
   if (Number.isFinite(parsed)) {
     return Math.max(0, Math.ceil((parsed - Date.now()) / 1000));
   }
@@ -77,10 +86,10 @@ async function readBounded(response: Response, limit: number): Promise<Buffer> {
     if (arr.byteLength > limit) {
       throw new TransferError("Provider response exceeded the allowed size limit.");
     }
-    return Buffer.from(arr);
+    return Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength);
   }
   const reader = response.body.getReader();
-  const chunks: Buffer[] = [];
+  const chunks: Uint8Array[] = [];
   let total = 0;
   try {
     while (true) {
@@ -92,11 +101,15 @@ async function readBounded(response: Response, limit: number): Promise<Buffer> {
           await reader.cancel();
           throw new TransferError("Provider response exceeded the allowed size limit.");
         }
-        chunks.push(Buffer.from(value));
+        chunks.push(value);
       }
     }
   } finally {
     reader.releaseLock();
+  }
+  if (chunks.length === 1) {
+    const only = chunks[0];
+    return Buffer.from(only.buffer, only.byteOffset, only.byteLength);
   }
   return Buffer.concat(chunks, total);
 }
@@ -130,11 +143,20 @@ export async function httpRequest(url: string, options: RequestOptions = {}): Pr
   };
   if (payload !== undefined) {
     body = JSON.stringify(payload);
-    if (!Object.keys(reqHeaders).some((k) => k.toLowerCase() === "content-type")) {
+    let hasContentType = false;
+    for (const k in reqHeaders) {
+      if (k.toLowerCase() === "content-type") {
+        hasContentType = true;
+        break;
+      }
+    }
+    if (!hasContentType) {
       reqHeaders["Content-Type"] = "application/json";
     }
   } else if (data !== undefined) {
-    body = typeof data === "string" ? data : new Uint8Array(data);
+    body = typeof data === "string"
+      ? data
+      : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
   }
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
@@ -164,7 +186,7 @@ export async function httpRequest(url: string, options: RequestOptions = {}): Pr
           throw new TransferError(`${current.hostname} redirected to an unsupported host.`);
         }
         if (next.origin !== current.origin) {
-          for (const key of Object.keys(reqHeaders)) {
+          for (const key in reqHeaders) {
             if (key.toLowerCase() === "authorization") delete reqHeaders[key];
           }
         }
@@ -222,29 +244,32 @@ export function multipart(
 ): { body: Buffer; contentType: string } {
   const boundary = `----StickerFiesta${crypto.randomBytes(16).toString("hex")}`;
   const chunks: Buffer[] = [];
-  const escape = (val: string): string => val.replace(/["\r\n]/g, "_");
+  let totalLength = 0;
 
   for (const [name, value] of Object.entries(fields)) {
-    chunks.push(
-      Buffer.from(
-        `--${boundary}\r\nContent-Disposition: form-data; name="${escape(name)}"\r\n\r\n${value}\r\n`,
-        "utf8",
-      ),
+    const part = Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="${escapeMultipartName(name)}"\r\n\r\n${value}\r\n`,
+      "utf8",
     );
+    chunks.push(part);
+    totalLength += part.length;
   }
   for (const [name, file] of Object.entries(files)) {
-    chunks.push(
-      Buffer.from(
-        `--${boundary}\r\nContent-Disposition: form-data; name="${escape(name)}"; filename="${escape(file.filename)}"\r\nContent-Type: ${file.contentType}\r\n\r\n`,
-        "utf8",
-      ),
+    const header = Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="${escapeMultipartName(name)}"; filename="${escapeMultipartName(file.filename)}"\r\nContent-Type: ${file.contentType}\r\n\r\n`,
+      "utf8",
     );
-    chunks.push(Buffer.isBuffer(file.data) ? file.data : Buffer.from(file.data));
-    chunks.push(Buffer.from("\r\n", "utf8"));
+    const dataBuf = Buffer.isBuffer(file.data)
+      ? file.data
+      : Buffer.from(file.data.buffer, file.data.byteOffset, file.data.byteLength);
+    chunks.push(header, dataBuf, CRLF_BUF);
+    totalLength += header.length + dataBuf.length + CRLF_BUF.length;
   }
-  chunks.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
+  const trailer = Buffer.from(`--${boundary}--\r\n`, "utf8");
+  chunks.push(trailer);
+  totalLength += trailer.length;
   return {
-    body: Buffer.concat(chunks),
+    body: Buffer.concat(chunks, totalLength),
     contentType: `multipart/form-data; boundary=${boundary}`,
   };
 }

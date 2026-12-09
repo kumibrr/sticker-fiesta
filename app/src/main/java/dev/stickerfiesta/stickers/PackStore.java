@@ -3,6 +3,7 @@ package dev.stickerfiesta.stickers;
 import android.content.Context;
 import android.util.AtomicFile;
 import android.util.Log;
+import android.util.LruCache;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -13,13 +14,17 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 final class PackStore {
@@ -29,6 +34,10 @@ final class PackStore {
     record Snapshot(List<Source> sources, boolean hasUnreadablePacks) {}
     record Pack(String id, String title, String version, boolean animated, String tray,
                 List<Sticker> stickers, String publisher) {
+        Pack {
+            stickers = Collections.unmodifiableList(new ArrayList<>(stickers));
+        }
+
         Pack(String id, String title, String version, boolean animated, String tray,
              List<Sticker> stickers) {
             this(id, title, version, animated, tray, stickers, DEFAULT_PUBLISHER);
@@ -37,6 +46,7 @@ final class PackStore {
     record Source(String name, String title, long checkedAt, String error,
                   int retiredParts, List<Pack> packs, String provider, int stickerCount) {
         Source {
+            packs = Collections.unmodifiableList(new ArrayList<>(packs));
             int storedCount = packs.stream().mapToInt(pack -> pack.stickers().size()).sum();
             if (stickerCount < 0 || stickerCount > storedCount || (stickerCount == 0 && storedCount > 0)) {
                 stickerCount = storedCount;
@@ -89,11 +99,30 @@ final class PackStore {
     static final String SOURCE_NAME = "[a-z0-9_]{1,64}|" + FILE_SOURCE_NAME;
     private static final Pattern FILE_SOURCE = Pattern.compile(FILE_SOURCE_NAME);
     private static final Pattern SOURCE_DIRECTORY = Pattern.compile(SOURCE_NAME);
+    private static final Pattern ASSET_NAME = Pattern.compile("sticker-[0-9a-f]{64}\\.webp|tray-[0-9a-f]{64}\\.png");
+    private record CachedSource(Object fileKey, FileTime modified, long size, Source source) {
+        boolean matches(BasicFileAttributes attributes) {
+            return Objects.equals(fileKey, attributes.fileKey())
+                    && modified.equals(attributes.lastModifiedTime()) && size == attributes.size();
+        }
+    }
+
+    private static final LruCache<File, CachedSource> INDEX_CACHE = new LruCache<>(64);
     private static final Object LOCK = new Object();
-    private final File root;
+    private final Context context;
+    private volatile File root;
 
     PackStore(Context context) {
-        root = new File(context.getFilesDir(), "sources");
+        this.context = context.getApplicationContext();
+    }
+
+    private File root() {
+        File directory = root;
+        if (directory == null) {
+            directory = new File(context.getFilesDir(), "sources");
+            root = directory;
+        }
+        return directory;
     }
 
     Source find(String name) {
@@ -115,7 +144,7 @@ final class PackStore {
         synchronized (LOCK) {
             List<Source> sources = new ArrayList<>();
             boolean hasUnreadablePacks = false;
-            File[] directories = root.listFiles(file -> file.isDirectory()
+            File[] directories = root().listFiles(file -> file.isDirectory()
                     && SOURCE_DIRECTORY.matcher(file.getName()).matches());
             if (directories != null) {
                 for (File directory : directories) {
@@ -173,11 +202,13 @@ final class PackStore {
                 throw new IOException("Could not save the sticker pack metadata.", error);
             }
 
-            AtomicFile file = new AtomicFile(new File(directory, "index.json"));
+            File index = new File(directory, "index.json");
+            AtomicFile file = new AtomicFile(index);
             FileOutputStream output = file.startWrite();
             try {
                 output.write(bytes);
                 file.finishWrite(output);
+                INDEX_CACHE.remove(index);
             } catch (IOException error) {
                 file.failWrite(output);
                 throw error;
@@ -221,25 +252,27 @@ final class PackStore {
     }
 
     File asset(String name, String filename) {
-        if (!filename.matches("(sticker-[0-9a-f]{64}\\.webp|tray-[0-9a-f]{64}\\.png)")) {
+        if (!ASSET_NAME.matcher(filename).matches()) {
             throw new IllegalArgumentException("Invalid sticker asset name");
         }
         return new File(new File(directory(name), "media"), filename);
     }
 
     void remove(String name) throws IOException {
+        File removed;
         synchronized (LOCK) {
             File directory = directory(name);
             if (!directory.exists()) {
                 return;
             }
             // Hide the source from the library and provider before deleting its assets.
-            File removed = new File(root, ".removed-" + java.util.UUID.randomUUID());
+            removed = new File(root(), ".removed-" + java.util.UUID.randomUUID());
             if (!directory.renameTo(removed)) {
                 throw new IOException("Could not remove this pack.");
             }
-            delete(removed);
+            INDEX_CACHE.remove(new File(directory, "index.json"));
         }
+        delete(removed);
     }
 
     private static void delete(File file) {
@@ -259,22 +292,32 @@ final class PackStore {
         if (!SOURCE_DIRECTORY.matcher(normalized).matches()) {
             throw new IllegalArgumentException("Invalid sticker source name");
         }
-        return new File(root, normalized);
+        return new File(root(), normalized);
     }
 
     private Source read(File directory) throws IOException, JSONException {
         File index = new File(directory, "index.json");
-        if (!index.isFile() && !new File(directory, "index.json.bak").exists()) {
+        BasicFileAttributes attributes;
+        boolean recovering = new File(directory, "index.json.bak").exists();
+        try {
+            attributes = recovering ? null : Files.readAttributes(index.toPath(), BasicFileAttributes.class);
+        } catch (NoSuchFileException missing) {
+            INDEX_CACHE.remove(index);
             return null;
+        }
+        if (attributes != null) {
+            if (!attributes.isRegularFile()) return null;
+            CachedSource cached = INDEX_CACHE.get(index);
+            if (cached != null && cached.matches(attributes)) return cached.source();
         }
         AtomicFile file = new AtomicFile(index);
         JSONObject json = new JSONObject(new String(file.readFully(), StandardCharsets.UTF_8));
-        List<Pack> packs = new ArrayList<>();
         JSONArray packRows = json.getJSONArray("packs");
+        List<Pack> packs = new ArrayList<>(packRows.length());
         for (int i = 0; i < packRows.length(); i++) {
             JSONObject pack = packRows.getJSONObject(i);
             JSONArray stickerRows = pack.getJSONArray("stickers");
-            List<Sticker> stickers = new ArrayList<>();
+            List<Sticker> stickers = new ArrayList<>(stickerRows.length());
             for (int j = 0; j < stickerRows.length(); j++) {
                 JSONObject sticker = stickerRows.getJSONObject(j);
                 stickers.add(new Sticker(sticker.getString("file"), sticker.getString("emoji")));
@@ -283,9 +326,14 @@ final class PackStore {
                     pack.getBoolean("animated"), pack.getString("tray"), stickers,
                     pack.optString("publisher", DEFAULT_PUBLISHER)));
         }
-        return new Source(json.getString("name"), json.getString("title"),
+        Source source = new Source(json.getString("name"), json.getString("title"),
                 json.getLong("checked_at"), json.getString("error"), json.optInt("retired_parts"), packs,
                 json.optString("provider", ""), json.optInt("sticker_count", -1));
+        if (attributes != null) {
+            INDEX_CACHE.put(index, new CachedSource(attributes.fileKey(), attributes.lastModifiedTime(),
+                    attributes.size(), source));
+        }
+        return source;
     }
 
     private static JSONObject serialize(Source source) throws JSONException {

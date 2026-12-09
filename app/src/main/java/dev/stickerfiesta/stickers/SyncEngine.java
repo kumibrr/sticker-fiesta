@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 import java.io.File;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -16,13 +17,25 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 
 final class SyncEngine {
     static final String CHANGED = "dev.stickerfiesta.stickers.LIBRARY_CHANGED";
     static final ExecutorService QUEUE = Executors.newSingleThreadExecutor();
+
+    private static final int DOWNLOAD_CONCURRENCY = 6;
+    private static final ThreadPoolExecutor DOWNLOADS = new ThreadPoolExecutor(
+            DOWNLOAD_CONCURRENCY, DOWNLOAD_CONCURRENCY, 0, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(DOWNLOAD_CONCURRENCY));
 
     // Increment when the transcoding rules change so old assets get regenerated on the next check.
     private static final String CONVERTER_VERSION = "1";
@@ -216,11 +229,13 @@ final class SyncEngine {
                                             BooleanSupplier cancelled) throws IOException {
         String id = name.toLowerCase(Locale.ROOT) + (animated ? "-animated-" : "-static-") + number;
         String title = PackRules.displayName(remoteTitle, total == 1 ? "" : " (" + number + "/" + total + ")");
-        List<PackStore.Sticker> stickers = new ArrayList<>();
-        List<String> revision = new ArrayList<>();
+        List<PackStore.Sticker> stickers = new ArrayList<>(group.size());
+        List<String> revision = new ArrayList<>(group.size() * 2 + 3);
         revision.add(CONVERTER_VERSION);
         revision.add(title);
         Map<String, Integer> occurrences = new HashMap<>();
+        var assets = new ArrayList<StickerAsset>(group.size());
+        var missing = new ArrayDeque<StickerAsset>();
         for (var remote : group) {
             checkCancelled(cancelled);
             String key = PackRules.digest(CONVERTER_VERSION, Boolean.toString(animated), remote.uniqueId());
@@ -229,24 +244,55 @@ final class SyncEngine {
             String filename = occurrence == 1 ? originalFilename
                     : "sticker-" + PackRules.digest(key, Integer.toString(occurrence)) + ".webp";
             File file = store.asset(name, filename);
-            if (!file.isFile()) {
-                if (occurrence == 1) {
-                    var downloaded = fetcher.fetch(remote);
-                    writeMedia(directory, file, temp -> StickerMedia.convert(
-                            downloaded.bytes(), downloaded.path(), temp, animated));
-                } else {
-                    File original = store.asset(name, originalFilename);
-                    writeMedia(directory, file, temp ->
-                            Files.copy(original.toPath(), temp.toPath(), StandardCopyOption.REPLACE_EXISTING));
+            boolean needsWrite = !file.isFile();
+            var asset = new StickerAsset(remote, file, originalFilename, needsWrite);
+            assets.add(asset);
+            if (needsWrite && occurrence == 1) missing.addLast(asset);
+        }
+
+        // Refill the download window as payloads are consumed. Conversion stays serial
+        // to bound memory and preserve the dependency on the first copy of each sticker.
+        Map<StickerAsset, Future<TelegramClient.Download>> downloads = new HashMap<>();
+        try {
+            while (downloads.size() < DOWNLOAD_CONCURRENCY && !missing.isEmpty()) {
+                checkCancelled(cancelled);
+                StickerAsset next = missing.removeFirst();
+                downloads.put(next, DOWNLOADS.submit(() -> fetcher.fetch(next.remote())));
+            }
+            for (var asset : assets) {
+                checkCancelled(cancelled);
+                if (asset.needsWrite()) {
+                    var download = downloads.get(asset);
+                    if (download != null) {
+                        var downloaded = awaitDownload(download, cancelled);
+                        downloads.remove(asset);
+                        checkCancelled(cancelled);
+                        if (!missing.isEmpty()) {
+                            StickerAsset next = missing.removeFirst();
+                            downloads.put(next, DOWNLOADS.submit(() -> fetcher.fetch(next.remote())));
+                        }
+                        writeMedia(directory, asset.file(), temp -> StickerMedia.convert(
+                                downloaded.bytes(), downloaded.path(), temp, animated));
+                    } else {
+                        File original = store.asset(name, asset.originalFilename());
+                        writeMedia(directory, asset.file(), temp ->
+                                Files.copy(original.toPath(), temp.toPath(), StandardCopyOption.REPLACE_EXISTING));
+                    }
                 }
+                String emoji = asset.remote().emoji();
+                if (emoji == null || emoji.isEmpty()) emoji = "🙂";
+                String filename = asset.file().getName();
+                stickers.add(new PackStore.Sticker(filename, emoji));
+                revision.add(filename);
+                revision.add(emoji);
             }
-            String emoji = remote.emoji();
-            if (emoji == null || emoji.isEmpty()) {
-                emoji = "🙂";
+        } catch (RejectedExecutionException busy) {
+            throw new IOException("Sticker downloads are busy. Try syncing again.", busy);
+        } finally {
+            for (var download : downloads.values()) {
+                download.cancel(true);
+                if (download instanceof Runnable queued) DOWNLOADS.remove(queued);
             }
-            stickers.add(new PackStore.Sticker(filename, emoji));
-            revision.add(filename);
-            revision.add(emoji);
         }
         String coverSticker = stickers.get(0).file();
         String tray = "tray-" + PackRules.digest(coverSticker) + ".png";
@@ -258,6 +304,30 @@ final class SyncEngine {
         revision.add(tray);
         String version = PackRules.digest(revision.toArray(new String[0]));
         return new PackStore.Pack(id, title, version, animated, tray, stickers);
+    }
+
+    private record StickerAsset(TelegramClient.RemoteSticker remote, File file,
+                                String originalFilename, boolean needsWrite) {}
+
+    private static TelegramClient.Download awaitDownload(Future<TelegramClient.Download> download,
+                                                         BooleanSupplier cancelled) throws IOException {
+        while (true) {
+            checkCancelled(cancelled);
+            try {
+                return download.get(100, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException pending) {
+                // Check for pause requests while the network worker is blocked.
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException("Sticker sync was interrupted.");
+            } catch (ExecutionException failed) {
+                Throwable cause = failed.getCause();
+                if (cause instanceof IOException error) throw error;
+                if (cause instanceof RuntimeException error) throw error;
+                if (cause instanceof Error error) throw error;
+                throw new IOException("Could not download a sticker.", cause);
+            }
+        }
     }
 
     interface MediaWriter { void write(File file) throws IOException; }

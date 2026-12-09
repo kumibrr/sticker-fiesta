@@ -120,6 +120,42 @@ public class PackSyncInstrumentedTest {
         }
     }
 
+    @Test public void overlappingDownloadsPreserveStickerOrder() throws Exception {
+        String name = "StickerFiestaParallelFixture";
+        byte[] artwork = png();
+        var stickers = new ArrayList<TelegramClient.RemoteSticker>();
+        for (int i = 0; i < 10; i++) {
+            stickers.add(new TelegramClient.RemoteSticker("file-" + i, "sticker-" + i,
+                    Integer.toString(i), false));
+        }
+        var laterDownloads = new CountDownLatch(5);
+        store.remove(name);
+        try {
+            var saved = SyncEngine.publish(context, PackStore.pending(name), remote(name, stickers), sticker -> {
+                if (sticker.equals(stickers.get(0))) {
+                    try {
+                        if (!laterDownloads.await(5, TimeUnit.SECONDS)) {
+                            throw new IOException("Downloads did not overlap.");
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(interrupted);
+                    }
+                } else {
+                    laterDownloads.countDown();
+                }
+                return new TelegramClient.Download(artwork, "fixture.png");
+            }, () -> false);
+            var expectedOrder = stickers.stream().map(TelegramClient.RemoteSticker::emoji)
+                    .collect(java.util.stream.Collectors.toList());
+            var actualOrder = saved.originalStickers().stream().map(PackStore.Sticker::emoji)
+                    .collect(java.util.stream.Collectors.toList());
+            assertEquals(expectedOrder, actualOrder);
+        } finally {
+            store.remove(name);
+        }
+    }
+
     @Test public void twoStickerSetsGetDistinctAssetNamesForMinimumPackSize() throws Exception {
         String name = "StickerFiestaTinyFixture";
         byte[] png = png();
@@ -234,11 +270,25 @@ public class PackSyncInstrumentedTest {
                         .put("emoji", i % 2 == 0 ? "🔴" : "🟢"));
             }
             String fixture = new JSONObject().put("title", "Recovered pack").put("stickers", rows).toString();
-            server.enqueue(new MockResponse().setBody(fixture));
-            server.enqueue(new MockResponse().setBody(new okio.Buffer().write(artwork)));
-            server.enqueue(new MockResponse().setResponseCode(503).setBody("{\"error\":\"Fixture download interrupted.\"}"));
-            server.enqueue(new MockResponse().setBody(fixture));
-            for (int i = 1; i < 31; i++) server.enqueue(new MockResponse().setBody(new okio.Buffer().write(artwork)));
+            var attempts = new AtomicInteger();
+            var firstStickerDownloads = new AtomicInteger();
+            server.setDispatcher(new Dispatcher() {
+                @Override public MockResponse dispatch(RecordedRequest request) {
+                    String path = request.getPath();
+                    if (path.equals("/api/telegram/sticker-set/" + name)) {
+                        attempts.incrementAndGet();
+                        return new MockResponse().setBody(fixture);
+                    }
+                    if (path.equals("/api/telegram/file?file_id=file-0")) {
+                        firstStickerDownloads.incrementAndGet();
+                    }
+                    if (attempts.get() == 1 && path.equals("/api/telegram/file?file_id=file-1")) {
+                        return new MockResponse().setResponseCode(503)
+                                .setBody("{\"error\":\"Fixture download interrupted.\"}");
+                    }
+                    return new MockResponse().setBody(new okio.Buffer().write(artwork));
+                }
+            });
 
             var intent = new Intent(Intent.ACTION_SEND).setClass(context, MainActivity.class).setType("text/plain")
                     .putExtra(Intent.EXTRA_TEXT, "https://t.me/addstickers/" + name);
@@ -247,23 +297,11 @@ public class PackSyncInstrumentedTest {
                 assertArrayEquals(damaged, Files.readAllBytes(index));
                 assertTrue(store.snapshot().hasUnreadablePacks());
                 assertNotNull(store.find(healthy));
-                for (String path : List.of("/api/telegram/sticker-set/" + name,
-                        "/api/telegram/file?file_id=file-0", "/api/telegram/file?file_id=file-1")) {
-                    var request = server.takeRequest(5, TimeUnit.SECONDS);
-                    assertNotNull(request);
-                    assertEquals(path, request.getPath());
-                }
             }
             try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(intent)) {
-                var set = server.takeRequest(10, TimeUnit.SECONDS);
-                assertNotNull(set);
-                assertEquals("/api/telegram/sticker-set/" + name, set.getPath());
-                for (int i = 1; i < 31; i++) {
-                    var download = server.takeRequest(10, TimeUnit.SECONDS);
-                    assertNotNull("The retry should download sticker " + i, download);
-                    assertEquals("/api/telegram/file?file_id=file-" + i, download.getPath());
-                }
                 withText(scenario, "Sticker pack is ready.", view -> {});
+                assertEquals(2, attempts.get());
+                assertEquals("The retry should reuse the first converted sticker.", 1, firstStickerDownloads.get());
                 var restored = store.find(name);
                 assertNotNull(restored);
                 assertEquals("Recovered pack", restored.title());

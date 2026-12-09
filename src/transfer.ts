@@ -14,6 +14,34 @@ export interface Delivery {
 
 const LOCKED_STAGE = /^\.transfer-lock-([A-Za-z0-9_-]{24})-[A-Za-z0-9]+$/;
 
+// Keep output in input order and drain started jobs before propagating a failure.
+export async function mapOrdered<T, U>(
+  items: readonly T[], concurrency: number, run: (item: T, index: number) => Promise<U>,
+): Promise<U[]> {
+  const results = new Array<U>(items.length);
+  let next = 0;
+  let failure: { index: number; error: unknown } | undefined;
+
+  function recordFailure(index: number, error: unknown) {
+    if (!failure || index < failure.index) failure = { index, error };
+  }
+
+  async function work() {
+    while (!failure && next < items.length) {
+      const index = next++;
+      try {
+        results[index] = await run(items[index], index);
+      } catch (error) {
+        recordFailure(index, error);
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, work));
+  if (failure) throw failure.error;
+  return results;
+}
+
 // Python's default JSON formatting separates every array element with comma-space.
 type DigestValue = string | number | readonly DigestValue[];
 
@@ -25,14 +53,16 @@ function digestJson(value: DigestValue): string {
 
 export function digest(pack: Pack, receiver: string, variant = ""): string {
   const hash = createHash("sha256");
+  const length = Buffer.allocUnsafe(8);
   function add(value: Buffer | string) {
-    const data = typeof value === "string" ? Buffer.from(value) : value;
-    const length = Buffer.alloc(8);
-    length.writeBigUInt64BE(BigInt(data.length));
-    hash.update(length).update(data);
+    const bytes = typeof value === "string" ? Buffer.byteLength(value) : value.length;
+    length.writeBigUInt64BE(BigInt(bytes));
+    hash.update(length);
+    if (typeof value === "string") hash.update(value, "utf8");
+    else hash.update(value);
   }
   add(digestJson([1, receiver, variant, pack.title, pack.publisher, pack.source]));
-  add(pack.cover ?? Buffer.alloc(0));
+  add(pack.cover ?? "");
   for (const sticker of pack.stickers) {
     add(digestJson([sticker.name, sticker.format, sticker.emojis, sticker.description]));
     add(sticker.data);
@@ -62,13 +92,17 @@ export async function verifyDelivery(root: string, { revision, expectedFiles, fi
       !Object.hasOwn(manifest.files, name) || manifest.files[name]?.size !== size))) return false;
     const selected = fileName === undefined ? files : files.filter(([name]) => name === fileName);
     if (!selected.length) return false;
-    for (const [name, metadata] of selected) {
-      if (name !== basename(name) || !name || name === "transfer.json" || name === ".." || name === ".") return false;
+    if (selected.some(([name]) => name !== basename(name) || !name || name === "transfer.json" || name === ".." || name === ".")) {
+      return false;
+    }
+    let valid = true;
+    await mapOrdered(selected, 4, async ([name, metadata]) => {
+      if (!valid) return;
       const file = join(root, name);
       const info = await lstat(file);
-      if (!info.isFile() || !info.size || info.size !== metadata.size || await checksum(file) !== metadata.sha256) return false;
-    }
-    return true;
+      if (!info.isFile() || !info.size || info.size !== metadata.size || await checksum(file) !== metadata.sha256) valid = false;
+    });
+    return valid;
   } catch {
     return false;
   }
@@ -93,8 +127,7 @@ export async function deliver(
       // Staging cleanup is optional when liveness or filesystem access is uncertain.
     }
   }
-  for (const name of entries.map(({ name }) => name).sort()) {
-    if (name !== prefix && !name.startsWith(prefix + "-")) continue;
+  for (const name of entries.map(({ name }) => name).filter((name) => name === prefix || name.startsWith(prefix + "-")).sort()) {
     const candidate = join(output, name);
     if (await verifyDelivery(candidate, { revision })) return { directory: candidate, changed: false, revision };
   }
@@ -105,15 +138,15 @@ export async function deliver(
     const stage = join(temp, "result");
     await mkdir(stage);
     await write(pack, stage);
-    const files: Record<string, { size: number; sha256: string }> = Object.create(null);
-    for (const entry of await readdir(stage, { withFileTypes: true })) {
-      if (!entry.isFile() || entry.name === "transfer.json") continue;
-      const path = join(stage, entry.name);
+    const outputs = (await readdir(stage, { withFileTypes: true }))
+      .filter((entry) => entry.isFile() && entry.name !== "transfer.json");
+    if (!outputs.length) throw new TransferError("The receiver did not produce any files.");
+    const files = Object.fromEntries(await mapOrdered(outputs, 4, async ({ name }) => {
+      const path = join(stage, name);
       const { size } = await lstat(path);
-      if (!size) throw new TransferError(`The receiver produced an empty file: ${entry.name}.`);
-      files[entry.name] = { size, sha256: await checksum(path) };
-    }
-    if (!Object.keys(files).length) throw new TransferError("The receiver did not produce any files.");
+      if (!size) throw new TransferError(`The receiver produced an empty file: ${name}.`);
+      return [name, { size, sha256: await checksum(path) }] as const;
+    }));
     const manifest = { digest: revision, receiver, title: pack.title, sticker_count: pack.stickers.length, files };
     await writeFile(join(stage, "transfer.json"), JSON.stringify(manifest, null, 2) + "\n", { flag: "wx" });
 

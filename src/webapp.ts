@@ -7,6 +7,7 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { ArchiveSelectionRequired } from "./archives.ts";
 import { splitPack } from "./media.ts";
 import { MAX_PACK_BYTES, STICKER_FIESTA_PACK_MIME, TransferError } from "./model.ts";
@@ -32,18 +33,80 @@ import { FiestaStore } from "./tracker.ts";
 import type { ExportRecord, SyncResult, TrackedPack } from "./tracker.ts";
 
 const MAX_JSON_BYTES = 64 * 1024;
+const COMPRESS_THRESHOLD_BYTES = 1024;
 const SAMPLE_PACK_FILENAME = "Fiesta-Tickets.stickerfiesta";
 const SAMPLE_PACK_ROUTE = "/demo/" + SAMPLE_PACK_FILENAME;
 const SAMPLE_PACK_FILE = new URL("../assets/release-demo/" + SAMPLE_PACK_FILENAME, import.meta.url);
+const PRIVACY_POLICY_FILE = new URL("../assets/privacy/PrivacyPolicy.html", import.meta.url);
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
 const LOOPBACK_AUTHORITY = /^(?:127\.0\.0\.1|\[::1\]|localhost)(?::[0-9]{1,5})?$/i;
 const PROXY_HEADERS = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"];
+
+const OPEN_PACK_ROUTE_RE = /^\/open\/pack\/([A-Za-z0-9_]{1,64})$/;
+const EXPORT_FILE_ROUTE_RE = /^\/api\/exports\/([\w-]{16,64})\/file\/([^/]+)$/;
+const EXPORT_BUNDLE_ROUTE_RE = /^\/api\/exports\/([\w-]{16,64})\/bundle\.zip$/;
+const EXPORT_RECORD_ROUTE_RE = /^\/api\/exports\/([\w-]{16,64})$/;
+const EXPORT_PREVIEW_ROUTE_RE = /^\/api\/exports\/([\w-]{16,64})\/preview\/(\d{1,3})\.png$/;
+const TELEGRAM_STICKER_SET_ROUTE_RE = /^\/api\/telegram\/sticker-set\/([A-Za-z0-9_]{1,64})$/;
+const TRACKED_SYNC_ROUTE_RE = /^\/api\/tracked\/(\d+)\/sync$/;
+const TRACKED_ITEM_ROUTE_RE = /^\/api\/tracked\/(\d+)$/;
+
+const PART_WASTICKERS_RE = /^pack-(\d+)\.wastickers$/;
+const SAFE_EMAIL_RE = /^[a-z\d._+-]+@[a-z\d-]+(?:\.[a-z\d-]+)+$/i;
+const DIGITS_ONLY_RE = /^\d+$/;
+const ASCII_FILENAME_RE = /[^ -~]|["\\]/g;
+const RFC5987_ENCODE_RE = /['()]/g;
+const BEARER_TOKEN_RE = /^Bearer\s+([A-Za-z0-9_-]{16,64})$/i;
+const BOT_USERNAME_RE = /^[a-zA-Z0-9_]+$/;
+const LEADING_AT_RE = /^@+/;
+const INVALID_UPLOAD_FILENAME_RE = /[\\\x00]/;
+const TRAILING_SLASH_RE = /\/+$/;
+const BR_ENCODING_RE = /(?:^|,)\s*br(?:\s*;\s*q=([0-9.]+))?\s*(?:,|$)/i;
+const GZIP_ENCODING_RE = /(?:^|,)\s*gzip(?:\s*;\s*q=([0-9.]+))?\s*(?:,|$)/i;
+
+const RECEIVER_BY_ID = new Map(RECEIVER_CATALOG.map((entry) => [entry.id, entry]));
+const SOURCE_IDS = new Set<string>(SOURCE_CATALOG.map((entry) => entry.id));
+const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
+const BROTLI_OPTIONS = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } };
+
+interface CachedPayload {
+  raw: Buffer;
+  br?: Buffer;
+  gzip?: Buffer;
+}
+
+let samplePackExistsCache: boolean | null = null;
+let samplePackBufferCache: Buffer | null = null;
+let privacyPolicyCache: CachedPayload | null = null;
+let supportPageCache: { email: string; payload: CachedPayload } | null = null;
+const webPageCache = new Map<string, CachedPayload>();
+
+function hasSamplePack(): boolean {
+  if (samplePackExistsCache === null) {
+    samplePackExistsCache = existsSync(SAMPLE_PACK_FILE);
+  }
+  return samplePackExistsCache;
+}
+
+async function getSamplePackBuffer(): Promise<Buffer> {
+  if (samplePackBufferCache === null) {
+    samplePackBufferCache = await readFile(SAMPLE_PACK_FILE);
+  }
+  return samplePackBufferCache;
+}
+
+async function getPrivacyPolicyPayload(): Promise<CachedPayload> {
+  if (privacyPolicyCache === null) {
+    privacyPolicyCache = { raw: await readFile(PRIVACY_POLICY_FILE) };
+  }
+  return privacyPolicyCache;
+}
 
 function serializeExport(store: FiestaStore, record: ExportRecord | null) {
   if (!record) return null;
   const url = `/api/exports/${record.token}`;
   const { digest, delivery_digest, directory, owner_id, preview_count, files, ...metadata } = record;
-  const receiver = RECEIVER_CATALOG.find(({ id }) => id === record.receiver);
+  const receiver = RECEIVER_BY_ID.get(record.receiver);
   const isWhatsApp = record.receiver === "whatsapp";
   const parts = isWhatsApp ? splitPack(Array.from({ length: record.sticker_count }, (_, index) => index + 1)) : [];
   const partRanges = parts.length > 1 && parts.length === record.part_count
@@ -62,7 +125,7 @@ function serializeExport(store: FiestaStore, record: ExportRecord | null) {
     part_ranges: partRanges,
     handoff: [padding, handoff].filter(Boolean).join(" "),
     files: files.map(({ name, download_name, size }) => {
-      const number = parts.length ? /^pack-(\d+)\.wastickers$/.exec(name)?.[1] : undefined;
+      const number = parts.length ? PART_WASTICKERS_RE.exec(name)?.[1] : undefined;
       const file = { name, download_name, size, url: `${url}/file/${encodeURIComponent(name)}` };
       if (!number) return file;
       const partNumber = Number(number);
@@ -443,13 +506,16 @@ const pageHead = (title: string) => `<!doctype html>
 </head>
 `;
 
-function renderSupportPage() {
+function renderSupportPage(): CachedPayload {
   const email = process.env.STICKER_FIESTA_SUPPORT_EMAIL?.trim() ?? "";
+  if (supportPageCache && supportPageCache.email === email) {
+    return supportPageCache.payload;
+  }
   // Only render a single address whose characters are safe in both HTML and mailto.
-  const contact = /^[a-z\d._+-]+@[a-z\d-]+(?:\.[a-z\d-]+)+$/i.test(email)
+  const contact = SAFE_EMAIL_RE.test(email)
     ? `Email <a class="header-link" href="mailto:${email}">${email}</a>. Include your device, app version, and what you were trying to do.`
     : "If you use a Sticker Fiesta server, contact the person who runs it for help.";
-  return `${pageHead("Support · Sticker Fiesta")}
+  const html = `${pageHead("Support · Sticker Fiesta")}
 <body class="support-page">
   <div class="wrap">
     <header>
@@ -482,11 +548,24 @@ function renderSupportPage() {
 </body>
 </html>
 `;
+  const payload: CachedPayload = { raw: Buffer.from(html, "utf8") };
+  supportPageCache = { email, payload };
+  return payload;
+}
+
+function getWebPagePayload(requireAuth: boolean, accountPage: boolean, syncIntervalMinutes = 0): CachedPayload {
+  const key = `${requireAuth ? 1 : 0}:${accountPage ? 1 : 0}:${syncIntervalMinutes}`;
+  let cached = webPageCache.get(key);
+  if (!cached) {
+    cached = { raw: Buffer.from(renderWebPage(requireAuth, accountPage, syncIntervalMinutes), "utf8") };
+    webPageCache.set(key, cached);
+  }
+  return cached;
 }
 
 function renderWebPage(requireAuth: boolean, accountPage: boolean, syncIntervalMinutes = 0): string {
   const minutes = Math.max(1, syncIntervalMinutes);
-  const sampleLink = !requireAuth && existsSync(SAMPLE_PACK_FILE)
+  const sampleLink = !requireAuth && hasSamplePack()
     ? '<a class="btn-secondary" id="try-sample-pack" href="' + SAMPLE_PACK_ROUTE + '" download>Try sample pack</a>'
     : "";
   const trackingSchedule = syncIntervalMinutes > 0
@@ -2048,15 +2127,79 @@ const DOWNLOAD_UNAVAILABLE_HTML = `${pageHead("Download unavailable · Sticker F
 </html>
 `;
 
+const DOWNLOAD_UNAVAILABLE_PAYLOAD: CachedPayload = { raw: Buffer.from(DOWNLOAD_UNAVAILABLE_HTML, "utf8") };
+
+function isCompressibleType(contentType: string): boolean {
+  return contentType.startsWith("text/html") || contentType.startsWith("application/json");
+}
+
+function selectCompression(acceptEncoding: string | string[] | undefined): "br" | "gzip" | null {
+  if (!acceptEncoding) return null;
+  const header = Array.isArray(acceptEncoding) ? acceptEncoding.join(",") : acceptEncoding;
+  if (!header) return null;
+  const brMatch = BR_ENCODING_RE.exec(header);
+  if (brMatch && (brMatch[1] === undefined || Number(brMatch[1]) > 0)) return "br";
+  const gzipMatch = GZIP_ENCODING_RE.exec(header);
+  if (gzipMatch && (gzipMatch[1] === undefined || Number(gzipMatch[1]) > 0)) return "gzip";
+  return null;
+}
+
+function withVaryAcceptEncoding(headers: Record<string, string>): Record<string, string> {
+  const existing = headers.Vary;
+  if (!existing) return { ...headers, Vary: "Accept-Encoding" };
+  if (existing.toLowerCase().includes("accept-encoding")) return headers;
+  return { ...headers, Vary: `${existing}, Accept-Encoding` };
+}
+
 function send(response: ServerResponse, status: number, body: string | Uint8Array, contentType: string,
-  headers: Record<string, string> = {}): void {
+  headers: Record<string, string> = {}, acceptEncoding?: string | string[]): void {
+  let outBody: string | Uint8Array = body;
+  let outHeaders = headers;
+  if (acceptEncoding && isCompressibleType(contentType)) {
+    const byteLen = typeof body === "string" ? Buffer.byteLength(body) : body.length;
+    if (byteLen >= COMPRESS_THRESHOLD_BYTES) {
+      const encoding = selectCompression(acceptEncoding);
+      if (encoding) {
+        const rawBuf = typeof body === "string"
+          ? Buffer.from(body, "utf8")
+          : Buffer.isBuffer(body)
+            ? body
+            : Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+        outBody = encoding === "br" ? brotliCompressSync(rawBuf, BROTLI_OPTIONS) : gzipSync(rawBuf, { level: 6 });
+        outHeaders = { ...withVaryAcceptEncoding(headers), "Content-Encoding": encoding };
+      }
+    }
+  }
   response.writeHead(status, {
     "Content-Type": contentType,
-    "Content-Length": typeof body === "string" ? Buffer.byteLength(body) : body.length,
+    "Content-Length": typeof outBody === "string" ? Buffer.byteLength(outBody) : outBody.length,
     "X-Content-Type-Options": "nosniff",
     "Cache-Control": "no-store",
-    ...headers,
-  }).end(body);
+    ...outHeaders,
+  }).end(outBody);
+}
+
+function sendCached(response: ServerResponse, status: number, payload: CachedPayload, contentType: string,
+  headers: Record<string, string> = {}, acceptEncoding?: string | string[]): void {
+  let outBody = payload.raw;
+  let outHeaders = headers;
+  if (acceptEncoding && isCompressibleType(contentType) && payload.raw.length >= COMPRESS_THRESHOLD_BYTES) {
+    const encoding = selectCompression(acceptEncoding);
+    if (encoding === "br") {
+      outBody = payload.br ?? (payload.br = brotliCompressSync(payload.raw, BROTLI_OPTIONS));
+      outHeaders = { ...withVaryAcceptEncoding(headers), "Content-Encoding": "br" };
+    } else if (encoding === "gzip") {
+      outBody = payload.gzip ?? (payload.gzip = gzipSync(payload.raw, { level: 6 }));
+      outHeaders = { ...withVaryAcceptEncoding(headers), "Content-Encoding": "gzip" };
+    }
+  }
+  response.writeHead(status, {
+    "Content-Type": contentType,
+    "Content-Length": outBody.length,
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
+    ...outHeaders,
+  }).end(outBody);
 }
 
 function downloadUnavailable(request: IncomingMessage, response: ServerResponse, error: string): void {
@@ -2069,7 +2212,7 @@ function downloadUnavailable(request: IncomingMessage, response: ServerResponse,
   }
   const headers = { Vary: "Accept", "Referrer-Policy": "no-referrer" };
   if ((weights.get("text/html") ?? 0) > (weights.get("application/json") ?? 0)) {
-    send(response, 404, DOWNLOAD_UNAVAILABLE_HTML, "text/html; charset=utf-8", headers);
+    sendCached(response, 404, DOWNLOAD_UNAVAILABLE_PAYLOAD, "text/html; charset=utf-8", headers);
   } else {
     send(response, 404, JSON.stringify({ error }), "application/json; charset=utf-8", headers);
   }
@@ -2093,7 +2236,7 @@ function originAllowed(request: IncomingMessage): boolean {
 
 function declaredBodyLength(request: IncomingMessage, limit: number): number {
   const rawLength = request.headers["content-length"];
-  if (!rawLength || !/^\d+$/.test(rawLength)) throw new TransferError("Missing Content-Length header.");
+  if (!rawLength || !DIGITS_ONLY_RE.test(rawLength)) throw new TransferError("Missing Content-Length header.");
   const length = Number(rawLength);
   if (length > limit) throw new TransferError(`Request body exceeds ${limit} bytes.`);
   return length;
@@ -2103,14 +2246,14 @@ async function readBody(request: IncomingMessage, limit: number): Promise<Buffer
   const length = declaredBodyLength(request, limit);
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(chunk as Buffer);
-  return Buffer.concat(chunks, length);
+  return chunks.length === 1 && chunks[0].length === length ? chunks[0] : Buffer.concat(chunks, length);
 }
 
 async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
   const body = await readBody(request, MAX_JSON_BYTES);
   let data: unknown;
   try {
-    data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
+    data = JSON.parse(UTF8_FATAL_DECODER.decode(body));
   } catch {
     throw new TransferError("Invalid JSON request body.");
   }
@@ -2131,14 +2274,14 @@ async function download(response: ServerResponse, name: string, body: AsyncItera
   length?: number): Promise<void> {
   const type = name.endsWith(".stickerfiesta") ? STICKER_FIESTA_PACK_MIME
     : name.endsWith(".zip") ? "application/zip" : "application/octet-stream";
-  const ascii = name.replace(/[^ -~]|["\\]/g, "_");
+  const ascii = name.replace(ASCII_FILENAME_RE, "_");
   response.writeHead(200, {
     "Content-Type": type,
     "X-Content-Type-Options": "nosniff",
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
     ...(length === undefined ? {} : { "Content-Length": length }),
-    "Content-Disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()]/g,
+    "Content-Disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name).replace(RFC5987_ENCODE_RE,
       (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)}`,
   });
   if (body) await pipeline(body, response);
@@ -2161,15 +2304,15 @@ export interface WebServerDeps {
 function bearerToken(request: IncomingMessage): string {
   const header = request.headers.authorization;
   if (typeof header !== "string") return "";
-  const match = /^Bearer\s+([A-Za-z0-9_-]{16,64})$/i.exec(header.trim());
+  const match = BEARER_TOKEN_RE.exec(header.trim());
   return match?.[1] ?? "";
 }
 
 async function resolveBotUsername(store: FiestaStore, deps: WebServerDeps): Promise<string> {
-  const fromEnv = (process.env.TELEGRAM_BOT_USERNAME ?? "").trim().replace(/^@+/, "");
-  if (/^[a-zA-Z0-9_]+$/.test(fromEnv)) return fromEnv;
-  const cached = store.getState("telegram_bot_username").trim().replace(/^@+/, "");
-  if (/^[a-zA-Z0-9_]+$/.test(cached)) return cached;
+  const fromEnv = (process.env.TELEGRAM_BOT_USERNAME ?? "").trim().replace(LEADING_AT_RE, "");
+  if (BOT_USERNAME_RE.test(fromEnv)) return fromEnv;
+  const cached = store.getState("telegram_bot_username").trim().replace(LEADING_AT_RE, "");
+  if (BOT_USERNAME_RE.test(cached)) return cached;
   const fetched = await (deps.fetchBotUsername ?? fetchTelegramBotUsername)();
   store.setState("telegram_bot_username", fetched);
   return fetched;
@@ -2178,14 +2321,26 @@ async function resolveBotUsername(store: FiestaStore, deps: WebServerDeps): Prom
 async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveUploads, request: IncomingMessage, response: ServerResponse,
   deps: WebServerDeps, requireAuth: boolean, publicConfig: PublicServerConfig, rateLimiter: SlidingRateLimiter,
   telegramCache: { sets: TelegramProxyCache; files: TelegramProxyCache }): Promise<void> {
-  const json = (status: number, data: object | null) => send(response, status, JSON.stringify(data), "application/json; charset=utf-8");
+  const acceptEncoding = request.headers["accept-encoding"];
+  const json = (status: number, data: object | null) =>
+    send(response, status, JSON.stringify(data), "application/json; charset=utf-8", undefined, acceptEncoding);
   const method = request.method;
   if ((method === "POST" || method === "DELETE") && !originAllowed(request)) {
     json(403, { error: "Cross-origin requests are not allowed." });
     return;
   }
-  const url = new URL(request.url ?? "/", "http://localhost");
-  const path = url.pathname;
+  const rawUrl = request.url ?? "/";
+  const queryIndex = rawUrl.indexOf("?");
+  const path = queryIndex === -1
+    ? (rawUrl.startsWith("/") ? rawUrl : new URL(rawUrl, "http://localhost").pathname)
+    : (rawUrl.startsWith("/") ? rawUrl.slice(0, queryIndex) : new URL(rawUrl, "http://localhost").pathname);
+  let cachedSearchParams: URLSearchParams | null = null;
+  const searchParams = (): URLSearchParams => {
+    if (cachedSearchParams === null) {
+      cachedSearchParams = new URLSearchParams(queryIndex === -1 ? "" : rawUrl.slice(queryIndex + 1));
+    }
+    return cachedSearchParams;
+  };
   if (path === "/api/info" && (method === "GET" || method === "HEAD")) {
     return json(200, buildInstanceInfo(publicConfig));
   }
@@ -2220,24 +2375,24 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
     const issued = signPublicJwt(publicConfig.jwtSecret, publicConfig.jwtLifetimeSeconds);
     return json(200, { token: issued.token, exp: issued.exp });
   }
-  if (path === SAMPLE_PACK_ROUTE && !requireAuth && (method === "GET" || method === "HEAD") && existsSync(SAMPLE_PACK_FILE)) {
-    const sample = await readFile(SAMPLE_PACK_FILE);
+  if (path === SAMPLE_PACK_ROUTE && !requireAuth && (method === "GET" || method === "HEAD") && hasSamplePack()) {
+    const sample = await getSamplePackBuffer();
     return send(response, 200, sample, STICKER_FIESTA_PACK_MIME, {
       "Content-Disposition": 'attachment; filename="' + SAMPLE_PACK_FILENAME + '"',
     });
   }
   if (path === "/privacy" && (method === "GET" || method === "HEAD")) {
-    const policy = await readFile(new URL("../assets/privacy/PrivacyPolicy.html", import.meta.url));
-    return send(response, 200, policy, "text/html; charset=utf-8", {
+    const policy = await getPrivacyPolicyPayload();
+    return sendCached(response, 200, policy, "text/html; charset=utf-8", {
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
-    });
+    }, acceptEncoding);
   }
   if (path === "/support" && (method === "GET" || method === "HEAD")) {
-    return send(response, 200, renderSupportPage(), "text/html; charset=utf-8", {
+    return sendCached(response, 200, renderSupportPage(), "text/html; charset=utf-8", {
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
-    });
+    }, acceptEncoding);
   }
-  const openPackMatch = /^\/open\/pack\/([A-Za-z0-9_]{1,64})$/.exec(path);
+  const openPackMatch = path.startsWith("/open/pack/") ? OPEN_PACK_ROUTE_RE.exec(path) : null;
   if (openPackMatch && (method === "GET" || method === "HEAD")) {
     const packName = openPackMatch[1];
     const deepLink = `stickerfiesta://pack/${encodeURIComponent(packName)}`;
@@ -2297,16 +2452,17 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
   </script>
 </body>
 </html>`;
-    return send(response, 200, html, "text/html; charset=utf-8");
+    return send(response, 200, html, "text/html; charset=utf-8", undefined, acceptEncoding);
   }
-  const fileMatch = /^\/api\/exports\/([\w-]{16,64})\/file\/([^/]+)$/.exec(path);
-  const bundleMatch = /^\/api\/exports\/([\w-]{16,64})\/bundle\.zip$/.exec(path);
-  const exportMatch = method === "GET" && /^\/api\/exports\/([\w-]{16,64})$/.exec(path);
+  const isExportPath = path.startsWith("/api/exports/");
+  const fileMatch = isExportPath ? EXPORT_FILE_ROUTE_RE.exec(path) : null;
+  const bundleMatch = isExportPath && !fileMatch ? EXPORT_BUNDLE_ROUTE_RE.exec(path) : null;
+  const exportMatch = method === "GET" && isExportPath && !fileMatch && !bundleMatch ? EXPORT_RECORD_ROUTE_RE.exec(path) : null;
   const downloadMetadata = method === "HEAD" && Boolean(fileMatch || bundleMatch);
   const trackingRoute = path === "/api/tracked" || path.startsWith("/api/tracked/");
   const protectedRoute = path === "/api/convert" || path === "/api/upload" || path === "/api/upload/select" ||
     trackingRoute || Boolean(exportMatch);
-  const stickerSetMatch = /^\/api\/telegram\/sticker-set\/([A-Za-z0-9_]{1,64})$/.exec(path);
+  const stickerSetMatch = path.startsWith("/api/telegram/sticker-set/") ? TELEGRAM_STICKER_SET_ROUTE_RE.exec(path) : null;
   const publicApiRoute = protectedRoute || stickerSetMatch || path === "/api/telegram/file";
   const publicAuthorized = publicConfig.publicMode && verifyPublicAuthorization(request, publicConfig);
   const rawToken = bearerToken(request);
@@ -2325,8 +2481,8 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
   }
   if (method === "GET" || downloadMetadata) {
     if (path === "/" || path === "/index.html" || path === "/account") {
-      const html = renderWebPage(requireAuth, path === "/account", deps.syncIntervalMinutes);
-      send(response, 200, html, "text/html; charset=utf-8");
+      const html = getWebPagePayload(requireAuth, path === "/account", deps.syncIntervalMinutes);
+      sendCached(response, 200, html, "text/html; charset=utf-8", undefined, acceptEncoding);
       return;
     }
     if (path === "/api/health") return json(200, { ok: true });
@@ -2340,7 +2496,7 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
     }
     if (path === "/api/providers") return json(200, providersPayload(publicConfig.publicMode));
     if (path === "/api/auth/telegram/poll") {
-      const nonce = (url.searchParams.get("nonce") ?? "").trim();
+      const nonce = (searchParams().get("nonce") ?? "").trim();
       if (!nonce) return json(400, { error: "Missing login nonce." });
       return json(200, store.pollAuthChallenge(nonce));
     }
@@ -2369,11 +2525,11 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
         const set = await (deps.fetchStickerSet ?? fetchTelegramStickerSetRaw)(name);
         return Buffer.from(JSON.stringify(set));
       });
-      return send(response, 200, body, "application/json; charset=utf-8");
+      return send(response, 200, body, "application/json; charset=utf-8", undefined, acceptEncoding);
     }
     if (path === "/api/telegram/file") {
       if (!publicAuthorized && !session) return signInRequired();
-      const fileId = (url.searchParams.get("file_id") ?? "").trim();
+      const fileId = (searchParams().get("file_id") ?? "").trim();
       if (!fileId || fileId.length > 512) return json(400, { error: "Missing or invalid file_id." });
       const data = await telegramCache.files.get(fileId, () => (deps.fetchStickerFile ?? fetchTelegramFileRaw)(fileId));
       return send(response, 200, data, "application/octet-stream", {
@@ -2418,7 +2574,7 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
       if (!bundle) return downloadUnavailable(request, response, "Export bundle not found.");
       return download(response, bundle.name, downloadMetadata ? undefined : bundle.body, bundle.size);
     }
-    const previewMatch = /^\/api\/exports\/([\w-]{16,64})\/preview\/(\d{1,3})\.png$/.exec(path);
+    const previewMatch = isExportPath ? EXPORT_PREVIEW_ROUTE_RE.exec(path) : null;
     if (previewMatch) {
       const preview = store.getPreview(previewMatch[1], Number(previewMatch[2]));
       const data = preview ? await readFile(preview).catch(() => null) : null;
@@ -2480,7 +2636,7 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
       const receiver = text(input.receiver, "whatsapp");
       const target = text(input.target);
       if (!enteredReference) throw new TransferError("Enter a sticker pack link or ID.");
-      if (!SOURCE_CATALOG.some((entry) => entry.id === source)) {
+      if (!SOURCE_IDS.has(source)) {
         throw new TransferError("Choose a supported online source or upload a file.");
       }
       const reference = source === "whatsapp"
@@ -2498,13 +2654,14 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
       });
     }
     if (path === "/api/upload") {
-      const source = text(url.searchParams.get("source"), "files");
-      if (!["files", "whatsapp", "line"].includes(source)) {
+      const params = searchParams();
+      const source = text(params.get("source"), "files");
+      if (source !== "files" && source !== "whatsapp" && source !== "line") {
         throw new TransferError("Choose a supported upload source: files, whatsapp, or line.");
       }
-      const rawName = url.searchParams.get("filename") || "upload.zip";
+      const rawName = params.get("filename") || "upload.zip";
       const filename = basename(rawName);
-      if (!filename || filename === "." || filename === ".." || /[\\\x00]/.test(filename)) {
+      if (!filename || filename === "." || filename === ".." || INVALID_UPLOAD_FILENAME_RE.test(filename)) {
         throw new TransferError("Invalid upload filename.");
       }
       const bytes = declaredBodyLength(request, MAX_PACK_BYTES);
@@ -2516,14 +2673,14 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
         await pipeline(request, createWriteStream(uploadPath, { flags: "wx" }));
         return await withSession(async () => {
           try {
-            const record = await store.convertAndStore(source, uploadPath, text(url.searchParams.get("receiver"), "whatsapp"), {
-              target: text(url.searchParams.get("target")), title: text(url.searchParams.get("title")),
-              selection: url.searchParams.get("selection") || undefined, ownerId,
+            const record = await store.convertAndStore(source, uploadPath, text(params.get("receiver"), "whatsapp"), {
+              target: text(params.get("target")), title: text(params.get("title")),
+              selection: params.get("selection") || undefined, ownerId,
             });
             return json(200, serializeExport(store, record));
           } catch (error) {
             if (!(error instanceof ArchiveSelectionRequired)) throw error;
-            const retain = url.searchParams.get("hold_for_selection") === "1" &&
+            const retain = params.get("hold_for_selection") === "1" &&
               (!session || store.getAuthSession(session.token));
             const token = retain ? pendingUploads.hold({
               directory: temporary, path: uploadPath, bytes, source, ownerId, sessionToken: session?.token ?? "",
@@ -2569,7 +2726,7 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
         ...(duplicates ? { duplicates } : {}),
       });
     }
-    const sync = /^\/api\/tracked\/(\d+)\/sync$/.exec(path);
+    const sync = trackingRoute ? TRACKED_SYNC_ROUTE_RE.exec(path) : null;
     if (sync) {
       if (!store.getTracked(Number(sync[1]), scope)) return json(404, { error: "Tracked pack not found." });
       const result = await store.syncTracked(Number(sync[1]));
@@ -2591,7 +2748,7 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
       if (accountId !== undefined) await pendingUploads.discardAccount(accountId);
       return json(200, { deleted: true });
     }
-    const match = /^\/api\/tracked\/(\d+)$/.exec(path);
+    const match = trackingRoute ? TRACKED_ITEM_ROUTE_RE.exec(path) : null;
     if (match) {
       const result = store.removeTracked(Number(match[1]), scope);
       if (result === "busy") {
@@ -2613,12 +2770,23 @@ export function createWebServer(store: FiestaStore, deps: WebServerDeps = {}): S
   };
   const authRequired = !publicConfig.publicMode && (deps.requireAuth === true || process.env.STICKER_FIESTA_REQUIRE_AUTH === "1" ||
     (deps.host !== undefined && !LOOPBACK_HOSTS.has(deps.host.toLowerCase())));
+  let cachedNonLoopback: boolean | null = null;
   const server = createServer((request, response) => {
-    const address = server.address();
-    const nonLoopback = address !== null && typeof address !== "string" && !LOOPBACK_HOSTS.has(address.address);
-    const directLocalRequest = LOOPBACK_AUTHORITY.test(request.headers.host ?? "") &&
-      !PROXY_HEADERS.some((header) => request.headers[header] !== undefined);
-    const effectiveRequireAuth = !publicConfig.publicMode && (authRequired || nonLoopback || !directLocalRequest);
+    if (cachedNonLoopback === null) {
+      const address = server.address();
+      if (address !== null) {
+        cachedNonLoopback = typeof address !== "string" && !LOOPBACK_HOSTS.has(address.address);
+      }
+    }
+    let hasProxyHeader = false;
+    for (let i = 0; i < PROXY_HEADERS.length; i += 1) {
+      if (request.headers[PROXY_HEADERS[i]] !== undefined) {
+        hasProxyHeader = true;
+        break;
+      }
+    }
+    const directLocalRequest = !hasProxyHeader && LOOPBACK_AUTHORITY.test(request.headers.host ?? "");
+    const effectiveRequireAuth = !publicConfig.publicMode && (authRequired || cachedNonLoopback === true || !directLocalRequest);
     void handleRequest(store, pendingUploads, request, response, deps, effectiveRequireAuth, publicConfig, rateLimiter, telegramCache).catch((error: unknown) => {
       if (response.headersSent) {
         response.destroy();
@@ -2668,7 +2836,7 @@ export async function serveWebApp(dataDir: string, {
     if (client) {
       try {
         const me = await client.call("getMe", { method: "GET", signal }) as { username?: string } | null;
-        if (typeof me?.username === "string" && /^[a-zA-Z0-9_]+$/.test(me.username)) {
+        if (typeof me?.username === "string" && BOT_USERNAME_RE.test(me.username)) {
           store.setState("telegram_bot_username", me.username);
         }
       } catch {
@@ -2677,7 +2845,7 @@ export async function serveWebApp(dataDir: string, {
       if (signal.aborted) return shutdown.exitCode();
       if (webhookBot) {
         background.push(runSyncLoop(() => webhookBot.checkAllAndNotify(), syncIntervalMinutes || 60, signal));
-        const apiUrl = (process.env.API_URL ?? process.env.STICKER_FIESTA_URL ?? "").trim().replace(/\/+$/, "");
+        const apiUrl = (process.env.API_URL ?? process.env.STICKER_FIESTA_URL ?? "").trim().replace(TRAILING_SLASH_RE, "");
         if (apiUrl) {
           try {
             await client.call("setWebhook", {

@@ -58,14 +58,14 @@ public final class WhatsAppStickerProvider extends ContentProvider {
                 }
             }
         } else if (path.size() == 2 && path.get(0).equals("metadata")) {
-            cursor = new MatrixCursor(PACK_COLUMNS);
+            cursor = new MatrixCursor(PACK_COLUMNS, 1);
             PackStore.Pack pack = findPack(path.get(1));
             if (pack != null) {
                 addPack(cursor, pack);
             }
         } else if (path.size() == 2 && path.get(0).equals("stickers")) {
-            cursor = new MatrixCursor(STICKER_COLUMNS);
             PackStore.Pack pack = findPack(path.get(1));
+            cursor = new MatrixCursor(STICKER_COLUMNS, pack == null ? 0 : pack.stickers().size());
             if (pack != null) {
                 for (PackStore.Sticker sticker : pack.stickers()) {
                     cursor.addRow(new Object[]{sticker.file(), sticker.emoji(), ""});

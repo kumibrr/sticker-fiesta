@@ -182,6 +182,9 @@ struct LibraryView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && !showingFileImporter { Task { await model.load() } }
         }
+        .task(id: model.collections.map(\.id)) {
+            PackCoverCache.shared.prewarm(collections: model.collections, model: model)
+        }
         .fileImporter(
             isPresented: $showingFileImporter,
             allowedContentTypes: [stickerFiestaPackType, .zip, .data, .image]
@@ -518,6 +521,35 @@ private final class PackCoverCache {
         let image = await task.value
         pending[key] = nil
         return image
+    }
+
+    func prewarm(collections: [StickerCollection], model: LibraryModel, limit: Int = 24) {
+        let targets = collections.prefix(limit).compactMap { collection -> (String, UUID)? in
+            guard let revision = collection.parts.first?.revision else { return nil }
+            guard cached(for: collection.id, revision: revision) == nil else { return nil }
+            return (collection.id, revision)
+        }
+        guard !targets.isEmpty else { return }
+        Task(priority: .utility) {
+            await withTaskGroup(of: Void.self) { group in
+                let concurrency = 4
+                var next = 0
+                while next < min(concurrency, targets.count) {
+                    let (id, revision) = targets[next]
+                    next += 1
+                    group.addTask(priority: .utility) {
+                        _ = await self.load(for: id, revision: revision, model: model)
+                    }
+                }
+                while await group.next() != nil, next < targets.count {
+                    let (id, revision) = targets[next]
+                    next += 1
+                    group.addTask(priority: .utility) {
+                        _ = await self.load(for: id, revision: revision, model: model)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2111,12 +2143,16 @@ private struct CollectionView: View {
                 .navigationTitle(collection.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .task(id: collection.parts.first?.revision) {
-                    guard let revision = collection.parts.first?.revision,
-                          coverRevision != revision,
-                          let image = await PackCoverCache.shared.load(for: collection.id, revision: revision, model: model),
-                          !Task.isCancelled else { return }
-                    coverImage = image
-                    coverRevision = revision
+                    if let revision = collection.parts.first?.revision, coverRevision != revision,
+                       let image = await PackCoverCache.shared.load(for: collection.id, revision: revision, model: model),
+                       !Task.isCancelled {
+                        coverImage = image
+                        coverRevision = revision
+                    }
+                    guard !Task.isCancelled else { return }
+                    if let sources = try? await model.stickerSources(in: collection.id), !Task.isCancelled {
+                        StickerThumbnailLoader.shared.prewarm(urls: sources.map(\.url), limit: 24)
+                    }
                 }
                 .sheet(isPresented: $showingSend) {
                     SendToProviderSheet(model: model, collection: collection)
@@ -2189,6 +2225,7 @@ private struct StickerGallery: View {
                         let updated = (try? await model.stickerSources(in: id)) ?? []
                         guard !Task.isCancelled else { return }
                         stickers = updated
+                        StickerThumbnailLoader.shared.prewarm(urls: updated.map(\.url))
                     }
             } else {
                 ContentUnavailableView("Pack unavailable", systemImage: "square.stack")
@@ -2267,11 +2304,14 @@ private struct StickerThumbnail: View {
                     in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .ignore)
         .task(id: sticker.url) {
+            if thumbnail == nil, let hit = StickerThumbnailLoader.shared.cached(sticker.url) {
+                thumbnail = hit
+                return
+            }
             guard thumbnail == nil else { return }
             let image = await StickerThumbnailLoader.shared.read(sticker.url)
             if !Task.isCancelled { thumbnail = image }
         }
-        .onDisappear { thumbnail = nil }
     }
 }
 
@@ -2304,6 +2344,31 @@ private final class StickerThumbnailLoader {
         }
         pending[url] = nil
         return image
+    }
+
+    func prewarm(urls: [URL], limit: Int = 60) {
+        let missing = urls.prefix(limit).filter { cached($0) == nil && pending[$0] == nil }
+        guard !missing.isEmpty else { return }
+        Task(priority: .utility) {
+            await withTaskGroup(of: Void.self) { group in
+                let concurrency = 4
+                var next = 0
+                while next < min(concurrency, missing.count) {
+                    let url = missing[next]
+                    next += 1
+                    group.addTask(priority: .utility) {
+                        _ = await self.read(url)
+                    }
+                }
+                while await group.next() != nil, next < missing.count {
+                    let url = missing[next]
+                    next += 1
+                    group.addTask(priority: .utility) {
+                        _ = await self.read(url)
+                    }
+                }
+            }
+        }
     }
 
     nonisolated static func decode(_ data: Data) -> CGImage? {
