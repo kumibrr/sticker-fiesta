@@ -2352,6 +2352,15 @@ private struct StickerGallery: View {
     @ObservedObject var model: LibraryModel
     let id: String
     @State private var stickers: [StickerSource]?
+    @State private var expandedSelection: ExpandedStickerSelection?
+    @State private var copyToast: String?
+    @State private var copyToastTask: Task<Void, Never>?
+    @State private var copyFeedbackTrigger = 0
+
+    private struct ExpandedStickerSelection: Identifiable, Equatable {
+        let id = UUID()
+        let index: Int
+    }
 
     private struct Revision: Equatable {
         let stickerCount: Int
@@ -2365,6 +2374,31 @@ private struct StickerGallery: View {
             if let collection = model.collections.first(where: { $0.id == id }) {
                 gallery
                     .navigationTitle(collection.title)
+                    .overlay(alignment: .bottom) {
+                        if let copyToast {
+                            Label(copyToast, systemImage: "checkmark.circle.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(Color.accentColor, in: Capsule())
+                                .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+                                .padding(.bottom, 20)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .animation(.spring(response: 0.3, dampingFraction: 0.8), value: copyToast)
+                    .sensoryFeedback(.success, trigger: copyFeedbackTrigger)
+                    .sheet(item: $expandedSelection) { selection in
+                        if let stickers, !stickers.isEmpty {
+                            StickerPreviewSheet(
+                                stickers: stickers,
+                                initialIndex: min(max(selection.index, 0), stickers.count - 1),
+                                packTitle: collection.title
+                            )
+                        }
+                    }
                     .task(id: Revision(stickerCount: collection.stickerCount, parts: collection.parts.map(\.revision))) {
                         let updated = (try? await model.stickerSources(in: id)) ?? []
                         guard !Task.isCancelled else { return }
@@ -2378,6 +2412,17 @@ private struct StickerGallery: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
+    private func showCopyToast(_ message: String) {
+        copyFeedbackTrigger += 1
+        copyToastTask?.cancel()
+        copyToast = message
+        copyToastTask = Task {
+            try? await Task.sleep(for: .seconds(1.6))
+            guard !Task.isCancelled else { return }
+            copyToast = nil
+        }
+    }
+
     @ViewBuilder
     private var gallery: some View {
         if let stickers, !stickers.isEmpty {
@@ -2385,10 +2430,18 @@ private struct StickerGallery: View {
                 LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(stickers.indices, id: \.self) { index in
                         let sticker = stickers[index]
-                        StickerThumbnail(sticker: sticker)
-                            .id(sticker.url)
-                            .accessibilityLabel("Sticker \(index + 1) of \(stickers.count)")
-                            .accessibilityValue(sticker.emojis.joined(separator: " "))
+                        StickerThumbnail(
+                            sticker: sticker,
+                            onExpand: {
+                                expandedSelection = ExpandedStickerSelection(index: index)
+                            },
+                            onCopied: { message in
+                                showCopyToast(message)
+                            }
+                        )
+                        .id(sticker.url)
+                        .accessibilityLabel("Sticker \(index + 1) of \(stickers.count)")
+                        .accessibilityValue(sticker.emojis.joined(separator: " "))
                     }
                 }
                 .padding()
@@ -2404,12 +2457,461 @@ private struct StickerGallery: View {
     }
 }
 
+private struct DraggableSticker: Transferable, Sendable {
+    let url: URL
+    let isAnimated: Bool
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .png) { sticker in
+            try await StickerTransferExporter.shared.pngData(for: sticker.url)
+        }
+        DataRepresentation(exportedContentType: .gif) { sticker in
+            try await StickerTransferExporter.shared.gifData(for: sticker.url)
+        }
+        .exportingCondition { $0.isAnimated }
+        DataRepresentation(exportedContentType: .webP) { sticker in
+            try Data(contentsOf: sticker.url)
+        }
+    }
+}
+
+private enum StickerTransferError: Error {
+    case unreadable
+    case encodeFailed
+}
+
+private actor StickerTransferExporter {
+    static let shared = StickerTransferExporter()
+
+    private let pngCache = NSCache<NSURL, NSData>()
+    private let gifCache = NSCache<NSURL, NSData>()
+
+    private init() {
+        pngCache.countLimit = 40
+        pngCache.totalCostLimit = 32 * 1024 * 1024
+        gifCache.countLimit = 40
+        gifCache.totalCostLimit = 32 * 1024 * 1024
+    }
+
+    func pngData(for url: URL) async throws -> Data {
+        if let cached = pngCache.object(forKey: url as NSURL) {
+            return cached as Data
+        }
+        let data = try await Task.detached(priority: .userInitiated) { () throws -> Data in
+            let raw = try Data(contentsOf: url)
+            guard let source = CGImageSourceCreateWithData(raw as CFData, nil) else {
+                throw StickerTransferError.unreadable
+            }
+            let count = CGImageSourceGetCount(source)
+            if count > 1 {
+                if let apng = try? MessagesStickerImage.convert(raw) {
+                    return apng
+                }
+                return try Self.encodeAPNG(from: source, count: count)
+            }
+            guard let frame = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                throw StickerTransferError.unreadable
+            }
+            let out = NSMutableData()
+            guard let dest = CGImageDestinationCreateWithData(out as CFMutableData, UTType.png.identifier as CFString, 1, nil) else {
+                throw StickerTransferError.encodeFailed
+            }
+            CGImageDestinationAddImage(dest, frame, nil)
+            guard CGImageDestinationFinalize(dest) else {
+                throw StickerTransferError.encodeFailed
+            }
+            return out as Data
+        }.value
+        pngCache.setObject(data as NSData, forKey: url as NSURL, cost: data.count)
+        return data
+    }
+
+    func gifData(for url: URL) async throws -> Data {
+        if let cached = gifCache.object(forKey: url as NSURL) {
+            return cached as Data
+        }
+        let data = try await Task.detached(priority: .userInitiated) { () throws -> Data in
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+                throw StickerTransferError.unreadable
+            }
+            let count = CGImageSourceGetCount(source)
+            guard count > 0 else { throw StickerTransferError.unreadable }
+            return try Self.encodeGIF(from: source, count: count)
+        }.value
+        gifCache.setObject(data as NSData, forKey: url as NSURL, cost: data.count)
+        return data
+    }
+
+    func copyToPasteboard(url: URL, gifOnly: Bool = false) async -> Bool {
+        let isAnimated: Bool = await Task.detached(priority: .userInitiated) {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return false }
+            return CGImageSourceGetCount(source) > 1
+        }.value
+
+        if gifOnly && isAnimated {
+            guard let gif = try? await gifData(for: url) else { return false }
+            await MainActor.run {
+                UIPasteboard.general.setItems([[UTType.gif.identifier: gif]])
+            }
+            return true
+        }
+
+        let png = try? await pngData(for: url)
+        let gif = isAnimated ? (try? await gifData(for: url)) : nil
+        let webp = try? Data(contentsOf: url)
+
+        var item: [String: Any] = [:]
+        if let png { item[UTType.png.identifier] = png }
+        if let gif { item[UTType.gif.identifier] = gif }
+        if let webp { item[UTType.webP.identifier] = webp }
+        guard !item.isEmpty else { return false }
+
+        await MainActor.run {
+            UIPasteboard.general.setItems([item])
+        }
+        return true
+    }
+
+    private static func encodeAPNG(from source: CGImageSource, count: Int) throws -> Data {
+        let maxFrames = 60
+        let strideStep = max(1, (count + maxFrames - 1) / maxFrames)
+        let indices = Array(stride(from: 0, to: count, by: strideStep))
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 384,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out as CFMutableData, UTType.png.identifier as CFString, indices.count, nil) else {
+            throw StickerTransferError.encodeFailed
+        }
+        CGImageDestinationSetProperties(
+            dest,
+            [kCGImagePropertyPNGDictionary as String: [kCGImagePropertyAPNGLoopCount as String: 0]] as CFDictionary
+        )
+        for index in indices {
+            try autoreleasepool {
+                guard let frame = CGImageSourceCreateThumbnailAtIndex(source, index, thumbOptions as CFDictionary) else {
+                    throw StickerTransferError.unreadable
+                }
+                let delay = StickerThumbnailLoader.frameDelay(source, at: index) * Double(strideStep)
+                let frameProps: [String: Any] = [
+                    kCGImagePropertyPNGDictionary as String: [
+                        kCGImagePropertyAPNGDelayTime as String: delay,
+                        kCGImagePropertyAPNGUnclampedDelayTime as String: delay,
+                    ]
+                ]
+                CGImageDestinationAddImage(dest, frame, frameProps as CFDictionary)
+            }
+        }
+        guard CGImageDestinationFinalize(dest) else {
+            throw StickerTransferError.encodeFailed
+        }
+        return out as Data
+    }
+
+    private static func encodeGIF(from source: CGImageSource, count: Int) throws -> Data {
+        let maxFrames = 60
+        let strideStep = max(1, (count + maxFrames - 1) / maxFrames)
+        let indices = Array(stride(from: 0, to: count, by: strideStep))
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 320,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out as CFMutableData, UTType.gif.identifier as CFString, indices.count, nil) else {
+            throw StickerTransferError.encodeFailed
+        }
+        CGImageDestinationSetProperties(
+            dest,
+            [kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFLoopCount as String: 0]] as CFDictionary
+        )
+        for index in indices {
+            try autoreleasepool {
+                guard let frame = CGImageSourceCreateThumbnailAtIndex(source, index, thumbOptions as CFDictionary) else {
+                    throw StickerTransferError.unreadable
+                }
+                let delay = StickerThumbnailLoader.frameDelay(source, at: index) * Double(strideStep)
+                let frameProps: [String: Any] = [
+                    kCGImagePropertyGIFDictionary as String: [
+                        kCGImagePropertyGIFDelayTime as String: delay,
+                        kCGImagePropertyGIFUnclampedDelayTime as String: delay,
+                    ]
+                ]
+                CGImageDestinationAddImage(dest, frame, frameProps as CFDictionary)
+            }
+        }
+        guard CGImageDestinationFinalize(dest) else {
+            throw StickerTransferError.encodeFailed
+        }
+        return out as Data
+    }
+}
+
+@MainActor
+private struct StickerPreviewSheet: View {
+    let stickers: [StickerSource]
+    let packTitle: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var currentIndex: Int
+    @State private var copiedKind: String?
+    @State private var copiedResetTask: Task<Void, Never>?
+    @State private var copyFeedbackTrigger = 0
+    @State private var isCopying = false
+
+    init(stickers: [StickerSource], initialIndex: Int, packTitle: String) {
+        self.stickers = stickers
+        self.packTitle = packTitle
+        _currentIndex = State(initialValue: initialIndex)
+    }
+
+    private var currentSticker: StickerSource {
+        stickers[min(max(currentIndex, 0), stickers.count - 1)]
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                TabView(selection: $currentIndex) {
+                    ForEach(stickers.indices, id: \.self) { index in
+                        ExpandedStickerPage(sticker: stickers[index])
+                            .tag(index)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+
+                ExpandedStickerActionBar(
+                    sticker: currentSticker,
+                    copiedKind: copiedKind,
+                    isCopying: isCopying,
+                    onCopy: { gifOnly in
+                        guard !isCopying else { return }
+                        isCopying = true
+                        let url = currentSticker.url
+                        Task {
+                            let ok = await StickerTransferExporter.shared.copyToPasteboard(url: url, gifOnly: gifOnly)
+                            isCopying = false
+                            if ok {
+                                copyFeedbackTrigger += 1
+                                copiedResetTask?.cancel()
+                                copiedKind = gifOnly ? "gif" : "sticker"
+                                copiedResetTask = Task {
+                                    try? await Task.sleep(for: .seconds(1.6))
+                                    guard !Task.isCancelled else { return }
+                                    copiedKind = nil
+                                }
+                            }
+                        }
+                    }
+                )
+                .id(currentSticker.url)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 16)
+            }
+            .background(fiestaCanvas.ignoresSafeArea())
+            .navigationTitle("\(currentIndex + 1) of \(stickers.count)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Text(packTitle)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                        .fontWeight(.semibold)
+                }
+            }
+            .sensoryFeedback(.success, trigger: copyFeedbackTrigger)
+            .onChange(of: currentIndex) { _, _ in
+                copiedKind = nil
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+@MainActor
+private struct ExpandedStickerPage: View {
+    let sticker: StickerSource
+    @State private var thumbnail: CGImage?
+    @State private var animatedImage: UIImage?
+    @State private var lottieAnimation: LottieAnimation?
+
+    init(sticker: StickerSource) {
+        self.sticker = sticker
+        _thumbnail = State(initialValue: StickerThumbnailLoader.shared.cached(sticker.url))
+        _animatedImage = State(initialValue: StickerThumbnailLoader.shared.cachedAnimation(sticker.url))
+        _lottieAnimation = State(initialValue: StickerThumbnailLoader.shared.cachedLottie(sticker.url))
+    }
+
+    private var isAnimated: Bool {
+        lottieAnimation != nil || animatedImage != nil || StickerThumbnailLoader.shared.cachedIsAnimated(sticker.url)
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Spacer(minLength: 8)
+            ZStack {
+                if let thumbnail {
+                    let image = Image(decorative: thumbnail, scale: 1, orientation: .up)
+                    let draggable = DraggableSticker(url: sticker.url, isAnimated: isAnimated)
+                    Group {
+                        if let lottieAnimation {
+                            LottieStickerView(animation: lottieAnimation)
+                        } else if let animatedImage {
+                            AnimatedStickerImageView(image: animatedImage)
+                        } else {
+                            image
+                                .resizable()
+                                .scaledToFit()
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .frame(width: 260, height: 260, alignment: .bottom)
+                    .padding(16)
+                    .background(fiestaCard, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .draggable(draggable) {
+                        image
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 120, height: 120)
+                    }
+                } else {
+                    ProgressView()
+                        .frame(width: 260, height: 260)
+                        .background(fiestaCard, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                }
+            }
+
+            if !sticker.emojis.isEmpty {
+                Text(sticker.emojis.joined(separator: " "))
+                    .font(.title3)
+            }
+
+            Text("Hold and drag to drop into another app")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal)
+        .task(id: sticker.url) {
+            if thumbnail == nil {
+                if let hit = StickerThumbnailLoader.shared.cached(sticker.url) {
+                    thumbnail = hit
+                } else if let loaded = await StickerThumbnailLoader.shared.read(sticker.url), !Task.isCancelled {
+                    thumbnail = loaded
+                }
+            }
+            if lottieAnimation == nil {
+                if let hit = StickerThumbnailLoader.shared.cachedLottie(sticker.url) {
+                    lottieAnimation = hit
+                } else if let loaded = await StickerThumbnailLoader.shared.readLottie(sticker.url), !Task.isCancelled {
+                    lottieAnimation = loaded
+                }
+            }
+            guard lottieAnimation == nil else { return }
+            if animatedImage == nil {
+                if let hit = StickerThumbnailLoader.shared.cachedAnimation(sticker.url) {
+                    animatedImage = hit
+                } else if let loaded = await StickerThumbnailLoader.shared.readAnimation(sticker.url), !Task.isCancelled {
+                    animatedImage = loaded
+                }
+            }
+        }
+    }
+}
+
+@MainActor
+private struct ExpandedStickerActionBar: View {
+    let sticker: StickerSource
+    let copiedKind: String?
+    let isCopying: Bool
+    let onCopy: (_ gifOnly: Bool) -> Void
+    @State private var thumbnail: CGImage?
+    @State private var isAnimated: Bool
+
+    init(sticker: StickerSource, copiedKind: String?, isCopying: Bool, onCopy: @escaping (_ gifOnly: Bool) -> Void) {
+        self.sticker = sticker
+        self.copiedKind = copiedKind
+        self.isCopying = isCopying
+        self.onCopy = onCopy
+        _thumbnail = State(initialValue: StickerThumbnailLoader.shared.cached(sticker.url))
+        _isAnimated = State(initialValue: StickerThumbnailLoader.shared.cachedIsAnimated(sticker.url))
+    }
+
+    var body: some View {
+        let draggable = DraggableSticker(url: sticker.url, isAnimated: isAnimated)
+        HStack(spacing: 10) {
+            Button {
+                onCopy(false)
+            } label: {
+                Label(
+                    copiedKind == "sticker" ? "Copied" : "Copy",
+                    systemImage: copiedKind == "sticker" ? "checkmark" : "doc.on.doc"
+                )
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+            }
+            .buttonStyle(.borderedProminent)
+            .clipShape(Capsule())
+            .disabled(isCopying)
+
+            if isAnimated {
+                Button {
+                    onCopy(true)
+                } label: {
+                    Label(
+                        copiedKind == "gif" ? "Copied GIF" : "Copy GIF",
+                        systemImage: copiedKind == "gif" ? "checkmark" : "sparkles.rectangle.stack"
+                    )
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                }
+                .buttonStyle(.bordered)
+                .clipShape(Capsule())
+                .disabled(isCopying)
+            }
+
+            if let thumbnail {
+                ShareLink(
+                    item: draggable,
+                    preview: SharePreview("Sticker", image: Image(decorative: thumbnail, scale: 1, orientation: .up))
+                ) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                }
+                .buttonStyle(.bordered)
+                .clipShape(Capsule())
+                .accessibilityLabel("Share sticker")
+            }
+        }
+        .task(id: sticker.url) {
+            if thumbnail == nil {
+                thumbnail = await StickerThumbnailLoader.shared.read(sticker.url)
+            }
+            isAnimated = StickerThumbnailLoader.shared.cachedIsAnimated(sticker.url)
+        }
+    }
+}
+
 @MainActor
 private struct LottieStickerView: UIViewRepresentable {
     let animation: LottieAnimation
 
     func makeUIView(context: Context) -> LottieAnimationView {
         let view = LottieAnimationView(animation: animation)
+        view.isUserInteractionEnabled = false
         view.contentMode = .scaleAspectFit
         view.loopMode = .loop
         view.backgroundBehavior = .pauseAndRestore
@@ -2422,6 +2924,7 @@ private struct LottieStickerView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: LottieAnimationView, context: Context) {
+        uiView.isUserInteractionEnabled = false
         if uiView.animation !== animation {
             uiView.animation = animation
             uiView.play()
@@ -2444,6 +2947,7 @@ private struct AnimatedStickerImageView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIImageView {
         let view = UIImageView()
+        view.isUserInteractionEnabled = false
         view.contentMode = .scaleAspectFit
         view.clipsToBounds = true
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -2455,6 +2959,7 @@ private struct AnimatedStickerImageView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UIImageView, context: Context) {
+        uiView.isUserInteractionEnabled = false
         if uiView.image !== image {
             uiView.image = image
         }
@@ -2471,39 +2976,78 @@ private struct AnimatedStickerImageView: UIViewRepresentable {
 @MainActor
 private struct StickerThumbnail: View {
     let sticker: StickerSource
+    let onExpand: () -> Void
+    let onCopied: (String) -> Void
     @State private var thumbnail: CGImage?
     @State private var animatedImage: UIImage?
     @State private var lottieAnimation: LottieAnimation?
 
-    init(sticker: StickerSource) {
+    init(sticker: StickerSource, onExpand: @escaping () -> Void, onCopied: @escaping (String) -> Void) {
         self.sticker = sticker
+        self.onExpand = onExpand
+        self.onCopied = onCopied
         _thumbnail = State(initialValue: StickerThumbnailLoader.shared.cached(sticker.url))
         _animatedImage = State(initialValue: StickerThumbnailLoader.shared.cachedAnimation(sticker.url))
         _lottieAnimation = State(initialValue: StickerThumbnailLoader.shared.cachedLottie(sticker.url))
+    }
+
+    private var isAnimated: Bool {
+        lottieAnimation != nil || animatedImage != nil || StickerThumbnailLoader.shared.cachedIsAnimated(sticker.url)
     }
 
     var body: some View {
         Group {
             if let thumbnail {
                 let image = Image(decorative: thumbnail, scale: 1, orientation: .up)
-                Group {
-                    if let lottieAnimation {
-                        LottieStickerView(animation: lottieAnimation)
-                    } else if let animatedImage {
-                        AnimatedStickerImageView(image: animatedImage)
-                    } else {
-                        image
-                            .resizable()
-                            .scaledToFit()
+                let draggable = DraggableSticker(url: sticker.url, isAnimated: isAnimated)
+                ZStack {
+                    Group {
+                        if let lottieAnimation {
+                            LottieStickerView(animation: lottieAnimation)
+                        } else if let animatedImage {
+                            AnimatedStickerImageView(image: animatedImage)
+                        } else {
+                            image
+                                .resizable()
+                                .scaledToFit()
+                        }
                     }
+                    .allowsHitTesting(false)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .draggable(image)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .onTapGesture {
+                    onExpand()
+                }
+                .draggable(draggable) {
+                    image
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 96, height: 96)
+                }
                 .contextMenu {
                     Button {
-                        UIPasteboard.general.image = UIImage(cgImage: thumbnail)
+                        onExpand()
+                    } label: {
+                        Label("Expand", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                    Button {
+                        copySticker(gifOnly: false)
                     } label: {
                         Label("Copy sticker", systemImage: "doc.on.doc")
+                    }
+                    if isAnimated {
+                        Button {
+                            copySticker(gifOnly: true)
+                        } label: {
+                            Label("Copy as GIF", systemImage: "sparkles.rectangle.stack")
+                        }
+                    }
+                    ShareLink(item: draggable, preview: SharePreview("Sticker", image: image)) {
+                        Label("Share", systemImage: "square.and.arrow.up")
                     }
                 } preview: {
                     Group {
@@ -2517,6 +3061,7 @@ private struct StickerThumbnail: View {
                                 .scaledToFit()
                         }
                     }
+                    .allowsHitTesting(false)
                     .frame(width: 240, height: 240, alignment: .bottom)
                     .background(fiestaCard)
                 }
@@ -2531,6 +3076,7 @@ private struct StickerThumbnail: View {
                     in: RoundedRectangle(cornerRadius: 12))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
         .task(id: sticker.url) {
             if thumbnail == nil, let hit = StickerThumbnailLoader.shared.cached(sticker.url) {
                 thumbnail = hit
@@ -2555,6 +3101,16 @@ private struct StickerThumbnail: View {
             }
         }
     }
+
+    private func copySticker(gifOnly: Bool) {
+        let url = sticker.url
+        Task {
+            let ok = await StickerTransferExporter.shared.copyToPasteboard(url: url, gifOnly: gifOnly)
+            if ok {
+                onCopied(gifOnly ? "GIF copied" : "Sticker copied")
+            }
+        }
+    }
 }
 
 @MainActor
@@ -2563,7 +3119,8 @@ private final class StickerThumbnailLoader {
     private let cache = NSCache<NSURL, CGImage>()
     private let animationCache = NSCache<NSURL, UIImage>()
     private let lottieCache = NSCache<NSURL, LottieAnimation>()
-    private var pending: [URL: Task<CGImage?, Never>] = [:]
+    private var animatedFlags: [URL: Bool] = [:]
+    private var pending: [URL: Task<(CGImage?, Bool), Never>] = [:]
     private var pendingAnimations: [URL: Task<UIImage?, Never>] = [:]
     private var pendingLotties: [URL: Task<LottieAnimation?, Never>] = [:]
 
@@ -2587,10 +3144,16 @@ private final class StickerThumbnailLoader {
         lottieCache.object(forKey: url as NSURL)
     }
 
+    func cachedIsAnimated(_ url: URL) -> Bool {
+        if let flag = animatedFlags[url] { return flag }
+        return lottieCache.object(forKey: url as NSURL) != nil || animationCache.object(forKey: url as NSURL) != nil
+    }
+
     func clear() {
         cache.removeAllObjects()
         animationCache.removeAllObjects()
         lottieCache.removeAllObjects()
+        animatedFlags.removeAll()
     }
 
     func readLottie(_ url: URL) async -> LottieAnimation? {
@@ -2608,6 +3171,7 @@ private final class StickerThumbnailLoader {
         let animation = await task.value
         if let animation {
             lottieCache.setObject(animation, forKey: url as NSURL)
+            animatedFlags[url] = true
         }
         pendingLotties[url] = nil
         return animation
@@ -2615,13 +3179,15 @@ private final class StickerThumbnailLoader {
 
     func read(_ url: URL) async -> CGImage? {
         if let hit = cached(url) { return hit }
-        if let task = pending[url] { return await task.value }
-        let task = Task.detached(priority: .userInitiated) { () -> CGImage? in
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-            return Self.decode(source)
+        if let task = pending[url] { return await task.value.0 }
+        let task = Task.detached(priority: .userInitiated) { () -> (CGImage?, Bool) in
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return (nil, false) }
+            let animated = CGImageSourceGetCount(source) > 1
+            return (Self.decode(source), animated)
         }
         pending[url] = task
-        let image = await task.value
+        let (image, animated) = await task.value
+        animatedFlags[url] = animated || (animatedFlags[url] ?? false)
         if let image {
             cache.setObject(image, forKey: url as NSURL, cost: image.bytesPerRow * image.height)
         }
@@ -2642,6 +3208,7 @@ private final class StickerThumbnailLoader {
             let frames = animation.images?.count ?? 1
             let cost = Int(animation.size.width * animation.size.height) * 4 * frames
             animationCache.setObject(animation, forKey: url as NSURL, cost: max(cost, 1))
+            animatedFlags[url] = true
         }
         pendingAnimations[url] = nil
         return animation
@@ -2711,7 +3278,7 @@ private final class StickerThumbnailLoader {
         return UIImage.animatedImage(with: frames, duration: max(totalDuration, 0.1))
     }
 
-    private nonisolated static func frameDelay(_ source: CGImageSource, at index: Int) -> TimeInterval {
+    nonisolated static func frameDelay(_ source: CGImageSource, at index: Int) -> TimeInterval {
         guard let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] else {
             return 0.08
         }
