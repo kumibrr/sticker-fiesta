@@ -185,7 +185,8 @@ struct LibraryView: View {
                     .allowsHitTesting(false)
                 }
             }
-            .navigationTitle("Sticker Fiesta")
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: LibraryDestination.self) { destination in
                 switch destination {
                 case .settings:
@@ -374,18 +375,6 @@ struct LibraryView: View {
 
     private var gallerySection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if !model.collections.isEmpty {
-                HStack {
-                    Text("Your sticker packs")
-                        .font(.title3.weight(.bold))
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    Text(model.collections.count == 1 ? "1 pack" : "\(model.collections.count) packs")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
             if model.collections.isEmpty && !model.hasLoadedLibrary {
                 ProgressView("Loading saved packs…")
                     .frame(maxWidth: .infinity)
@@ -2302,7 +2291,7 @@ private struct CollectionView: View {
                         .allowsHitTesting(false)
                     }
                 }
-                .navigationTitle(collection.title)
+                .navigationTitle("")
                 .navigationBarTitleDisplayMode(.inline)
                 .task(id: collection.parts.first?.revision) {
                     if let revision = collection.parts.first?.revision, coverRevision != revision,
