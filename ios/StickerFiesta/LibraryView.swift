@@ -341,16 +341,18 @@ struct LibraryView: View {
     }
 
     private var homeWordmark: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 6) {
             Image("AppLogo")
                 .resizable()
                 .scaledToFit()
-                .frame(width: 24, height: 24)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .frame(width: 26, height: 26)
             Text("Sticker Fiesta")
                 .font(.subheadline.weight(.bold))
                 .foregroundStyle(accentInk)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
+        .fixedSize(horizontal: true, vertical: false)
         .contentShape(Rectangle())
         .onTapGesture {
             homeConfettiTrigger += 1
@@ -1142,12 +1144,6 @@ private struct StickerFiestaSettingsView: View {
             if !model.hasBundledServerURL { serverSettings }
             Section {
                 Button("Privacy policy") { showingPrivacyPolicy = true }
-            }
-            Section("Testing") {
-                Button("Simulate pending update") {
-                    model.simulatePendingUpdate()
-                }
-                .disabled(model.collections.isEmpty)
             }
         }
         .scrollContentBackground(.hidden)
