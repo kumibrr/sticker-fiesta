@@ -147,16 +147,27 @@ private struct CircularProgressArrow: View {
     let targetColor: Color
 
     var body: some View {
+        let clamped = min(max(progress, 0.04), 1)
+        let capBuffer = 10.0 / 360.0
+        let endLocation = min(1.0, capBuffer + Double(clamped))
+        let stops: [Gradient.Stop] = [
+            .init(color: sourceColor, location: 0.0),
+            .init(color: sourceColor, location: capBuffer),
+            .init(color: targetColor, location: endLocation),
+            .init(color: targetColor, location: 1.0),
+        ]
+
         ZStack {
             Circle()
                 .stroke(targetColor.opacity(0.26), lineWidth: 2.2)
             Circle()
-                .trim(from: 0, to: min(max(progress, 0.04), 1))
+                .trim(from: 0, to: clamped)
                 .stroke(
-                    LinearGradient(
-                        colors: [sourceColor, targetColor],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+                    AngularGradient(
+                        gradient: Gradient(stops: stops),
+                        center: .center,
+                        startAngle: .degrees(-10),
+                        endAngle: .degrees(350)
                     ),
                     style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
                 )
