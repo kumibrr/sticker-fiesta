@@ -328,8 +328,10 @@ struct LibraryView: View {
             .disabled(model.working)
     }
 
+    @ViewBuilder
     private var openBotButton: some View {
-        Button {
+        let telegramBlue = Color(red: 0.149, green: 0.647, blue: 0.894)
+        let button = Button {
             if let url = model.telegramBotURL {
                 openURL(url)
             } else {
@@ -341,9 +343,25 @@ struct LibraryView: View {
             }
         } label: {
             Label("Telegram Bot", systemImage: "paperplane.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(telegramBlue)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
         }
-        .buttonStyle(.bordered)
-        .tint(Color(red: 0.149, green: 0.647, blue: 0.894))
+
+        if #available(iOS 26.0, *) {
+            button
+                .buttonStyle(.glass)
+                .tint(telegramBlue)
+        } else {
+            button
+                .buttonStyle(.plain)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(telegramBlue.opacity(0.28), lineWidth: 1)
+                )
+        }
     }
 
     private func pickFile(_ provider: String) {
