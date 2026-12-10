@@ -1100,6 +1100,8 @@ private struct StickerFiestaSettingsView: View {
                 Button("Privacy policy") { showingPrivacyPolicy = true }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(fiestaCanvas)
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { serverInput = model.serverAddress }
@@ -2260,6 +2262,8 @@ private struct CollectionView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+                .background(fiestaCanvas)
                 .overlay(alignment: .topLeading) {
                     if model.working {
                         HStack(spacing: 6) {
