@@ -187,7 +187,7 @@ struct LibraryView: View {
                 }
             }
             .overlay {
-                FullScreenConfettiView(trigger: homeConfettiTrigger)
+                FullScreenConfettiView(trigger: homeConfettiTrigger, origin: .topLeftLogo)
                     .allowsHitTesting(false)
                     .ignoresSafeArea()
             }
@@ -1910,14 +1910,23 @@ private struct WhatsAppPartStatusControl: View {
     }
 }
 
+private enum ConfettiOrigin {
+    case progressBar
+    case topLeftLogo
+}
+
 private struct FullScreenConfettiView: UIViewRepresentable {
     let trigger: Int
+    var origin: ConfettiOrigin = .progressBar
 
     func makeUIView(context: Context) -> ConfettiEmitterUIView {
-        ConfettiEmitterUIView()
+        let view = ConfettiEmitterUIView()
+        view.origin = origin
+        return view
     }
 
     func updateUIView(_ uiView: ConfettiEmitterUIView, context: Context) {
+        uiView.origin = origin
         if trigger > 0 && context.coordinator.lastTrigger != trigger {
             context.coordinator.lastTrigger = trigger
             uiView.fire()
@@ -1933,6 +1942,9 @@ private struct FullScreenConfettiView: UIViewRepresentable {
 
 private final class ConfettiEmitterUIView: UIView {
     private let emitter = CAEmitterLayer()
+    var origin: ConfettiOrigin = .progressBar {
+        didSet { updateEmitterPosition() }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1948,7 +1960,16 @@ private final class ConfettiEmitterUIView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         emitter.frame = bounds
-        emitter.emitterPosition = CGPoint(x: bounds.width - 36, y: 155)
+        updateEmitterPosition()
+    }
+
+    private func updateEmitterPosition() {
+        switch origin {
+        case .progressBar:
+            emitter.emitterPosition = CGPoint(x: bounds.width - 36, y: 155)
+        case .topLeftLogo:
+            emitter.emitterPosition = CGPoint(x: 32, y: safeAreaInsets.top + 22)
+        }
     }
 
     func fire() {
@@ -1960,8 +1981,10 @@ private final class ConfettiEmitterUIView: UIView {
             UIColor(red: 0.18, green: 0.66, blue: 0.98, alpha: 1),
             UIColor(red: 1.0, green: 0.50, blue: 0.18, alpha: 1),
         ]
-        // Aim up-left toward the center of the screen with randomized spread and sizes
-        let baseAngle = -2.0 * CGFloat.pi / 3.0
+        let baseAngle: CGFloat = switch origin {
+        case .progressBar: -2.0 * CGFloat.pi / 3.0
+        case .topLeftLogo: CGFloat.pi / 4.0
+        }
         emitter.emitterCells = colors.enumerated().map { idx, color in
             let cell = CAEmitterCell()
             cell.birthRate = 26
