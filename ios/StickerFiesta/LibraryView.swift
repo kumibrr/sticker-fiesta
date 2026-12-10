@@ -637,21 +637,23 @@ private struct PackGridTile: View {
         Button(action: onTap) {
             VStack(spacing: 6) {
                 ZStack(alignment: .topTrailing) {
-                    ZStack {
+                    ZStack(alignment: .bottom) {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .fill(fiestaPastelWash(for: collection.id))
                         if let cover, coverRevision == collection.parts.first?.revision {
                             Image(decorative: cover, scale: 1)
                                 .resizable()
                                 .scaledToFit()
-                                .padding(12)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         } else {
                             Image(systemName: "sparkles.rectangle.stack")
                                 .font(.title2)
                                 .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     }
                     .aspectRatio(1, contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
