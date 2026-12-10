@@ -2680,54 +2680,55 @@ private struct StickerPreviewSheet: View {
         stickers[min(max(currentIndex, 0), stickers.count - 1)]
     }
 
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 16) {
-                TabView(selection: $currentIndex) {
-                    ForEach(stickers.indices, id: \.self) { index in
-                        ExpandedStickerPage(sticker: stickers[index])
-                            .tag(index)
-                    }
+    private func copyCurrentSticker() {
+        guard !isCopying else { return }
+        isCopying = true
+        let url = currentSticker.url
+        Task {
+            let ok = await StickerTransferExporter.shared.copyToPasteboard(url: url, gifOnly: false)
+            isCopying = false
+            if ok {
+                copyFeedbackTrigger += 1
+                copiedResetTask?.cancel()
+                copiedKind = "sticker"
+                copiedResetTask = Task {
+                    try? await Task.sleep(for: .seconds(1.6))
+                    guard !Task.isCancelled else { return }
+                    copiedKind = nil
                 }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-
-                ExpandedStickerActionBar(
-                    sticker: currentSticker,
-                    copiedKind: copiedKind,
-                    isCopying: isCopying,
-                    onCopy: { gifOnly in
-                        guard !isCopying else { return }
-                        isCopying = true
-                        let url = currentSticker.url
-                        Task {
-                            let ok = await StickerTransferExporter.shared.copyToPasteboard(url: url, gifOnly: gifOnly)
-                            isCopying = false
-                            if ok {
-                                copyFeedbackTrigger += 1
-                                copiedResetTask?.cancel()
-                                copiedKind = gifOnly ? "gif" : "sticker"
-                                copiedResetTask = Task {
-                                    try? await Task.sleep(for: .seconds(1.6))
-                                    guard !Task.isCancelled else { return }
-                                    copiedKind = nil
-                                }
-                            }
-                        }
-                    }
-                )
-                .id(currentSticker.url)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 16)
             }
+        }
+    }
+
+    var body: some View {
+        let sticker = currentSticker
+        let isAnimated = StickerThumbnailLoader.shared.cachedIsAnimated(sticker.url)
+        let draggable = DraggableSticker(url: sticker.url, isAnimated: isAnimated)
+        NavigationStack {
+            TabView(selection: $currentIndex) {
+                ForEach(stickers.indices, id: \.self) { index in
+                    ExpandedStickerPage(sticker: stickers[index])
+                        .tag(index)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
             .background(fiestaCanvas.ignoresSafeArea())
             .navigationTitle("\(currentIndex + 1) of \(stickers.count)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Text(packTitle)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    ShareLink(item: draggable, preview: SharePreview("Sticker")) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .accessibilityLabel("Share sticker")
+
+                    Button {
+                        copyCurrentSticker()
+                    } label: {
+                        Image(systemName: copiedKind == "sticker" ? "checkmark" : "doc.on.doc")
+                    }
+                    .disabled(isCopying)
+                    .accessibilityLabel(copiedKind == "sticker" ? "Copied" : "Copy sticker")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
@@ -2782,7 +2783,6 @@ private struct ExpandedStickerPage: View {
                     }
                     .allowsHitTesting(false)
                     .frame(width: 260, height: 260, alignment: .bottom)
-                    .padding(16)
                     .background(fiestaCard, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                     .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -2804,10 +2804,6 @@ private struct ExpandedStickerPage: View {
                 Text(sticker.emojis.joined(separator: " "))
                     .font(.title3)
             }
-
-            Text("Hold and drag to drop into another app")
-                .font(.caption)
-                .foregroundStyle(.secondary)
             Spacer(minLength: 4)
         }
         .padding(.horizontal)
