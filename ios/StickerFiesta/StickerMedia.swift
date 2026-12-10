@@ -4,6 +4,7 @@ import Foundation
 import ImageIO
 import Lottie
 import QuartzCore
+import UIKit
 import UniformTypeIdentifiers
 import StickerFiestaCore
 
@@ -182,39 +183,38 @@ struct StickerMedia: StickerProcessor {
 
         let duration = Int(milliseconds.rounded())
         let frameCount = max(2, Int((milliseconds * Double(Self.vectorRenderRate) / 1_000).rounded()))
-        let layer = LottieAnimationLayer(
+        let side = CGFloat(Self.stickerSize)
+        let canvasSize = CGSize(width: side, height: side)
+        let view = LottieAnimationView(
             animation: animation,
             imageProvider: VectorImages(),
             configuration: LottieConfiguration(renderingEngine: .mainThread)
         )
-        layer.anchorPoint = .zero
-        layer.position = .zero
-        layer.bounds = CGRect(origin: .zero, size: bounds.size)
-        layer.contentsScale = 1
-        layer.layoutIfNeeded()
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.contentMode = .scaleAspectFit
+        view.frame = CGRect(origin: .zero, size: canvasSize)
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
 
-        let side = CGFloat(Self.stickerSize)
-        let scale = side / max(bounds.width, bounds.height)
-        let x = (side - bounds.width * scale) / 2
-        let y = (side - bounds.height * scale) / 2
-        let context = try canvas(size: Self.stickerSize)
-        let canvasRect = CGRect(x: 0, y: 0, width: Self.stickerSize, height: Self.stickerSize)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: canvasSize, format: format)
+
         for frame in 0 ..< frameCount {
             try Task.checkCancellation()
             let picture = try autoreleasepool {
-                context.saveGState()
-                defer { context.restoreGState() }
-                context.clear(canvasRect)
-                // Core Animation draws with its origin in the upper left on iOS.
-                context.translateBy(x: x, y: side - y)
-                context.scaleBy(x: scale, y: -scale)
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                layer.currentProgress = CGFloat(frame) / CGFloat(frameCount)
-                layer.forceDisplayUpdate()
-                layer.render(in: context)
+                view.currentProgress = CGFloat(frame) / CGFloat(frameCount)
+                view.forceDisplayUpdate()
                 CATransaction.commit()
-                guard let picture = context.makeImage() else { throw MediaError.invalidVector }
+
+                let rendered = renderer.image { ctx in
+                    view.layer.render(in: ctx.cgContext)
+                }
+                guard let picture = rendered.cgImage else { throw MediaError.invalidVector }
                 return picture
             }
             let file = folder.appendingPathComponent(String(format: "frame-%04d.png", frame))
