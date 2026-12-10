@@ -2189,6 +2189,8 @@ private struct CollectionView: View {
                                 showingSend = true
                             } label: {
                                 Label("Send to…", systemImage: "paperplane.fill")
+                                    .foregroundStyle(model.working ? Color.secondary : accentInk)
+                                    .opacity(model.working ? 0.45 : 1)
                             }
                             .disabled(model.working)
 
@@ -2226,26 +2228,36 @@ private struct CollectionView: View {
 
                     Section {
                         if !collection.isFileImport {
-                            Button("Sync now", systemImage: "arrow.clockwise") {
+                            let syncDisabled = model.working || !model.connected
+                            Button {
                                 Task { await model.sync(collection.id) }
+                            } label: {
+                                Label("Sync now", systemImage: "arrow.clockwise")
+                                    .foregroundStyle(syncDisabled ? Color.secondary : accentInk)
+                                    .opacity(syncDisabled ? 0.45 : 1)
                             }
-                            .disabled(model.working || !model.connected)
+                            .disabled(syncDisabled)
 
-                            Button("Recreate sticker pack", systemImage: "arrow.triangle.2.circlepath") {
+                            Button {
                                 Task {
                                     await model.recreate(collection.id)
                                     StickerThumbnailLoader.shared.clear()
                                 }
+                            } label: {
+                                Label("Recreate sticker pack", systemImage: "arrow.triangle.2.circlepath")
+                                    .foregroundStyle(syncDisabled ? Color.secondary : accentInk)
+                                    .opacity(syncDisabled ? 0.45 : 1)
                             }
-                            .disabled(model.working || !model.connected)
+                            .disabled(syncDisabled)
                         }
                         Button(role: .destructive) {
                             confirmingRemoval = true
                         } label: {
                             Label(collection.isFileImport ? "Remove pack" : "Stop tracking", systemImage: "trash")
-                                .foregroundStyle(.red)
+                                .foregroundStyle(model.working ? Color.secondary : Color.red)
+                                .opacity(model.working ? 0.45 : 1)
                         }
-                        .tint(.red)
+                        .tint(model.working ? .secondary : .red)
                         .disabled(model.working)
                     }
                 }
