@@ -1732,6 +1732,7 @@ private struct WhatsAppPartsSection: View {
 
     @ObservedObject var model: LibraryModel
     let collection: StickerCollection
+    @Environment(\.openURL) private var openURL
 
     private var isMultipart: Bool { collection.parts.count > 1 }
 
@@ -1755,6 +1756,25 @@ private struct WhatsAppPartsSection: View {
     var body: some View {
         let partRanges = collection.whatsAppPartRanges
         Section {
+            if collection.retiredParts || collection.needsWhatsAppRevisionReview {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(accentInk)
+                    Text("If WhatsApp kept an older copy, delete it in WhatsApp → Stickers → My Stickers.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    if let url = URL(string: "whatsapp://") {
+                        Button("Open") {
+                            openURL(url)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
             if isMultipart {
                 let added = collection.confirmedStickerCount
                 let total = max(1, collection.stickerCount)
