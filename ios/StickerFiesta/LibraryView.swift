@@ -35,6 +35,41 @@ private let fiestaTile = Color(uiColor: UIColor { traits in
     return UIColor(red: 0.980, green: 0.953, blue: 0.890, alpha: 1) // #FAF3E3
 })
 
+private let fiestaPomPomPink = Color(uiColor: UIColor { traits in
+    if traits.userInterfaceStyle == .dark {
+        return UIColor(red: 1.000, green: 0.420, blue: 0.651, alpha: 1) // #FF6BA6
+    }
+    return UIColor(red: 1.000, green: 0.369, blue: 0.612, alpha: 1) // #FF5E9C
+})
+
+private func fiestaPastelWash(for key: String) -> Color {
+    let hash = key.unicodeScalars.reduce(5381) { (($0 << 5) &+ $0) &+ Int($1.value) }
+    let index = abs(hash) % 6
+    return Color(uiColor: UIColor { traits in
+        let isDark = traits.userInterfaceStyle == .dark
+        switch index {
+        case 0: // Warm Butter / Amber Jewel
+            return isDark ? UIColor(red: 0.227, green: 0.184, blue: 0.110, alpha: 1)
+                          : UIColor(red: 0.996, green: 0.953, blue: 0.780, alpha: 1)
+        case 1: // Soft Lavender / Royal Plum
+            return isDark ? UIColor(red: 0.176, green: 0.133, blue: 0.239, alpha: 1)
+                          : UIColor(red: 0.929, green: 0.914, blue: 0.996, alpha: 1)
+        case 2: // Pom-Pom Blush / Berry Wine
+            return isDark ? UIColor(red: 0.239, green: 0.129, blue: 0.192, alpha: 1)
+                          : UIColor(red: 0.988, green: 0.906, blue: 0.953, alpha: 1)
+        case 3: // Mint Pop / Deep Emerald
+            return isDark ? UIColor(red: 0.114, green: 0.204, blue: 0.157, alpha: 1)
+                          : UIColor(red: 0.863, green: 0.988, blue: 0.906, alpha: 1)
+        case 4: // Sky Confetti / Deep Cobalt
+            return isDark ? UIColor(red: 0.110, green: 0.184, blue: 0.239, alpha: 1)
+                          : UIColor(red: 0.878, green: 0.949, blue: 0.996, alpha: 1)
+        default: // Tangerine Fizz / Warm Copper
+            return isDark ? UIColor(red: 0.239, green: 0.161, blue: 0.110, alpha: 1)
+                          : UIColor(red: 1.000, green: 0.929, blue: 0.835, alpha: 1)
+        }
+    })
+}
+
 private struct ExportDestination: Identifiable {
     let id: String
     let label: String
@@ -172,6 +207,7 @@ struct LibraryView: View {
                 }
             }
         }
+        .fontDesign(.rounded)
         .onChange(of: model.hasLoadedLibrary ? incomingURL : nil, initial: true) { _, pendingURL in
             guard let url = pendingURL else { return }
             incomingURL = nil
@@ -617,7 +653,7 @@ private struct PackGridTile: View {
                 ZStack(alignment: .topTrailing) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(fiestaCard)
+                            .fill(fiestaPastelWash(for: collection.id))
                         if let cover, coverRevision == collection.parts.first?.revision {
                             Image(decorative: cover, scale: 1)
                                 .resizable()
@@ -641,7 +677,7 @@ private struct PackGridTile: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(accentInk, in: Capsule())
+                            .background(fiestaPomPomPink, in: Capsule())
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                             .padding(6)
                     }
@@ -2035,6 +2071,7 @@ private struct PackProviderDetailView: View {
                         .allowsHitTesting(false)
                         .ignoresSafeArea()
                 }
+                .sensoryFeedback(.success, trigger: confettiTrigger)
                 .onChange(of: isWhatsAppComplete) { wasComplete, isNowComplete in
                     if !wasComplete && isNowComplete {
                         confettiTrigger += 1
@@ -2069,7 +2106,7 @@ private struct CollectionView: View {
                             HStack(alignment: .center, spacing: 14) {
                                 ZStack {
                                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                        .fill(fiestaTile)
+                                        .fill(fiestaPastelWash(for: collection.id))
                                         .frame(width: 78, height: 78)
                                     if let revision = collection.parts.first?.revision,
                                        let image = (coverRevision == revision ? coverImage : nil)
