@@ -145,6 +145,14 @@ final class LibraryModel: ObservableObject {
         UserDefaults.standard.set(Array(updatedCollectionIDs), forKey: "stickerFiestaUpdatedPacks")
     }
 
+    func simulatePendingUpdate() {
+        guard let target = collections.first(where: { !updatedCollectionIDs.contains($0.id) }) ?? collections.first else {
+            return
+        }
+        markPacksUpdated([target.id])
+        notice = "Simulated pending update on \(target.title)."
+    }
+
     func syncBotPacks() async {
         guard connected, !working,
               let session = try? AppRuntime.activeSession(),

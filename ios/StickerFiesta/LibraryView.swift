@@ -1125,6 +1125,12 @@ private struct StickerFiestaSettingsView: View {
             Section {
                 Button("Privacy policy") { showingPrivacyPolicy = true }
             }
+            Section("Testing") {
+                Button("Simulate pending update") {
+                    model.simulatePendingUpdate()
+                }
+                .disabled(model.collections.isEmpty)
+            }
         }
         .scrollContentBackground(.hidden)
         .background(fiestaCanvas)
