@@ -2092,23 +2092,25 @@ private struct CollectionView: View {
                     Section {
                         VStack(alignment: .leading, spacing: 14) {
                             HStack(alignment: .center, spacing: 14) {
-                                ZStack {
+                                ZStack(alignment: .bottom) {
                                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                                         .fill(fiestaPastelWash(for: collection.id))
-                                        .frame(width: 78, height: 78)
                                     if let revision = collection.parts.first?.revision,
                                        let image = (coverRevision == revision ? coverImage : nil)
                                         ?? PackCoverCache.shared.cached(for: collection.id, revision: revision) {
                                         Image(decorative: image, scale: 1)
                                             .resizable()
                                             .scaledToFit()
-                                            .frame(width: 64, height: 64)
+                                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                                     } else {
                                         Image(systemName: "sparkles.rectangle.stack")
                                             .font(.title2)
                                             .foregroundStyle(.secondary)
+                                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                                     }
                                 }
+                                .frame(width: 78, height: 78)
+                                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(collection.title)
                                         .font(.title2.weight(.bold))
@@ -2475,7 +2477,7 @@ private struct StickerThumbnail: View {
                             .scaledToFit()
                     }
                 }
-                .padding(8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .draggable(image)
                 .contextMenu {
                     Button {
@@ -2495,8 +2497,7 @@ private struct StickerThumbnail: View {
                                 .scaledToFit()
                         }
                     }
-                    .frame(width: 240, height: 240)
-                    .padding(20)
+                    .frame(width: 240, height: 240, alignment: .bottom)
                     .background(fiestaCard)
                 }
             } else {
@@ -2508,6 +2509,7 @@ private struct StickerThumbnail: View {
         .frame(maxWidth: .infinity)
         .background(fiestaCard,
                     in: RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityElement(children: .ignore)
         .task(id: sticker.url) {
             if thumbnail == nil, let hit = StickerThumbnailLoader.shared.cached(sticker.url) {
@@ -2730,6 +2732,7 @@ private struct PackRow: View {
                         Image(decorative: cover, scale: 1)
                             .resizable()
                             .scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     } else {
                         Image(systemName: part.animated ? "play.square" : "square.stack")
                             .foregroundStyle(accentInk)
@@ -2737,6 +2740,7 @@ private struct PackRow: View {
                 }
                 .frame(width: 44, height: 44)
                 .background(fiestaTile, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
