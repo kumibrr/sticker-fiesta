@@ -209,14 +209,15 @@ struct LibraryView: View {
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Text("Sticker Fiesta")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(accentInk)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            homeConfettiTrigger += 1
-                        }
+                if #available(iOS 26.0, *) {
+                    ToolbarItem(placement: .topBarLeading) {
+                        homeWordmark
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .topBarLeading) {
+                        homeWordmark
+                    }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Menu {
@@ -336,6 +337,23 @@ struct LibraryView: View {
             if let id = await model.importWhatsAppLink(reference) {
                 navigationPath = [.collection(id)]
             }
+        }
+    }
+
+    private var homeWordmark: some View {
+        HStack(spacing: 7) {
+            Image("AppLogo")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 24, height: 24)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            Text("Sticker Fiesta")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(accentInk)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            homeConfettiTrigger += 1
         }
     }
 
