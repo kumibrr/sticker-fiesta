@@ -1,5 +1,6 @@
 import CoreTransferable
 import ImageIO
+import Lottie
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -2379,6 +2380,40 @@ private struct StickerGallery: View {
 }
 
 @MainActor
+private struct LottieStickerView: UIViewRepresentable {
+    let animation: LottieAnimation
+
+    func makeUIView(context: Context) -> LottieAnimationView {
+        let view = LottieAnimationView(animation: animation)
+        view.contentMode = .scaleAspectFit
+        view.loopMode = .loop
+        view.backgroundBehavior = .pauseAndRestore
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        view.setContentHuggingPriority(.defaultLow, for: .vertical)
+        view.play()
+        return view
+    }
+
+    func updateUIView(_ uiView: LottieAnimationView, context: Context) {
+        if uiView.animation !== animation {
+            uiView.animation = animation
+            uiView.play()
+        } else if !uiView.isAnimationPlaying {
+            uiView.play()
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: LottieAnimationView, context: Context) -> CGSize? {
+        CGSize(
+            width: proposal.width ?? 88,
+            height: proposal.height ?? 88
+        )
+    }
+}
+
+@MainActor
 private struct AnimatedStickerImageView: UIViewRepresentable {
     let image: UIImage
 
@@ -2413,11 +2448,13 @@ private struct StickerThumbnail: View {
     let sticker: StickerSource
     @State private var thumbnail: CGImage?
     @State private var animatedImage: UIImage?
+    @State private var lottieAnimation: LottieAnimation?
 
     init(sticker: StickerSource) {
         self.sticker = sticker
         _thumbnail = State(initialValue: StickerThumbnailLoader.shared.cached(sticker.url))
         _animatedImage = State(initialValue: StickerThumbnailLoader.shared.cachedAnimation(sticker.url))
+        _lottieAnimation = State(initialValue: StickerThumbnailLoader.shared.cachedLottie(sticker.url))
     }
 
     var body: some View {
@@ -2425,7 +2462,9 @@ private struct StickerThumbnail: View {
             if let thumbnail {
                 let image = Image(decorative: thumbnail, scale: 1, orientation: .up)
                 Group {
-                    if let animatedImage {
+                    if let lottieAnimation {
+                        LottieStickerView(animation: lottieAnimation)
+                    } else if let animatedImage {
                         AnimatedStickerImageView(image: animatedImage)
                     } else {
                         image
@@ -2443,7 +2482,9 @@ private struct StickerThumbnail: View {
                     }
                 } preview: {
                     Group {
-                        if let animatedImage {
+                        if let lottieAnimation {
+                            LottieStickerView(animation: lottieAnimation)
+                        } else if let animatedImage {
                             AnimatedStickerImageView(image: animatedImage)
                         } else {
                             image
@@ -2473,6 +2514,14 @@ private struct StickerThumbnail: View {
                 let image = await StickerThumbnailLoader.shared.read(sticker.url)
                 if !Task.isCancelled { thumbnail = image }
             }
+            if lottieAnimation == nil {
+                if let hit = StickerThumbnailLoader.shared.cachedLottie(sticker.url) {
+                    lottieAnimation = hit
+                } else if let loaded = await StickerThumbnailLoader.shared.readLottie(sticker.url), !Task.isCancelled {
+                    lottieAnimation = loaded
+                }
+            }
+            guard lottieAnimation == nil else { return }
             if animatedImage == nil, let hit = StickerThumbnailLoader.shared.cachedAnimation(sticker.url) {
                 animatedImage = hit
             } else if animatedImage == nil {
@@ -2488,14 +2537,17 @@ private final class StickerThumbnailLoader {
     static let shared = StickerThumbnailLoader()
     private let cache = NSCache<NSURL, CGImage>()
     private let animationCache = NSCache<NSURL, UIImage>()
+    private let lottieCache = NSCache<NSURL, LottieAnimation>()
     private var pending: [URL: Task<CGImage?, Never>] = [:]
     private var pendingAnimations: [URL: Task<UIImage?, Never>] = [:]
+    private var pendingLotties: [URL: Task<LottieAnimation?, Never>] = [:]
 
     private init() {
         cache.countLimit = 400
         cache.totalCostLimit = 48 * 1024 * 1024
         animationCache.countLimit = 80
         animationCache.totalCostLimit = 48 * 1024 * 1024
+        lottieCache.countLimit = 120
     }
 
     func cached(_ url: URL) -> CGImage? {
@@ -2506,9 +2558,34 @@ private final class StickerThumbnailLoader {
         animationCache.object(forKey: url as NSURL)
     }
 
+    func cachedLottie(_ url: URL) -> LottieAnimation? {
+        lottieCache.object(forKey: url as NSURL)
+    }
+
     func clear() {
         cache.removeAllObjects()
         animationCache.removeAllObjects()
+        lottieCache.removeAllObjects()
+    }
+
+    func readLottie(_ url: URL) async -> LottieAnimation? {
+        if let hit = cachedLottie(url) { return hit }
+        if let task = pendingLotties[url] { return await task.value }
+        let tgsURL = url.deletingPathExtension().appendingPathExtension("tgs")
+        let task = Task.detached(priority: .utility) { () -> LottieAnimation? in
+            guard FileManager.default.fileExists(atPath: tgsURL.path),
+                  let raw = try? Data(contentsOf: tgsURL) else { return nil }
+            let json = raw.starts(with: [0x1f, 0x8b]) ? StickerFiestaNativeMedia.inflateStickerGzip(raw) : raw
+            guard let json else { return nil }
+            return try? JSONDecoder().decode(LottieAnimation.self, from: json)
+        }
+        pendingLotties[url] = task
+        let animation = await task.value
+        if let animation {
+            lottieCache.setObject(animation, forKey: url as NSURL)
+        }
+        pendingLotties[url] = nil
+        return animation
     }
 
     func read(_ url: URL) async -> CGImage? {

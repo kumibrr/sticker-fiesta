@@ -836,14 +836,21 @@ public actor StickerLibrary {
         let file = assets.appendingPathComponent(asset)
         let limit = animated ? 500_000 : 100_000
         let cachedSize = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize
-        if !(1...limit).contains(cachedSize ?? 0) {
+        let tgsFile = sticker.format == .tgs ? file.deletingPathExtension().appendingPathExtension("tgs") : nil
+        let needsTGS = tgsFile.map { !FileManager.default.fileExists(atPath: $0.path) } ?? false
+        if !(1...limit).contains(cachedSize ?? 0) || needsTGS {
             let input = try await feed.fetchSticker(sticker)
-            let bytes = try await processor.convert(input, format: sticker.format, animated: animated)
-            guard (1...limit).contains(bytes.count) else {
-                throw StickerFiestaError.failure("A converted sticker exceeds WhatsApp’s size limit.")
+            if let tgsFile {
+                try? input.write(to: tgsFile, options: .atomic)
             }
-            try Task.checkCancellation()
-            try bytes.write(to: file, options: .atomic)
+            if !(1...limit).contains(cachedSize ?? 0) {
+                let bytes = try await processor.convert(input, format: sticker.format, animated: animated)
+                guard (1...limit).contains(bytes.count) else {
+                    throw StickerFiestaError.failure("A converted sticker exceeds WhatsApp’s size limit.")
+                }
+                try Task.checkCancellation()
+                try bytes.write(to: file, options: .atomic)
+            }
         }
     }
 
