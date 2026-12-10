@@ -2254,11 +2254,9 @@ private struct CollectionView: View {
                             confirmingRemoval = true
                         } label: {
                             Label(collection.isFileImport ? "Remove pack" : "Stop tracking", systemImage: "trash")
-                                .foregroundStyle(model.working ? Color.secondary : Color.red)
-                                .opacity(model.working ? 0.45 : 1)
+                                .foregroundStyle(.red)
                         }
-                        .tint(model.working ? .secondary : .red)
-                        .disabled(model.working)
+                        .tint(.red)
                     }
                 }
                 .listStyle(.insetGrouped)
