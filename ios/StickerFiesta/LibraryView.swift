@@ -140,6 +140,7 @@ struct LibraryView: View {
     @State private var pendingImportProvider = "files"
     @State private var addPackAction: AddPackAction?
     @State private var sendingCollection: StickerCollection?
+    @State private var homeConfettiTrigger = 0
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
@@ -185,6 +186,12 @@ struct LibraryView: View {
                     .allowsHitTesting(false)
                 }
             }
+            .overlay {
+                FullScreenConfettiView(trigger: homeConfettiTrigger)
+                    .allowsHitTesting(false)
+                    .ignoresSafeArea()
+            }
+            .sensoryFeedback(.success, trigger: homeConfettiTrigger)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: LibraryDestination.self) { destination in
@@ -202,6 +209,16 @@ struct LibraryView: View {
                 }
             }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        homeConfettiTrigger += 1
+                    } label: {
+                        Text("Sticker Fiesta")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(accentInk)
+                    }
+                    .buttonStyle(.plain)
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Menu {
                         Button {
