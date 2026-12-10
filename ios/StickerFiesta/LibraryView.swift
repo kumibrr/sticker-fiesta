@@ -199,7 +199,23 @@ struct LibraryView: View {
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Menu {
+                        Button {
+                            showingProviders = true
+                        } label: {
+                            Label("Add from a link", systemImage: "link")
+                        }
+                        Button {
+                            pickFile("files")
+                        } label: {
+                            Label("Import file", systemImage: "doc")
+                        }
+                    } label: {
+                        Label("Add pack", systemImage: "plus")
+                    }
+                    .disabled(model.working)
+
                     NavigationLink(value: LibraryDestination.settings) {
                         Label("Settings", systemImage: "gearshape")
                     }
@@ -305,22 +321,9 @@ struct LibraryView: View {
     }
 
     private var importActions: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
-                addPackButton
-                importFileButton
-                openBotButton
-            }
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    addPackButton
-                    importFileButton
-                }
-                openBotButton
-            }
-        }
-        .controlSize(.large)
-        .disabled(model.working)
+        openBotButton
+            .controlSize(.large)
+            .disabled(model.working)
     }
 
     private var openBotButton: some View {
@@ -339,25 +342,6 @@ struct LibraryView: View {
         }
         .buttonStyle(.bordered)
         .tint(Color(red: 0.149, green: 0.647, blue: 0.894))
-    }
-
-    private var addPackButton: some View {
-        Button {
-            showingProviders = true
-        } label: {
-            Label("Add from a link", systemImage: "link")
-        }
-        .buttonStyle(.borderedProminent)
-    }
-
-    private var importFileButton: some View {
-        Button {
-            pickFile("files")
-        } label: {
-            Label("Import file", systemImage: "doc")
-        }
-        .buttonStyle(.bordered)
-        .tint(accentInk)
     }
 
     private func pickFile(_ provider: String) {
