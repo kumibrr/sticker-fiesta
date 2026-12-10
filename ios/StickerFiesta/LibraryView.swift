@@ -210,14 +210,13 @@ struct LibraryView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        homeConfettiTrigger += 1
-                    } label: {
-                        Text("Sticker Fiesta")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(accentInk)
-                    }
-                    .buttonStyle(.plain)
+                    Text("Sticker Fiesta")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(accentInk)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            homeConfettiTrigger += 1
+                        }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Menu {
