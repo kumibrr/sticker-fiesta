@@ -187,6 +187,8 @@ struct StickerMedia: StickerProcessor {
             imageProvider: VectorImages(),
             configuration: LottieConfiguration(renderingEngine: .mainThread)
         )
+        layer.bounds = CGRect(origin: .zero, size: bounds.size)
+        layer.contentsScale = 1
         layer.layoutIfNeeded()
 
         let side = CGFloat(Self.stickerSize)

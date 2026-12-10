@@ -2367,6 +2367,8 @@ private struct AnimatedStickerImageView: UIViewRepresentable {
         view.clipsToBounds = true
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        view.setContentHuggingPriority(.defaultLow, for: .vertical)
         view.image = image
         return view
     }
@@ -2375,6 +2377,13 @@ private struct AnimatedStickerImageView: UIViewRepresentable {
         if uiView.image !== image {
             uiView.image = image
         }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIImageView, context: Context) -> CGSize? {
+        CGSize(
+            width: proposal.width ?? 88,
+            height: proposal.height ?? 88
+        )
     }
 }
 
