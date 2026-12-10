@@ -1,4 +1,5 @@
 import CoreTransferable
+import FFmpegKitVideo
 import ImageIO
 import Lottie
 import SwiftUI
