@@ -1482,7 +1482,7 @@ private struct FileExportList: View {
         .navigationTitle("Export a file")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: model.serverAddress) { await loadConversionOptions() }
-        .fileExporter(isPresented: $showingBackupExporter, document: backup, contentType: stickerFiestaPackType,
+        .fileExporter(isPresented: $showingBackupExporter, document: backup, contentTypes: [stickerFiestaPackType],
                       defaultFilename: backup?.filename) { completion in
             switch completion {
             case .success(let url):
