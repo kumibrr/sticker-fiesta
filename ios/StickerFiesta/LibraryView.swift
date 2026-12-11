@@ -2300,9 +2300,14 @@ private struct CollectionView: View {
                             NavigationLink {
                                 FileExportList(model: model, collectionID: collection.id)
                             } label: {
-                                Label("Export a file", systemImage: "square.and.arrow.up")
-                                    .foregroundStyle(model.working ? Color.secondary : .primary)
-                                    .opacity(model.working ? 0.45 : 1)
+                                Label {
+                                    Text("Export a file")
+                                        .foregroundStyle(model.working ? Color.secondary : .primary)
+                                } icon: {
+                                    Image(systemName: "square.and.arrow.up")
+                                        .foregroundStyle(model.working ? Color.secondary : accentInk)
+                                }
+                                .opacity(model.working ? 0.45 : 1)
                             }
                             .disabled(model.working)
                         } header: {
