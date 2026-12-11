@@ -1399,13 +1399,23 @@ private struct PublishDestinationList: View {
     }
 }
 
-private struct OfflinePackExport: Transferable {
-    let file: StickerExportFile
+private struct OfflinePackDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [stickerFiestaPackType, .json] }
+    let data: Data
+    let filename: String
 
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(exportedContentType: stickerFiestaPackType, shouldAllowToOpenInPlace: false) { backup in
-            SentTransferredFile(backup.file.url)
-        }
+    init(file: StickerExportFile) throws {
+        self.data = try Data(contentsOf: file.url)
+        self.filename = file.url.deletingPathExtension().lastPathComponent
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        self.data = configuration.file.regularFileContents ?? Data()
+        self.filename = "StickerPack"
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }
 
@@ -1422,7 +1432,7 @@ private struct FileExportList: View {
     @State private var conversionOptions: ConversionOptions = .loading
     @State private var result: SendPackResult?
     @State private var provider = ""
-    @State private var backup: OfflinePackExport?
+    @State private var backup: OfflinePackDocument?
     @State private var showingBackupExporter = false
     @State private var savedBackupName: String?
 
@@ -1472,8 +1482,8 @@ private struct FileExportList: View {
         .navigationTitle("Export a file")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: model.serverAddress) { await loadConversionOptions() }
-        .fileExporter(isPresented: $showingBackupExporter, item: backup, contentTypes: [stickerFiestaPackType],
-                      defaultFilename: backup?.file.url.deletingPathExtension().lastPathComponent) { completion in
+        .fileExporter(isPresented: $showingBackupExporter, document: backup, contentType: stickerFiestaPackType,
+                      defaultFilename: backup?.filename) { completion in
             switch completion {
             case .success(let url):
                 savedBackupName = url.lastPathComponent
@@ -1559,8 +1569,12 @@ private struct FileExportList: View {
         savedBackupName = nil
         Task {
             if let file = await model.prepareBackup(collectionID: collectionID) {
-                backup = OfflinePackExport(file: file)
-                showingBackupExporter = true
+                do {
+                    backup = try OfflinePackDocument(file: file)
+                    showingBackupExporter = true
+                } catch {
+                    model.errorMessage = error.localizedDescription
+                }
             }
         }
     }
@@ -2282,15 +2296,6 @@ private struct CollectionView: View {
                                     }
                                 }
                             }
-
-                            NavigationLink {
-                                PublishDestinationList(model: model, collectionID: collection.id)
-                            } label: {
-                                Label("Publish to a provider", systemImage: "paperplane.fill")
-                                    .foregroundStyle(model.working ? Color.secondary : .primary)
-                                    .opacity(model.working ? 0.45 : 1)
-                            }
-                            .disabled(model.working)
 
                             NavigationLink {
                                 FileExportList(model: model, collectionID: collection.id)
