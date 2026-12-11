@@ -2168,7 +2168,6 @@ private struct CollectionView: View {
     let id: String
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingRemoval = false
-    @State private var showingSend = false
     @State private var coverImage: CGImage?
     @State private var coverRevision: UUID?
 
@@ -2256,15 +2255,6 @@ private struct CollectionView: View {
 
                     if !collection.parts.isEmpty {
                         Section {
-                            Button {
-                                showingSend = true
-                            } label: {
-                                Label("Send to…", systemImage: "paperplane.fill")
-                                    .foregroundStyle(model.working ? Color.secondary : accentInk)
-                                    .opacity(model.working ? 0.45 : 1)
-                            }
-                            .disabled(model.working)
-
                             NavigationLink(value: LibraryDestination.providerDetail(id, "whatsapp")) {
                                 HStack(spacing: 12) {
                                     SourceAppBadge(provider: "WhatsApp")
@@ -2292,8 +2282,26 @@ private struct CollectionView: View {
                                     }
                                 }
                             }
+
+                            NavigationLink {
+                                PublishDestinationList(model: model, collectionID: collection.id)
+                            } label: {
+                                Label("Publish to a provider", systemImage: "paperplane.fill")
+                                    .foregroundStyle(model.working ? Color.secondary : .primary)
+                                    .opacity(model.working ? 0.45 : 1)
+                            }
+                            .disabled(model.working)
+
+                            NavigationLink {
+                                FileExportList(model: model, collectionID: collection.id)
+                            } label: {
+                                Label("Export a file", systemImage: "square.and.arrow.up")
+                                    .foregroundStyle(model.working ? Color.secondary : .primary)
+                                    .opacity(model.working ? 0.45 : 1)
+                            }
+                            .disabled(model.working)
                         } header: {
-                            Text("Providers")
+                            Text("Send to")
                         }
                     }
 
@@ -2363,9 +2371,6 @@ private struct CollectionView: View {
                     if let sources = try? await model.stickerSources(in: collection.id), !Task.isCancelled {
                         StickerThumbnailLoader.shared.prewarm(urls: sources.map(\.url), limit: 24)
                     }
-                }
-                .sheet(isPresented: $showingSend) {
-                    SendToProviderSheet(model: model, collection: collection)
                 }
                 .confirmationDialog(
                     collection.isFileImport ? "Remove \(collection.title)?" : "Stop tracking \(collection.title)?",
