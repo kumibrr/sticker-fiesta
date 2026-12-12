@@ -9,39 +9,12 @@ import WebKit
 import StickerFiestaCore
 
 private let stickerFiestaPackType = UTType(exportedAs: "dev.stickerfiesta.stickers.pack", conformingTo: .json)
-private let accentInk = Color(uiColor: UIColor { traits in
-    if traits.userInterfaceStyle == .dark {
-        return UIColor(red: 0.824, green: 0.702, blue: 1.000, alpha: 1)
-    }
-    return UIColor(red: 0.478, green: 0.180, blue: 0.902, alpha: 1)
-})
-
-private let fiestaCanvas = Color(uiColor: UIColor { traits in
-    if traits.userInterfaceStyle == .dark {
-        return UIColor(red: 0.090, green: 0.071, blue: 0.059, alpha: 1) // #17120F warm espresso
-    }
-    return UIColor(red: 1.000, green: 0.984, blue: 0.949, alpha: 1) // #FFFBF2 sunlit cream
-})
 
 private let fiestaCard = Color(uiColor: UIColor { traits in
     if traits.userInterfaceStyle == .dark {
         return UIColor(red: 0.149, green: 0.118, blue: 0.098, alpha: 1) // #261E19 warm cocoa card
     }
     return UIColor(red: 1.000, green: 1.000, blue: 1.000, alpha: 1)
-})
-
-private let fiestaTile = Color(uiColor: UIColor { traits in
-    if traits.userInterfaceStyle == .dark {
-        return UIColor(red: 0.192, green: 0.149, blue: 0.125, alpha: 1) // #312620
-    }
-    return UIColor(red: 0.980, green: 0.953, blue: 0.890, alpha: 1) // #FAF3E3
-})
-
-private let fiestaPomPomPink = Color(uiColor: UIColor { traits in
-    if traits.userInterfaceStyle == .dark {
-        return UIColor(red: 1.000, green: 0.420, blue: 0.651, alpha: 1) // #FF6BA6
-    }
-    return UIColor(red: 1.000, green: 0.369, blue: 0.612, alpha: 1) // #FF5E9C
 })
 
 private func fiestaPastelWash(for key: String) -> Color {
@@ -415,8 +388,31 @@ struct LibraryView: View {
                 ProgressView("Loading saved packs…")
                     .frame(maxWidth: .infinity)
             } else if model.collections.isEmpty {
-                ContentUnavailableView(model.hasUnreadablePacks ? "Saved packs unavailable" : "No packs yet",
-                                       systemImage: "square.stack")
+                if model.hasUnreadablePacks {
+                    ContentUnavailableView("Saved packs unavailable", systemImage: "square.stack")
+                } else {
+                    VStack(spacing: 16) {
+                        FiestaMascot()
+                        Text("Your first pack starts here")
+                            .font(.title2.bold())
+                        Text("Paste a pack link or use + to import a file.")
+                            .foregroundStyle(.secondary)
+                        Button {
+                            showingProviders = true
+                        } label: {
+                            Label("Add from a link", systemImage: "link")
+                                .font(.headline)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(fiestaPurple)
+                        .disabled(model.working)
+                    }
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 48)
+                }
             } else {
                 let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
                 LazyVGrid(columns: gridColumns, spacing: 12) {
@@ -685,7 +681,7 @@ private struct PackGridTile: View {
                 ZStack(alignment: .topTrailing) {
                     ZStack(alignment: .bottom) {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(fiestaPastelWash(for: collection.id))
+                            .fill(fiestaPastelWash(for: collection.id).gradient)
                         if let cover, coverRevision == collection.parts.first?.revision {
                             Image(decorative: cover, scale: 1)
                                 .resizable()
@@ -708,7 +704,7 @@ private struct PackGridTile: View {
                     if hasUpdate {
                         Text("New")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color(red: 0.20, green: 0.02, blue: 0.12))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(fiestaPomPomPink, in: Capsule())
@@ -2198,7 +2194,7 @@ private struct CollectionView: View {
                             HStack(alignment: .center, spacing: 14) {
                                 ZStack(alignment: .bottom) {
                                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                        .fill(fiestaPastelWash(for: collection.id))
+                                        .fill(fiestaPastelWash(for: collection.id).gradient)
                                     if let revision = collection.parts.first?.revision,
                                        let image = (coverRevision == revision ? coverImage : nil)
                                         ?? PackCoverCache.shared.cached(for: collection.id, revision: revision) {
