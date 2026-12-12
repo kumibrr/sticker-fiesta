@@ -8,10 +8,10 @@ Sticker Fiesta is a cross-platform sticker pack manager that allows to share the
 | --- | --- | --- |
 | **Telegram** | 🟢 Full | Import packs by link, auto-sync updates, publish sets, and interactive bot. |
 | **WhatsApp** | 🟡 Partial | Native iOS & Android pack import (with automatic 30-sticker splitting) and `.wastickers` export. Exporting packs out of WhatsApp is not supported yet. |
-| **iMessage (Apple Messages)** | 🟡 Partial | In-conversation sticker browser via the iOS Messages extension and Xcode sticker catalog import. |
-| **Discord** | 🟡 Partial | Import custom server stickers and publish individual stickers via bot API. |
+| **iMessage (Apple Messages)** | 🟠 Manual | In-conversation sticker browser via the iOS Messages extension and Xcode sticker catalog import. |
+| **Discord** | 🟠 Manual | Import custom server stickers and publish individual stickers via bot API. |
 | **Signal** | 🟠 Manual | Import `signal.art` pack links. Packs are exported as bundles that you upload yourself through Signal Desktop's pack creator. |
-| **Matrix** | 🟡 Partial | Import and publish named room image packs (`m.room.image_pack`). |
+| **Matrix** | 🟠 Manual | Import and publish named room image packs (`m.room.image_pack`). |
 
 🟢 Full two-way integration · 🟡 Partial (automatic import, limited in one direction) · 🟠 Manual (import is not automatic) — see [docs/sticker-providers.md](docs/sticker-providers.md) for the full provider matrix.
 
