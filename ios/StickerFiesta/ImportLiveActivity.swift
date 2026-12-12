@@ -51,21 +51,36 @@ enum ImportLiveActivity {
                 }
             }
         }
-        // 2. Fallback to transparent PNG if HEIC is unavailable.
-        for maxPixels in [48, 36, 28, 24] {
+        // 2. Fallback to 96px–64px JPEG composited on pure black (matches Dynamic Island seamlessly).
+        for maxPixels in [96, 76, 64] {
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: maxPixels,
                 kCGImageSourceShouldCacheImmediately: true,
             ]
-            guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+                  let onBlack = compositeOnBlack(cgImage) else {
                 return nil
             }
-            if let png = UIImage(cgImage: cgImage).pngData(), png.count <= maxBytes {
-                return png
+            for quality in [0.80, 0.65, 0.50] as [CGFloat] {
+                if let jpeg = onBlack.jpegData(compressionQuality: quality), jpeg.count <= maxBytes {
+                    return jpeg
+                }
             }
         }
         return nil
+    }
+
+    private static func compositeOnBlack(_ image: CGImage) -> UIImage? {
+        let size = CGSize(width: image.width, height: image.height)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIImage(cgImage: image).draw(in: CGRect(origin: .zero, size: size))
+        }
     }
 
     private static func encodeHEIC(_ image: CGImage, quality: CGFloat) -> Data? {
