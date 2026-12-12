@@ -1,5 +1,7 @@
 # Sticker Fiesta
 
+<img src="ios/StickerFiesta/Assets.xcassets/AppLogo.imageset/AppLogo.png" alt="Sticker Fiesta app logo" width="128">
+
 Sticker Fiesta is a cross-platform sticker pack manager that allows to share the same sticker packs between different messaging apps.
 
 ## Messaging App Integrations
