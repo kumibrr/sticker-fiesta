@@ -108,7 +108,6 @@ struct StickerFiestaImportWidget: Widget {
                 .resizable()
                 .scaledToFit()
                 .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
                 .accessibilityHidden(true)
         } else {
             statusIcon(state)
