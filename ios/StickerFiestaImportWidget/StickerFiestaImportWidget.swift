@@ -36,12 +36,26 @@ struct StickerFiestaImportWidget: Widget {
                             sourceColor: providerBrandColor(context.attributes.sourceProvider),
                             targetColor: providerBrandColor(context.attributes.targetProvider)
                         )
-                        Text(context.state.complete ? "Import complete!" : "\(context.state.importedParts) of \(context.state.totalParts) parts")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(context.state.complete ? providerBrandColor(context.attributes.targetProvider) : .primary)
-                            .monospacedDigit()
-                            .contentTransition(.numericText())
-                            .animation(.easeInOut(duration: 0.25), value: context.state.importedParts)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(context.state.complete ? "Import complete!" : "\(context.state.importedParts) of \(context.state.totalParts) parts")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(context.state.complete ? providerBrandColor(context.attributes.targetProvider) : .primary)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .contentTransition(.numericText())
+                                .animation(.easeInOut(duration: 0.25), value: context.state.importedParts)
+                            Spacer(minLength: 4)
+                            if !context.state.complete {
+                                HStack(spacing: 3) {
+                                    Text("Tap to continue")
+                                    Image(systemName: "arrow.right")
+                                }
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                            }
+                        }
                     }
                     .padding(.horizontal, 4)
                 }
