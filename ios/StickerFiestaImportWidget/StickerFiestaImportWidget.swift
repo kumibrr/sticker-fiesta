@@ -28,6 +28,7 @@ struct StickerFiestaImportWidget: Widget {
                 DynamicIslandExpandedRegion(.leading) {
                     packIcon(context.attributes, state: context.state, size: 38)
                         .padding(.leading, 4)
+                        .unredacted()
                 }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -49,6 +50,7 @@ struct StickerFiestaImportWidget: Widget {
                         }
                     }
                     .padding(.horizontal, 4)
+                    .unredacted()
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack(spacing: 10) {
@@ -77,9 +79,11 @@ struct StickerFiestaImportWidget: Widget {
                         }
                     }
                     .padding(.top, 4)
+                    .unredacted()
                 }
             } compactLeading: {
                 packIcon(context.attributes, state: context.state, size: 22)
+                    .unredacted()
             } compactTrailing: {
                 CircularProgressArrow(
                     progress: context.state.progress,
