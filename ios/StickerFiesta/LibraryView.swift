@@ -333,8 +333,35 @@ struct LibraryView: View {
     }
 
     private var importActions: some View {
-        openBotButton
-            .disabled(model.working)
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                libraryHeading.fixedSize()
+                Spacer()
+                openBotButton.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                libraryHeading
+                openBotButton
+            }
+        }
+        .disabled(model.working)
+    }
+
+    private var libraryHeading: some View {
+        HStack(spacing: 8) {
+            Text("My packs")
+                .font(.title2.bold())
+            if !model.collections.isEmpty {
+                Text(model.collections.count, format: .number)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(accentInk)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(accentInk.opacity(0.12), in: Capsule())
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 
     @ViewBuilder
@@ -2178,6 +2205,7 @@ private struct CollectionView: View {
     let id: String
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingRemoval = false
+    @State private var previews: [CGImage] = []
     @State private var coverImage: CGImage?
     @State private var coverRevision: UUID?
 
@@ -2216,40 +2244,43 @@ private struct CollectionView: View {
                                         .font(.title2.weight(.bold))
                                         .fixedSize(horizontal: false, vertical: true)
                                         .accessibilityAddTraits(.isHeader)
-                                    Text(collection.providerLabel)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
+                                    HStack(spacing: 5) {
+                                        SourceAppBadge(provider: collection.providerLabel)
+                                            .scaleEffect(0.6)
+                                            .frame(width: 18, height: 18)
+                                            .accessibilityHidden(true)
+                                        Text(collection.providerLabel)
+                                    }
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.secondary)
                                 }
                             }
 
-                            Divider()
-
-                            HStack(spacing: 0) {
-                                metadataColumn(
-                                    heading: "UPDATED",
-                                    value: collection.lastChecked.map { $0.formatted(date: .abbreviated, time: .omitted) } ?? "—",
-                                    footnote: collection.lastChecked.map { $0.formatted(date: .omitted, time: .shortened) } ?? "Not synced"
-                                )
-                                Divider().frame(height: 44)
-                                VStack(spacing: 4) {
-                                    Text("SOURCE")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                    SourceAppBadge(provider: collection.providerLabel)
-                                    Text(collection.providerLabel)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                            if !previews.isEmpty {
+                                HStack(spacing: 6) {
+                                    ForEach(previews.indices, id: \.self) { index in
+                                        Image(decorative: previews[index], scale: 1)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(maxWidth: 54, maxHeight: 54)
+                                    }
                                 }
                                 .frame(maxWidth: .infinity)
-                                Divider().frame(height: 44)
-                                metadataColumn(
-                                    heading: "STICKERS",
-                                    value: "\(collection.stickerCount)",
-                                    footnote: collection.stickerCount == 1 ? "Sticker" : "Stickers"
-                                )
+                                .padding(8)
+                                .background(fiestaPastelWash(for: collection.id).opacity(0.55),
+                                            in: RoundedRectangle(cornerRadius: 16))
+                                .accessibilityHidden(true)
                             }
-                            .padding(.vertical, 2)
+
+                            Group {
+                                if let date = collection.lastChecked {
+                                    Text("Updated \(date.formatted(date: .abbreviated, time: .shortened))")
+                                } else {
+                                    Text("Not synced")
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         }
                         .padding(.vertical, 4)
 
@@ -2258,7 +2289,13 @@ private struct CollectionView: View {
                         }
                         if !collection.parts.isEmpty {
                             NavigationLink(value: LibraryDestination.stickers(id)) {
-                                Label("View stickers", systemImage: "square.grid.3x3")
+                                Label {
+                                    Text(collection.stickerCount == 1 ? "View 1 sticker" : "View \(collection.stickerCount) stickers")
+                                        .font(.headline)
+                                } icon: {
+                                    Image(systemName: "square.grid.3x3.fill")
+                                }
+                                .foregroundStyle(accentInk)
                             }
                         }
                     }
@@ -2374,7 +2411,16 @@ private struct CollectionView: View {
                         coverRevision = revision
                     }
                     guard !Task.isCancelled else { return }
+                    previews = []
                     if let sources = try? await model.stickerSources(in: collection.id), !Task.isCancelled {
+                        var images: [CGImage] = []
+                        for sticker in sources.prefix(5) {
+                            if let image = await StickerThumbnailLoader.shared.read(sticker.url) {
+                                images.append(image)
+                            }
+                            guard !Task.isCancelled else { return }
+                        }
+                        previews = images
                         StickerThumbnailLoader.shared.prewarm(urls: sources.map(\.url), limit: 24)
                     }
                 }
@@ -2413,23 +2459,6 @@ private struct CollectionView: View {
                 ContentUnavailableView("Pack Unavailable", systemImage: "sparkles.rectangle.stack")
             }
         }
-    }
-
-    private func metadataColumn(heading: String, value: String, footnote: String) -> some View {
-        VStack(spacing: 4) {
-            Text(heading)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.headline.weight(.bold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            Text(footnote)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
     }
 
     private func whatsAppSummary(_ collection: StickerCollection) -> String {

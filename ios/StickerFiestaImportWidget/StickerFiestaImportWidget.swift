@@ -29,48 +29,59 @@ struct StickerFiestaImportWidget: Widget {
                     packIcon(context.attributes, state: context.state, size: 38)
                         .padding(.leading, 4)
                 }
-                DynamicIslandExpandedRegion(.center) {
-                    VStack(alignment: .leading, spacing: 6) {
+                DynamicIslandExpandedRegion(.trailing) {
+                    Text(context.state.complete ? "Done" : "\(context.state.importedParts)/\(context.state.totalParts) parts")
+                        .font(.caption.bold())
+                        .monospacedDigit()
+                        .foregroundStyle(providerBrandColor(context.attributes.targetProvider))
+                        .padding(.trailing, 6)
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(spacing: 10) {
+                        HStack {
+                            Text(context.state.title)
+                                .font(.headline)
+                                .lineLimit(1)
+                            Spacer()
+                            Text(context.state.stickerSummary)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                                .layoutPriority(1)
+                                .contentTransition(.numericText())
+                        }
                         ImportProgressBar(
                             state: context.state,
                             sourceColor: providerBrandColor(context.attributes.sourceProvider),
                             targetColor: providerBrandColor(context.attributes.targetProvider)
                         )
-                        Text(context.state.complete ? "Import complete!" : "\(context.state.importedParts) of \(context.state.totalParts) parts")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(context.state.complete ? providerBrandColor(context.attributes.targetProvider) : .primary)
-                            .monospacedDigit()
-                            .contentTransition(.numericText())
-                            .animation(.easeInOut(duration: 0.25), value: context.state.importedParts)
-                    }
-                    .padding(.horizontal, 4)
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    HStack(spacing: 10) {
-                        if let retryURL = context.attributes.retryDestination {
-                            Link(destination: retryURL) {
-                                Label("Retry", systemImage: "arrow.counterclockwise")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(Color.white.opacity(0.16), in: Capsule())
-                                    .foregroundStyle(.white)
+                        HStack(spacing: 10) {
+                            if let retryURL = context.attributes.retryDestination {
+                                Link(destination: retryURL) {
+                                    Label("Retry", systemImage: "arrow.counterclockwise")
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(Color.white.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(.white)
+                                }
                             }
-                        }
-                        if let appURL = context.attributes.destination {
-                            Link(destination: appURL) {
-                                Label("Open Sticker Fiesta", systemImage: "arrow.up.forward.app")
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .padding(.horizontal, 6)
-                                    .background(Color.green, in: Capsule())
-                                    .foregroundStyle(.white)
+                            if let appURL = context.attributes.destination {
+                                Link(destination: appURL) {
+                                    Label("Open app", systemImage: "arrow.up.forward.app")
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .padding(.horizontal, 6)
+                                        .background(providerBrandColor(context.attributes.targetProvider), in: Capsule())
+                                        .foregroundStyle(.black)
+                                }
                             }
                         }
                     }
+                    .fontDesign(.rounded)
                     .padding(.top, 4)
                 }
             } compactLeading: {
@@ -96,7 +107,7 @@ struct StickerFiestaImportWidget: Widget {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(context.state.stickerSummary))
             }
-            .keylineTint(.green)
+            .keylineTint(providerBrandColor(context.attributes.targetProvider))
             .widgetURL(context.attributes.nextDestination ?? context.attributes.destination)
         }
     }
