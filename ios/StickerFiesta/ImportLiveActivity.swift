@@ -3,7 +3,6 @@ import Foundation
 import ImageIO
 import StickerFiestaCore
 import UIKit
-import UniformTypeIdentifiers
 
 @MainActor
 enum ImportLiveActivity {
@@ -35,24 +34,8 @@ enum ImportLiveActivity {
               let source = CGImageSourceCreateWithData(raw as CFData, nil) else { return nil }
         // Stay well under ActivityKit's 4 KB total payload limit (base64 adds ~33%).
         let maxBytes = 2_400
-        // 1. Prefer high-res alpha-preserving HEIC (96px–64px) so the icon is razor-sharp with no white box.
-        for maxPixels in [96, 76, 64] {
-            let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: maxPixels,
-                kCGImageSourceShouldCacheImmediately: true,
-            ]
-            guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-                return nil
-            }
-            for quality in [0.75, 0.55, 0.35] as [CGFloat] {
-                if let heic = encodeHEIC(cgImage, quality: quality), heic.count <= maxBytes {
-                    return heic
-                }
-            }
-        }
-        // 2. Fallback to 96px–64px JPEG composited on pure black (matches Dynamic Island seamlessly).
-        for maxPixels in [96, 76, 64] {
+        // Use 96px–64px JPEG composited on pure black (sharp, tiny, matches Dynamic Island, and WidgetKit-safe).
+        for maxPixels in [96, 76, 64, 48] {
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: maxPixels,
@@ -62,7 +45,7 @@ enum ImportLiveActivity {
                   let onBlack = compositeOnBlack(cgImage) else {
                 return nil
             }
-            for quality in [0.80, 0.65, 0.50] as [CGFloat] {
+            for quality in [0.80, 0.65, 0.50, 0.35] as [CGFloat] {
                 if let jpeg = onBlack.jpegData(compressionQuality: quality), jpeg.count <= maxBytes {
                     return jpeg
                 }
@@ -81,19 +64,6 @@ enum ImportLiveActivity {
             ctx.fill(CGRect(origin: .zero, size: size))
             UIImage(cgImage: image).draw(in: CGRect(origin: .zero, size: size))
         }
-    }
-
-    private static func encodeHEIC(_ image: CGImage, quality: CGFloat) -> Data? {
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(data, UTType.heic.identifier as CFString, 1, nil) else {
-            return nil
-        }
-        let properties: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: quality,
-        ]
-        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else { return nil }
-        return data as Data
     }
 
     static func cancelStart(_ activity: ImportActivity?) async {
