@@ -1422,26 +1422,6 @@ private struct PublishDestinationList: View {
     }
 }
 
-private struct OfflinePackDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [stickerFiestaPackType, .json] }
-    let data: Data
-    let filename: String
-
-    init(file: StickerExportFile) throws {
-        self.data = try Data(contentsOf: file.url)
-        self.filename = file.url.deletingPathExtension().lastPathComponent
-    }
-
-    init(configuration: ReadConfiguration) throws {
-        self.data = configuration.file.regularFileContents ?? Data()
-        self.filename = "StickerPack"
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
-    }
-}
-
 @MainActor
 private struct FileExportList: View {
     private enum ConversionOptions {
@@ -1455,9 +1435,6 @@ private struct FileExportList: View {
     @State private var conversionOptions: ConversionOptions = .loading
     @State private var result: SendPackResult?
     @State private var provider = ""
-    @State private var backup: OfflinePackDocument?
-    @State private var showingBackupExporter = false
-    @State private var savedBackupName: String?
 
     var body: some View {
         ScrollViewReader { reader in
@@ -1467,23 +1444,6 @@ private struct FileExportList: View {
                 if let result {
                     ProviderSendResultSection(result: result, provider: provider)
                         .id("export-result")
-                }
-                if let savedBackupName {
-                    Section {
-                        Label("Saved \(savedBackupName)", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(accentInk)
-                    }
-                    .id("saved-backup")
-                }
-                Section {
-                    Button("Save Sticker Fiesta backup", systemImage: "square.and.arrow.down") {
-                        saveBackup()
-                    }
-                    .disabled(model.working || showingBackupExporter)
-                } header: {
-                    Text("Backup")
-                } footer: {
-                    Text("Save the whole pack to Files. Open the backup in Sticker Fiesta to import it again.")
                 }
                 Section("Convert for another app") {
                     conversionRows
@@ -1498,25 +1458,10 @@ private struct FileExportList: View {
             .onChange(of: result) { _, result in
                 if result != nil { reader.scrollTo("export-result", anchor: .top) }
             }
-            .onChange(of: savedBackupName) { _, name in
-                if name != nil { reader.scrollTo("saved-backup", anchor: .top) }
-            }
         }
         .navigationTitle("Export a file")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: model.serverAddress) { await loadConversionOptions() }
-        .fileExporter(isPresented: $showingBackupExporter, document: backup, contentTypes: [stickerFiestaPackType],
-                      defaultFilename: backup?.filename) { completion in
-            switch completion {
-            case .success(let url):
-                savedBackupName = url.lastPathComponent
-            case .failure(let failure):
-                model.errorMessage = failure.localizedDescription
-            }
-            backup = nil
-        } onCancellation: {
-            backup = nil
-        }
     }
 
     @ViewBuilder
@@ -1549,7 +1494,6 @@ private struct FileExportList: View {
     private func conversionButton(_ destination: ExportDestination, configured: Bool = true) -> some View {
         Button {
             result = nil
-            savedBackupName = nil
             Task {
                 if let response = await model.sendPack(collectionID: collectionID, receiver: destination.id,
                                                        target: "", label: destination.providerName) {
@@ -1572,7 +1516,7 @@ private struct FileExportList: View {
                 }
             }
         }
-        .disabled(!configured || model.working || showingBackupExporter)
+        .disabled(!configured || model.working)
     }
 
     private func loadConversionOptions() async {
@@ -1584,21 +1528,6 @@ private struct FileExportList: View {
             conversionOptions = .server(destinations)
         } catch {
             if !Task.isCancelled { conversionOptions = .builtIn }
-        }
-    }
-
-    private func saveBackup() {
-        result = nil
-        savedBackupName = nil
-        Task {
-            if let file = await model.prepareBackup(collectionID: collectionID) {
-                do {
-                    backup = try OfflinePackDocument(file: file)
-                    showingBackupExporter = true
-                } catch {
-                    model.errorMessage = error.localizedDescription
-                }
-            }
         }
     }
 }
