@@ -1,20 +1,53 @@
 # Sticker Fiesta
 
-**Sticker Fiesta** is a cross-platform sticker pack manager for **Telegram**, **WhatsApp**, and **iMessage** (plus Discord, Signal, and Matrix transfers). It combines a Node.js/TypeScript backend & Telegram bot deployed on Fly.io with native iOS and Android apps.
+Sticker Fiesta is a cross-platform sticker pack manager that allows to share the same sticker packs between different messaging apps.
 
-## Repository Overview
+## Messaging App Integrations
+
+| App | Integration | Details |
+| --- | --- | --- |
+| **Telegram** | 🟢 Full | Import packs by link, auto-sync updates, publish sets, and interactive bot. |
+| **WhatsApp** | 🟢 Full | Native iOS & Android pack import (with automatic 30-sticker splitting), `.wastickers` export, and public pack import. |
+| **iMessage (Apple Messages)** | 🟡 Partial | In-conversation sticker browser via the iOS Messages extension and Xcode sticker catalog import. |
+| **Discord** | 🟡 Partial | Import custom server stickers and publish individual stickers via bot API. |
+| **Signal** | 🟡 Partial | Import `signal.art` pack links and export bundles for Signal Desktop's pack creator. |
+| **Matrix** | 🟡 Partial | Import and publish named room image packs (`m.room.image_pack`). |
+
+🟢 Full native / two-way integration · 🟡 Partial (API, extension, or creator handoff) — see [docs/sticker-providers.md](docs/sticker-providers.md) for the full provider matrix.
+
+## Apps & Documentation
 
 | Component | Path | Summary |
 | --- | --- | --- |
-| **Backend, Web App & Telegram Bot** | `src/`, `test/`, `deploy/` | Node.js 24+ TypeScript server, web UI, CLI, media converter (WebP/TGS/VP9 WebM), and Telegram bot. |
 | **iOS App & Extensions** | `ios/` | Native SwiftUI app (iOS 17+), `StickerFiestaCore` SwiftPM package, Live Activity / Dynamic Island widget, and iMessage extension. See [ios/README.md](ios/README.md). |
 | **Android App** | `app/` | Native Android app (64-bit, Android 8.0+) with WhatsApp `ContentProvider` integration and background sync. |
-| **Deployment & CI/CD** | `fly.toml`, `deploy/`, `.github/workflows/` | Public Fly.io backend (`sticker-fiesta-api.fly.dev`), Docker Compose + Caddy option, and GitHub Actions CI/CD. |
+| **Backend & Bot** | `src/`, `test/`, `deploy/` | Node.js 24+ TypeScript server, web UI, CLI, media converter (WebP/TGS/VP9 WebM), and Telegram bot. |
 | **Documentation** | `docs/` | [Transfer guide](docs/transfers.md) · [Provider matrix](docs/sticker-providers.md) · [WhatsApp import notes](docs/whatsapp-pack-import.md) · [App Store release guide](docs/app-store-release.md) · [Privacy policy](docs/PRIVACY.md) |
 
-## Quick Start
+## Mobile Apps
 
-### Backend & Telegram Bot (Node.js 24+ & FFmpeg with VP9)
+### iOS
+
+Open `ios/Sticker Fiesta.xcodeproj` in Xcode (macOS, iOS 17+ target), select a signing team, and run on an iPhone. Full setup and App Group provisioning instructions are in [ios/README.md](ios/README.md) and [docs/app-store-release.md](docs/app-store-release.md).
+
+### Android
+
+Requires JDK 17, Android SDK Platform 36, and Build Tools 35.0.0:
+
+```sh
+./gradlew assembleDebug
+# Side-by-side preview build:
+./gradlew -PstickerFiestaPreview=true :app:assembleDebug
+```
+
+## Pack & Platform Limits
+
+- **Supported formats:** Static WebP/PNG, Telegram TGS (Lottie), and VP9 WebM video stickers (transparency preserved).
+- **WhatsApp 30-sticker cap:** Sets over 30 stickers are kept as a single collection in Sticker Fiesta and split into numbered WhatsApp parts (1–2 sticker sets repeat the last sticker to meet WhatsApp's minimum of 3).
+
+## Backend, CLI & Deployment
+
+### Local Development (Node.js 24+ & FFmpeg with VP9)
 
 ```sh
 npm install
@@ -31,21 +64,7 @@ node src/cli.ts providers
 node src/cli.ts transfer --from files --ref ./artwork --to whatsapp
 ```
 
-### iOS App
-
-Open `ios/Sticker Fiesta.xcodeproj` in Xcode (macOS, iOS 17+ target), select a signing team, and run on an iPhone. Full setup and App Group provisioning instructions are in [ios/README.md](ios/README.md) and [docs/app-store-release.md](docs/app-store-release.md).
-
-### Android App
-
-Requires JDK 17, Android SDK Platform 36, and Build Tools 35.0.0:
-
-```sh
-./gradlew assembleDebug
-# Side-by-side preview build:
-./gradlew -PstickerFiestaPreview=true :app:assembleDebug
-```
-
-## Common Commands
+### Tests & Checks
 
 ```sh
 # Backend typecheck & tests
@@ -58,13 +77,14 @@ python3 -m unittest ios/test_release_settings.py
 
 # Android unit tests & debug APK
 ./gradlew testDebugUnitTest assembleDebug
+```
 
-# Deploy backend to Fly.io (also automated on main pushes via .github/workflows/deploy.yml)
+### Fly.io & Release Packaging
+
+The public backend runs on Fly.io (`fly.toml`, `deploy/Dockerfile`) and deploys automatically on `main` pushes via `.github/workflows/deploy.yml`, or manually with:
+
+```sh
 flyctl deploy --remote-only
 ```
 
-## Pack & Platform Limits
-
-- **Supported formats:** Static WebP/PNG, Telegram TGS (Lottie), and VP9 WebM video stickers (transparency preserved).
-- **WhatsApp 30-sticker cap:** Sets over 30 stickers are kept as a single collection in Sticker Fiesta and split into numbered WhatsApp parts (1–2 sticker sets repeat the last sticker to meet WhatsApp's minimum of 3).
-- **Release packaging & signing:** See [docs/app-store-release.md](docs/app-store-release.md) for iOS archiving/App Store Connect steps, and `scripts/package-sources.py` / `app/CheckReleaseBundle.java` for source and Android AAB verification.
+For iOS App Store archiving, see [docs/app-store-release.md](docs/app-store-release.md). For source packaging and Android AAB verification, see `scripts/package-sources.py` and `app/CheckReleaseBundle.java`.
