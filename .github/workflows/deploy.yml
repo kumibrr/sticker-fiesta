@@ -22,26 +22,20 @@ jobs:
     name: Deploy to Fly.io
     runs-on: ubuntu-latest
     steps:
-      - name: Check FLY_API_TOKEN
-        id: check
+      - name: Verify FLY_API_TOKEN is set
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
           if [ -z "$FLY_API_TOKEN" ]; then
-            echo "FLY_API_TOKEN is not set; skipping deploy."
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "::error::FLY_API_TOKEN secret is missing. Add it in GitHub → Settings → Secrets and variables → Actions."
+            exit 1
           fi
 
       - uses: actions/checkout@v4
-        if: steps.check.outputs.configured == 'true'
 
       - uses: superfly/flyctl-actions/setup-flyctl@master
-        if: steps.check.outputs.configured == 'true'
 
       - name: Deploy to Fly.io
-        if: steps.check.outputs.configured == 'true'
         run: flyctl deploy --remote-only
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
