@@ -28,7 +28,6 @@ struct StickerFiestaImportWidget: Widget {
                 DynamicIslandExpandedRegion(.leading) {
                     packIcon(context.attributes, state: context.state, size: 38)
                         .padding(.leading, 4)
-                        .unredacted()
                 }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -43,14 +42,8 @@ struct StickerFiestaImportWidget: Widget {
                             .monospacedDigit()
                             .contentTransition(.numericText())
                             .animation(.easeInOut(duration: 0.25), value: context.state.importedParts)
-                        if !context.state.complete {
-                            Text("Tap to continue")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
                     }
                     .padding(.horizontal, 4)
-                    .unredacted()
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack(spacing: 10) {
@@ -79,11 +72,9 @@ struct StickerFiestaImportWidget: Widget {
                         }
                     }
                     .padding(.top, 4)
-                    .unredacted()
                 }
             } compactLeading: {
                 packIcon(context.attributes, state: context.state, size: 22)
-                    .unredacted()
             } compactTrailing: {
                 CircularProgressArrow(
                     progress: context.state.progress,
@@ -117,6 +108,7 @@ struct StickerFiestaImportWidget: Widget {
                 .resizable()
                 .scaledToFit()
                 .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
                 .accessibilityHidden(true)
         } else {
             statusIcon(state)
