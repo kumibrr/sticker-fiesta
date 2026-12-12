@@ -11,56 +11,66 @@ struct StickerFiestaImportWidget: Widget {
                     packIcon(context.attributes, state: context.state, size: 32)
                     Text(context.state.title)
                         .font(.headline)
-                        .lineLimit(2)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if !context.state.complete {
+                        HStack(spacing: 3) {
+                            Text("Tap to continue")
+                            Image(systemName: "arrow.right")
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    }
                 }
 
                 ImportProgressView(
                     state: context.state,
                     sourceColor: providerBrandColor(context.attributes.sourceProvider),
-                    targetColor: providerBrandColor(context.attributes.targetProvider)
+                    targetColor: providerBrandColor(context.attributes.targetProvider),
+                    opaqueTrack: true
                 )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
-            .widgetURL(context.attributes.destination)
+            .widgetURL(context.attributes.nextDestination ?? context.attributes.destination)
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    packIcon(context.attributes, state: context.state, size: 38)
-                        .padding(.leading, 4)
-                }
-                DynamicIslandExpandedRegion(.center) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ImportProgressBar(
-                            state: context.state,
-                            sourceColor: providerBrandColor(context.attributes.sourceProvider),
-                            targetColor: providerBrandColor(context.attributes.targetProvider)
-                        )
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(context.state.complete ? "Import complete!" : "\(context.state.importedParts) of \(context.state.totalParts) parts")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(context.state.complete ? providerBrandColor(context.attributes.targetProvider) : .primary)
-                                .monospacedDigit()
-                                .lineLimit(1)
-                                .contentTransition(.numericText())
-                                .animation(.easeInOut(duration: 0.25), value: context.state.importedParts)
-                            Spacer(minLength: 4)
-                            if !context.state.complete {
-                                HStack(spacing: 3) {
-                                    Text("Tap to continue")
-                                    Image(systemName: "arrow.right")
-                                }
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 4)
-                }
                 DynamicIslandExpandedRegion(.bottom) {
-                    HStack(spacing: 10) {
+                    VStack(spacing: 10) {
+                        HStack(alignment: .center, spacing: 12) {
+                            packIcon(context.attributes, state: context.state, size: 38)
+                            VStack(alignment: .leading, spacing: 6) {
+                                ImportProgressBar(
+                                    state: context.state,
+                                    sourceColor: providerBrandColor(context.attributes.sourceProvider),
+                                    targetColor: providerBrandColor(context.attributes.targetProvider)
+                                )
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text(context.state.complete ? "Import complete!" : "\(context.state.importedParts) of \(context.state.totalParts) parts")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(context.state.complete ? providerBrandColor(context.attributes.targetProvider) : .primary)
+                                        .monospacedDigit()
+                                        .lineLimit(1)
+                                        .contentTransition(.numericText())
+                                        .animation(.easeInOut(duration: 0.25), value: context.state.importedParts)
+                                    Spacer(minLength: 4)
+                                    if !context.state.complete {
+                                        HStack(spacing: 3) {
+                                            Text("Tap to continue")
+                                            Image(systemName: "arrow.right")
+                                        }
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+
+                        HStack(spacing: 10) {
                         if let retryURL = context.attributes.retryDestination {
                             Link(destination: retryURL) {
                                 Label("Retry", systemImage: "arrow.counterclockwise")
@@ -85,7 +95,8 @@ struct StickerFiestaImportWidget: Widget {
                             }
                         }
                     }
-                    .padding(.top, 4)
+                    }
+                    .padding(.horizontal, 4)
                 }
             } compactLeading: {
                 packIcon(context.attributes, state: context.state, size: 22)
@@ -198,6 +209,7 @@ private struct ImportProgressBar: View {
     let state: ImportActivityAttributes.ContentState
     let sourceColor: Color
     let targetColor: Color
+    var opaqueTrack: Bool = false
 
     var body: some View {
         ZStack(alignment: .trailing) {
@@ -205,7 +217,7 @@ private struct ImportProgressBar: View {
                 let clamped = min(max(Double(state.progress), 0), 1)
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(targetColor.opacity(0.2))
+                        .fill(opaqueTrack ? Color(white: 0.22) : targetColor.opacity(0.2))
                         .frame(height: 8)
                     Capsule()
                         .fill(
@@ -236,10 +248,11 @@ private struct ImportProgressView: View {
     let state: ImportActivityAttributes.ContentState
     let sourceColor: Color
     let targetColor: Color
+    var opaqueTrack: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ImportProgressBar(state: state, sourceColor: sourceColor, targetColor: targetColor)
+            ImportProgressBar(state: state, sourceColor: sourceColor, targetColor: targetColor, opaqueTrack: opaqueTrack)
 
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline) {
