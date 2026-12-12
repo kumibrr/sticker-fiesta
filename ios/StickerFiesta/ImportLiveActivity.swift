@@ -3,6 +3,7 @@ import Foundation
 import ImageIO
 import StickerFiestaCore
 import UIKit
+import UniformTypeIdentifiers
 
 @MainActor
 enum ImportLiveActivity {
@@ -32,8 +33,10 @@ enum ImportLiveActivity {
     private static func compactIconData(from raw: Data?) -> Data? {
         guard let raw,
               let source = CGImageSourceCreateWithData(raw as CFData, nil) else { return nil }
-        // Only use PNG so alpha transparency is always preserved (never JPEG, which adds a white box).
-        for maxPixels in [48, 36, 28, 24, 20] {
+        // Stay well under ActivityKit's 4 KB total payload limit (base64 adds ~33%).
+        let maxBytes = 2_400
+        // 1. Prefer high-res alpha-preserving HEIC (96px–64px) so the icon is razor-sharp with no white box.
+        for maxPixels in [96, 76, 64] {
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: maxPixels,
@@ -42,13 +45,40 @@ enum ImportLiveActivity {
             guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
                 return nil
             }
-            let uiImage = UIImage(cgImage: cgImage)
-            // Stay well under ActivityKit's 4 KB total payload limit.
-            if let png = uiImage.pngData(), png.count <= 2_400 {
+            for quality in [0.75, 0.55, 0.35] as [CGFloat] {
+                if let heic = encodeHEIC(cgImage, quality: quality), heic.count <= maxBytes {
+                    return heic
+                }
+            }
+        }
+        // 2. Fallback to transparent PNG if HEIC is unavailable.
+        for maxPixels in [48, 36, 28, 24] {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+                kCGImageSourceShouldCacheImmediately: true,
+            ]
+            guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                return nil
+            }
+            if let png = UIImage(cgImage: cgImage).pngData(), png.count <= maxBytes {
                 return png
             }
         }
         return nil
+    }
+
+    private static func encodeHEIC(_ image: CGImage, quality: CGFloat) -> Data? {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.heic.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        let properties: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: quality,
+        ]
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
     }
 
     static func cancelStart(_ activity: ImportActivity?) async {
