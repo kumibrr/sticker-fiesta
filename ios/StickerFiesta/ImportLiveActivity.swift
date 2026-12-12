@@ -32,7 +32,8 @@ enum ImportLiveActivity {
     private static func compactIconData(from raw: Data?) -> Data? {
         guard let raw,
               let source = CGImageSourceCreateWithData(raw as CFData, nil) else { return nil }
-        for maxPixels in [64, 48, 36] {
+        // Only use PNG so alpha transparency is always preserved (never JPEG, which adds a white box).
+        for maxPixels in [48, 36, 28, 24, 20] {
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: maxPixels,
@@ -45,11 +46,6 @@ enum ImportLiveActivity {
             // Stay well under ActivityKit's 4 KB total payload limit.
             if let png = uiImage.pngData(), png.count <= 2_400 {
                 return png
-            }
-            for quality in [0.65, 0.45, 0.25] as [CGFloat] {
-                if let jpeg = uiImage.jpegData(compressionQuality: quality), jpeg.count <= 2_400 {
-                    return jpeg
-                }
             }
         }
         return nil
