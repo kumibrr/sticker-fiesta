@@ -499,6 +499,7 @@ final class LibraryTests: XCTestCase {
         let payload = try await library.payload(for: part, in: collection.id)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
         XCTAssertEqual(json["identifier"] as? String, part.id)
+        XCTAssertEqual(json["ios_app_store_link"] as? String, "https://apps.apple.com/app/id6846768973")
         XCTAssertEqual(json["animated_sticker_pack"] as? Bool, true)
         let stickers = try XCTUnwrap(json["stickers"] as? [[String: Any]])
         XCTAssertEqual(stickers.count, 3)

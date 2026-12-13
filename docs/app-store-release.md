@@ -88,7 +88,6 @@ When submitting for public App Store review:
 
 ## Pre-Submission Reminder: WhatsApp "View Sticker Pack" Store Links
 
-Before submitting to the App Store and Google Play (once the live store IDs/URLs are known):
-- **iOS (`ios/Core/Sources/StickerFiestaCore/StickerLibrary.swift`):** Add `ios_app_store_link` (`https://apps.apple.com/app/id<APP_STORE_ID>`) and `android_play_store_link` (`https://play.google.com/store/apps/details?id=dev.stickerfiesta.stickers`) to the WhatsApp pasteboard `Payload`.
-- **Android (`app/src/main/java/dev/stickerfiesta/stickers/WhatsAppStickerProvider.java`):** Populate `android_play_store_link` and `ios_app_download_link` in `addPack()`.
-- **Note:** WhatsApp strictly validates official store domains (`apps.apple.com` / `itunes.apple.com` and `play.google.com`) and rejects custom `https://` redirect URLs.
+The iOS WhatsApp payload includes `ios_app_store_link` for Apple ID `6846768973`. Verify **View Sticker Pack** on a physical iPhone once the public storefront is available. [Sticker Fiesta on the App Store](https://apps.apple.com/app/id6846768973) · [WhatsApp sticker pack fields](https://github.com/WhatsApp/stickers/blob/main/iOS/README.md)
+
+Before releasing Android, add its Play Store URL to the iOS payload as `android_play_store_link`. In `WhatsAppStickerProvider.java`, populate `android_play_store_link` and `ios_app_download_link` with the official store URLs.

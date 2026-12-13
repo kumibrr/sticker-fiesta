@@ -934,12 +934,14 @@ private struct Payload: Encodable {
     let identifier: String
     let name: String
     let publisher: String
+    let iosAppStoreLink = "https://apps.apple.com/app/id6846768973"
     let tray: Data
     let animated: Bool?
     let stickers: [Sticker]
 
     enum CodingKeys: String, CodingKey {
         case identifier, name, publisher, stickers
+        case iosAppStoreLink = "ios_app_store_link"
         case tray = "tray_image"
         case animated = "animated_sticker_pack"
     }
