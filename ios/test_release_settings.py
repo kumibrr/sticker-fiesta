@@ -105,8 +105,8 @@ class ReleaseSettingsTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(preflight["main"](), 0)
         invocation = command.call_args.args[0]
-        self.assertEqual(invocation[invocation.index("-xcconfig") + 1], str(config))
-        self.assertEqual(invocation[invocation.index("-clonedSourcePackagesDirPath") + 1], str(cache))
+        self.assertEqual(invocation[invocation.index("-xcconfig") + 1], str(config.resolve()))
+        self.assertEqual(invocation[invocation.index("-clonedSourcePackagesDirPath") + 1], str(cache.resolve()))
 
     def test_archive_check_rejects_build_configuration_override(self):
         arguments = ["check-release-settings.py", "--archive", "release.xcarchive", "--xcconfig", "override.xcconfig"]
