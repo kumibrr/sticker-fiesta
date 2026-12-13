@@ -2,6 +2,8 @@
 
 Publish a GitHub Release from the intended commit with a tag such as `v1.0.2`. The tag sets the app version. Before tagging, increase iOS's Release `CURRENT_PROJECT_VERSION` in the Xcode project to a number greater than the builds already uploaded to App Store Connect. When enabling Android releases, also increase `versionCode` in [app/build.gradle](../app/build.gradle) above the last upload to Google Play.
 
+iOS release CI uses GitHub's Xcode 27 runner and checks for the iOS 27 SDK or later before building. The app still supports iOS 17 and later. [Apple submission requirements](https://developer.apple.com/app-store/submitting/)
+
 The workflow builds and verifies a signed iOS `.ipa`, attaches it to the GitHub Release, and uploads it to App Store Connect for TestFlight processing. Android releases are off by default. Set `RELEASE_ANDROID=true` to also build and attach an `.aab` and upload it as a draft on Google Play's internal track. Set `GOOGLE_PLAY_RELEASE_STATUS=completed` to make accepted releases available to internal testers. Store review and public rollout are separate steps. [Mobile Release workflow](../.github/workflows/mobile-release.yml)
 
 ## GitHub Actions secrets
