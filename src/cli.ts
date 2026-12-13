@@ -4,6 +4,7 @@ import { open } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
+import { flushErrorReporting, reportUnexpectedError, startErrorReporting } from "./error-reporting.ts";
 import { createPack, TransferError } from "./model.ts";
 import { serveWhatsappBot } from "./providers/whatsapp-bot.ts";
 import { listWhatsappDesktopPacks, readWhatsappDesktopPack } from "./providers/whatsapp-desktop.ts";
@@ -195,12 +196,17 @@ const isMain = import.meta.main ?? (process.argv[1] !== undefined
   && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url);
 
 if (isMain) {
+  startErrorReporting();
   try {
     process.exitCode = await main();
   } catch (error) {
-    const message = error instanceof TransferError || (error instanceof Error && "code" in error
-      && String(error.code).startsWith("ERR_PARSE_ARGS")) ? error.message : "Could not start Sticker Fiesta.";
+    const expected = error instanceof TransferError || (error instanceof Error && "code" in error
+      && String(error.code).startsWith("ERR_PARSE_ARGS"));
+    if (!expected) reportUnexpectedError(error, "startup");
+    const message = expected ? error.message : "Could not start Sticker Fiesta.";
     console.error(message);
     process.exitCode = 2;
+  } finally {
+    await flushErrorReporting();
   }
 }

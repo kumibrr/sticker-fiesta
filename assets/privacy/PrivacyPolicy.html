@@ -23,8 +23,8 @@
 <body>
   <main>
     <h1>Sticker Fiesta Privacy Policy</h1>
-    <p class="date">Updated December 3, 2026</p>
-    <p>Sticker Fiesta moves sticker packs between apps. The mobile app has no analytics, advertising SDKs, or crash reporting. It stores your library on your device and sends data to the configured server when you use a server-backed action.</p>
+    <p class="date">Updated December 12, 2026</p>
+    <p>Sticker Fiesta moves sticker packs between apps. The mobile app stores your library on your device and sends data to the configured server when you use a server-backed action.</p>
 
     <h2>Data on your device</h2>
     <p>Sticker Fiesta saves imported and synced packs on your device. If you connect a Telegram account, it saves the Sticker Fiesta session token in the iPhone Keychain or in private Android app storage with backups disabled. The web app stores the token for its browser session. The Telegram bot’s credential stays on the server.</p>
@@ -35,6 +35,9 @@
     <p>For a server-backed import, the server receives the provider and the link or reference you enter. That reference can include a pack ID, Discord server ID, or a Signal share link containing a pack key. The mobile app tries public WhatsApp pack links directly with WhatsApp before using the configured server.</p>
     <p>When you approve conversion of a file, Sticker Fiesta sends the full file to the server you see in the confirmation. A chat-export ZIP can include messages and other media. For a server-backed <strong>Send to…</strong> action, the server receives the pack artwork, metadata, and destination. If you publish, the destination provider receives the content and details it needs to publish the pack.</p>
     <p>When you send a sticker or link to a Sticker Fiesta Telegram bot, the bot uses the chat ID and pack reference to deliver the export. For tracked packs it stores the reference and the chat that receives updates. If an operator separately runs a WhatsApp Business bot or inbox, contact that operator about how it handles messages and transfers on that service.</p>
+
+    <h2>Error diagnostics</h2>
+    <p>When crash reporting is configured, Sticker Fiesta sends error reports to GlitchTip to help diagnose crashes and service failures. Reports may include stack traces, app and OS versions, and device diagnostics. Sticker Fiesta filters request data, account fields, and exception messages from these reports. The operator sets how long GlitchTip keeps them.</p>
 
     <h2>Retention and deletion</h2>
     <p>Sign out to revoke the current session on a reachable server. Server sessions expire after 30 days. The standard Sticker Fiesta server keeps tracked packs and saved exports until they are removed, the associated account is deleted, or the operator clears them. The server removes temporary archives after processing. For an archive containing several packs, the server may keep the file while you choose and transfer packs, with a five-minute selection window. The operator controls the server’s logs, backups, and any additional retention settings.</p>

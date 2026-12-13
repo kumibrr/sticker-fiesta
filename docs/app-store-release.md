@@ -4,12 +4,12 @@ Sticker Fiesta’s native iOS project is in [ios/Sticker Fiesta.xcodeproj](../io
 
 ## 1. Register identifiers in Apple Developer Portal
 
-Before archiving in Xcode, choose a unique reverse-DNS bundle prefix you own (for example `com.yourname.stickerfiesta`) and register these identifiers under **Certificates, Identifiers & Profiles**:
+Before archiving in Xcode, register the release identifiers under **Certificates, Identifiers & Profiles**.
 
-1. **App Group:** Register `group.<team>.stickerfiesta.stickers` and replace `<team>` with your Apple Developer Team ID.
-2. **Main App ID:** `com.yourname.stickerfiesta` — enable **App Groups** and attach the group above.
-3. **Import Widget Extension ID:** `com.yourname.stickerfiesta.ImportWidget`
-4. **Messages Extension ID:** `com.yourname.stickerfiesta.Messages` — enable **App Groups** and attach the same group above.
+1. Register the App Group `group.com.kumibrr.stickerfiesta`.
+2. Register `com.kumibrr.stickerfiesta` with **App Groups** enabled and attach the registered group.
+3. Register `com.kumibrr.stickerfiesta.ImportWidget`.
+4. Register `com.kumibrr.stickerfiesta.Messages` with **App Groups** enabled and attach the same group.
 
 The App Group lets the containing app and embedded Messages extension share published packs. Use the same group on both App IDs and in their Release provisioning profiles. Refresh manually managed profiles after assigning the group. [Register an App Group](https://developer.apple.com/help/account/identifiers/register-an-app-group/) · [Enable app capabilities](https://developer.apple.com/help/account/identifiers/enable-app-capabilities/)
 
@@ -18,8 +18,8 @@ The App Group lets the containing app and embedded Messages extension share publ
 For App Store Connect, open `ios/Sticker Fiesta.xcodeproj` in Xcode 26 or later and archive with the iOS 26 SDK or newer. The app deployment target remains iOS 17. [Apple SDK requirements](https://developer.apple.com/support/upcoming-requirements/requirement-20260428a/)
 
 1. Select the **Sticker Fiesta** project → **Build Settings**. Set these project-level values for **Release** and repeat them for **Debug** if you use it to test the signed builds.
-   - `STICKER_FIESTA_BUNDLE_IDENTIFIER` = `com.yourname.stickerfiesta`
-   - `STICKER_FIESTA_MESSAGES_APP_GROUP` = `group.<team>.stickerfiesta.stickers` using the exact registered identifier
+   - `STICKER_FIESTA_BUNDLE_IDENTIFIER` = `com.kumibrr.stickerfiesta`
+   - `STICKER_FIESTA_MESSAGES_APP_GROUP` = `group.com.kumibrr.stickerfiesta` using the exact registered identifier
    - `STICKER_FIESTA_MESSAGES_ENTITLEMENTS` = `Shared/MessagesAppGroup.entitlements`
    - `STICKER_FIESTA_SERVER_URL` = `https://your-sticker-fiesta-server.example.com` (optional bundled server address)
 2. Under **Signing & Capabilities**, select your Apple Developer Team for all three targets:
@@ -42,8 +42,8 @@ For App Store Connect, open `ios/Sticker Fiesta.xcodeproj` in Xcode 26 or later 
 
    ```xcconfig
    DEVELOPMENT_TEAM = YOURTEAMID
-   STICKER_FIESTA_BUNDLE_IDENTIFIER = com.yourname.stickerfiesta
-   STICKER_FIESTA_MESSAGES_APP_GROUP = group.YOURTEAMID.stickerfiesta.stickers
+   STICKER_FIESTA_BUNDLE_IDENTIFIER = com.kumibrr.stickerfiesta
+   STICKER_FIESTA_MESSAGES_APP_GROUP = group.com.kumibrr.stickerfiesta
    STICKER_FIESTA_MESSAGES_ENTITLEMENTS = Shared/MessagesAppGroup.entitlements
    ```
 

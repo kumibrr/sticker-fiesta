@@ -1,6 +1,7 @@
 import BackgroundTasks
 import Combine
 import Security
+import Sentry
 import SwiftUI
 import UIKit
 import StickerFiestaCore
@@ -46,6 +47,7 @@ func telegramPackName(from url: URL) -> String? {
 final class StickerFiestaDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        startErrorReporting()
         BGTaskScheduler.shared.register(forTaskWithIdentifier: AppRuntime.backgroundID, using: nil) { task in
             guard let processing = task as? BGProcessingTask else {
                 task.setTaskCompleted(success: false)
@@ -56,6 +58,44 @@ final class StickerFiestaDelegate: NSObject, UIApplicationDelegate {
             }
         }
         return true
+    }
+
+    private func startErrorReporting() {
+        guard let dsn = Bundle.main.object(forInfoDictionaryKey: "StickerFiestaGlitchTipDSN") as? String,
+              let url = URLComponents(string: dsn), url.scheme == "https",
+              url.host != nil, url.user != nil else { return }
+
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        SentrySDK.start { options in
+            options.dsn = dsn
+            if let version, let build {
+                options.releaseName = "sticker-fiesta-ios@\(version)+\(build)"
+            }
+            #if DEBUG
+            options.environment = "development"
+            #else
+            options.environment = "production"
+            #endif
+            options.sendDefaultPii = false
+            options.enableAutoSessionTracking = false
+            options.enableSwizzling = false
+            options.enableCaptureFailedRequests = false
+            options.tracesSampleRate = 0
+            options.maxBreadcrumbs = 0
+            options.attachScreenshot = false
+            options.attachViewHierarchy = false
+            options.beforeSend = { event in
+                event.user = nil
+                event.request = nil
+                event.serverName = nil
+                event.message = nil
+                event.extra = nil
+                event.breadcrumbs = nil
+                event.exceptions?.forEach { $0.value = "Unexpected error" }
+                return event
+            }
+        }
     }
 }
 
@@ -955,7 +995,7 @@ private enum ServerSessionStore {
 
 @MainActor
 private enum AppRuntime {
-    static let backgroundID = "dev.stickerfiesta.stickers.refresh"
+    static let backgroundID = "\(Bundle.main.bundleIdentifier ?? "com.kumibrr.stickerfiesta").refresh"
     static let interval: TimeInterval = 6 * 60 * 60
     private static let serverURLKey = "stickerFiestaServerURL"
     static let defaultPublicServerURL = URL(string: "https://sticker-fiesta-api.fly.dev")!

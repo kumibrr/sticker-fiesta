@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { reportUnexpectedError } from "./error-reporting.ts";
 import { once } from "node:events";
 import { createWriteStream, existsSync } from "node:fs";
 import { mkdtemp, open, readFile, rm } from "node:fs/promises";
@@ -2788,11 +2789,12 @@ export function createWebServer(store: FiestaStore, deps: WebServerDeps = {}): S
     const directLocalRequest = !hasProxyHeader && LOOPBACK_AUTHORITY.test(request.headers.host ?? "");
     const effectiveRequireAuth = !publicConfig.publicMode && (authRequired || cachedNonLoopback === true || !directLocalRequest);
     void handleRequest(store, pendingUploads, request, response, deps, effectiveRequireAuth, publicConfig, rateLimiter, telegramCache).catch((error: unknown) => {
+      const expected = error instanceof TransferError;
+      if (!expected) reportUnexpectedError(error, "web");
       if (response.headersSent) {
         response.destroy();
         return;
       }
-      const expected = error instanceof TransferError;
       const message = expected ? error.message : "Request failed.";
       send(response, expected ? 400 : 500, JSON.stringify({ error: message }), "application/json; charset=utf-8");
     });

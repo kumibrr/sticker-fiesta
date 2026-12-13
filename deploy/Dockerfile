@@ -7,6 +7,8 @@ RUN apt-get update \
 
 WORKDIR /app
 ENV NODE_ENV=production
+ARG GLITCHTIP_RELEASE
+ENV GLITCHTIP_RELEASE=${GLITCHTIP_RELEASE}
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund \
     && npm cache clean --force \

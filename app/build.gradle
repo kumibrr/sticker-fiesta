@@ -3,7 +3,10 @@ plugins {
 }
 
 def previewInstall = providers.gradleProperty('stickerFiestaPreview').map { it.toBoolean() }.getOrElse(false)
+def glitchTipDsn = providers.gradleProperty('stickerFiestaGlitchTipDsn')
+        .orElse(providers.environmentVariable('STICKER_FIESTA_ANDROID_GLITCHTIP_DSN')).getOrElse('').trim()
 def serverUrl = providers.gradleProperty('stickerFiestaServerUrl').getOrElse('https://sticker-fiesta-api.fly.dev')
+def releaseVersion = providers.gradleProperty('stickerFiestaReleaseVersion').orNull
 def signingVariables = [
     storeFile: 'STICKER_FIESTA_ANDROID_KEYSTORE',
     storePassword: 'STICKER_FIESTA_ANDROID_STORE_PASSWORD',
@@ -61,8 +64,12 @@ android {
         minSdk 26
         targetSdk 36
         versionCode 2
-        versionName '1.0.1'
+        versionName (releaseVersion ?: '1.0.1')
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        buildConfigField 'String', 'GLITCHTIP_DSN', groovy.json.JsonOutput.toJson(glitchTipDsn)
+        ndk {
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
         manifestPlaceholders = [appLabel: 'Sticker Fiesta']
         buildConfigField 'String', 'SERVER_URL', "\"${serverUrl.replace('\\', '\\\\').replace('"', '\\"')}\""
     }
@@ -97,6 +104,7 @@ android {
 }
 
 dependencies {
+    implementation 'io.sentry:sentry-android:8.26.0'
     implementation 'androidx.core:core:1.13.1'
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'com.google.android.material:material:1.14.0'

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
+import { reportUnexpectedError } from "./error-reporting.ts";
 import { multipart } from "./http.ts";
 import type { RequestOptions } from "./http.ts";
 import { splitPack } from "./media.ts";
@@ -489,7 +490,8 @@ export async function runSyncLoop(task: () => Promise<unknown>, minutes: number,
     if (signal.aborted) break;
     try {
       await task();
-    } catch {
+    } catch (error) {
+      if (!signal.aborted && !(error instanceof TransferError)) reportUnexpectedError(error, "sync");
       console.warn("Scheduled Sticker Fiesta sync failed.");
     }
   }

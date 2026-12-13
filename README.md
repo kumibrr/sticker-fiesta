@@ -90,3 +90,7 @@ flyctl deploy --remote-only
 ```
 
 For iOS App Store archiving, see [docs/app-store-release.md](docs/app-store-release.md). For source packaging and Android AAB verification, see `scripts/package-sources.py` and `app/CheckReleaseBundle.java`.
+
+For error reporting and automatic Devbox fix threads, see [GlitchTip setup](docs/glitchtip.md).
+
+For signed mobile builds and automatic store uploads from a GitHub Release, see [Mobile release CI](docs/mobile-release-ci.md).

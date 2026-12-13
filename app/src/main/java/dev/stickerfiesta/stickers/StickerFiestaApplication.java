@@ -1,0 +1,39 @@
+package dev.stickerfiesta.stickers;
+
+import android.app.Application;
+import io.sentry.android.core.SentryAndroid;
+
+public final class StickerFiestaApplication extends Application {
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        if (BuildConfig.GLITCHTIP_DSN.isEmpty()) return;
+
+        SentryAndroid.init(this, options -> {
+            options.setDsn(BuildConfig.GLITCHTIP_DSN);
+            options.setRelease("sticker-fiesta-android@" + BuildConfig.VERSION_NAME + "+" + BuildConfig.VERSION_CODE);
+            options.setEnvironment(BuildConfig.DEBUG ? "development" : "production");
+            options.setSendDefaultPii(false);
+            options.setTracesSampleRate(0.0);
+            options.setEnableAutoSessionTracking(false);
+            options.setMaxBreadcrumbs(0);
+            options.setAttachScreenshot(false);
+            options.setAttachViewHierarchy(false);
+            options.setSendClientReports(false);
+            options.setBeforeSend((event, hint) -> {
+                event.setUser(null);
+                event.setRequest(null);
+                event.setServerName(null);
+                event.setMessage(null);
+                event.setExtras(null);
+                event.setBreadcrumbs(null);
+                if (event.getExceptions() != null) {
+                    for (var exception : event.getExceptions()) {
+                        exception.setValue("Unexpected error");
+                    }
+                }
+                return event;
+            });
+        });
+    }
+}

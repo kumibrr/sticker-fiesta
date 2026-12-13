@@ -4,7 +4,7 @@
 <dict>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>dev.stickerfiesta.stickers.refresh</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).refresh</string>
 	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
@@ -92,6 +92,8 @@
 	<string>$(STICKER_FIESTA_MESSAGES_APP_GROUP)</string>
 	<key>StickerFiestaServerURL</key>
 	<string>$(STICKER_FIESTA_SERVER_URL)</string>
+	<key>StickerFiestaGlitchTipDSN</key>
+	<string>$(STICKER_FIESTA_IOS_GLITCHTIP_DSN)</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

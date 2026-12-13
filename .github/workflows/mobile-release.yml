@@ -1,0 +1,144 @@
+name: Mobile Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-release-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Read version from the release tag
+        id: tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Use a vMAJOR.MINOR.PATCH tag for a mobile release."
+            exit 1
+          fi
+          echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+
+  android:
+    name: Android App Bundle and Google Play
+    if: ${{ vars.RELEASE_ANDROID == 'true' }}
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+
+      - name: Build and verify signed Android bundle
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.STICKER_FIESTA_ANDROID_KEYSTORE_BASE64 }}
+          STICKER_FIESTA_ANDROID_STORE_PASSWORD: ${{ secrets.STICKER_FIESTA_ANDROID_STORE_PASSWORD }}
+          STICKER_FIESTA_ANDROID_KEY_ALIAS: ${{ secrets.STICKER_FIESTA_ANDROID_KEY_ALIAS }}
+          STICKER_FIESTA_ANDROID_KEY_PASSWORD: ${{ secrets.STICKER_FIESTA_ANDROID_KEY_PASSWORD }}
+          STICKER_FIESTA_ANDROID_GLITCHTIP_DSN: ${{ secrets.STICKER_FIESTA_ANDROID_GLITCHTIP_DSN }}
+          ANDROID_UPLOAD_CERT_SHA256: ${{ vars.ANDROID_UPLOAD_CERT_SHA256 }}
+        run: |
+          : "${ANDROID_KEYSTORE_BASE64:?Set STICKER_FIESTA_ANDROID_KEYSTORE_BASE64}"
+          : "${STICKER_FIESTA_ANDROID_GLITCHTIP_DSN:?Set STICKER_FIESTA_ANDROID_GLITCHTIP_DSN}"
+          : "${ANDROID_UPLOAD_CERT_SHA256:?Set ANDROID_UPLOAD_CERT_SHA256}"
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/sticker-fiesta-android.XXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          export STICKER_FIESTA_ANDROID_KEYSTORE="$keystore"
+          ./gradlew --no-daemon "-PstickerFiestaReleaseVersion=$RELEASE_VERSION" testReleaseUnitTest bundleRelease
+          bundle=app/build/outputs/bundle/release/app-release.aab
+          java app/CheckReleaseBundle.java "$bundle" "$ANDROID_UPLOAD_CERT_SHA256"
+          mkdir -p dist/mobile-release
+          cp "$bundle" "dist/mobile-release/Sticker-Fiesta-$RELEASE_TAG.aab"
+
+      - name: Attach Android bundle to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$RELEASE_TAG" "dist/mobile-release/Sticker-Fiesta-$RELEASE_TAG.aab" --clobber
+
+      - name: Upload to Google Play internal track
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: dev.stickerfiesta.stickers
+          releaseFiles: dist/mobile-release/Sticker-Fiesta-${{ env.RELEASE_TAG }}.aab
+          tracks: internal
+          status: ${{ vars.GOOGLE_PLAY_RELEASE_STATUS || 'draft' }}
+
+  ios:
+    name: Signed iOS IPA and App Store Connect
+    needs: version
+    runs-on: macos-26
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Test Swift Core
+        run: swift test --package-path ios/Core
+
+      - name: Build and verify signed iOS IPA
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_BUNDLE_ID: ${{ vars.APPLE_BUNDLE_ID }}
+          APPLE_MESSAGES_APP_GROUP: ${{ vars.APPLE_MESSAGES_APP_GROUP }}
+          APPLE_DISTRIBUTION_P12_BASE64: ${{ secrets.APPLE_DISTRIBUTION_P12_BASE64 }}
+          APPLE_DISTRIBUTION_P12_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_P12_PASSWORD }}
+          APPLE_APP_PROFILE_BASE64: ${{ secrets.APPLE_APP_PROFILE_BASE64 }}
+          APPLE_WIDGET_PROFILE_BASE64: ${{ secrets.APPLE_WIDGET_PROFILE_BASE64 }}
+          APPLE_MESSAGES_PROFILE_BASE64: ${{ secrets.APPLE_MESSAGES_PROFILE_BASE64 }}
+          STICKER_FIESTA_IOS_GLITCHTIP_DSN: ${{ secrets.STICKER_FIESTA_IOS_GLITCHTIP_DSN }}
+        run: bash scripts/build-ios-release.sh "$RELEASE_VERSION" "dist/mobile-release/Sticker-Fiesta-$RELEASE_TAG.ipa"
+
+      - name: Attach iOS IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$RELEASE_TAG" "dist/mobile-release/Sticker-Fiesta-$RELEASE_TAG.ipa" --clobber
+
+      - name: Upload to App Store Connect
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          : "${APPLE_API_KEY_ID:?Set APPLE_API_KEY_ID}"
+          : "${APPLE_API_ISSUER_ID:?Set APPLE_API_ISSUER_ID}"
+          : "${APPLE_API_PRIVATE_KEY:?Set APPLE_API_PRIVATE_KEY}"
+          if [[ ! "$APPLE_API_KEY_ID" =~ ^[A-Za-z0-9]+$ ]]; then
+            echo "::error::APPLE_API_KEY_ID must be an alphanumeric key identifier."
+            exit 1
+          fi
+          umask 077
+          API_PRIVATE_KEYS_DIR=$(mktemp -d "$RUNNER_TEMP/sticker-fiesta-asc.XXXXXX")
+          export API_PRIVATE_KEYS_DIR
+          trap 'rm -rf -- "$API_PRIVATE_KEYS_DIR"' EXIT
+          printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$API_PRIVATE_KEYS_DIR/AuthKey_$APPLE_API_KEY_ID.p8"
+          xcrun altool --upload-app -t ios -f "dist/mobile-release/Sticker-Fiesta-$RELEASE_TAG.ipa" \
+            --apiKey "$APPLE_API_KEY_ID" --apiIssuer "$APPLE_API_ISSUER_ID"
