@@ -721,7 +721,6 @@ final class LibraryModel: ObservableObject {
         }
     }
 
-    @discardableResult
     private static let packOrderKey = "stickerFiestaPackOrder"
 
     private func applySavedPackOrder(_ list: [StickerCollection]) -> [StickerCollection] {
@@ -771,6 +770,7 @@ final class LibraryModel: ObservableObject {
         return added
     }
 
+    @discardableResult
     func addToMessages(_ id: String) async -> Bool {
         guard let messagesStore, addingToMessagesID == nil else { return false }
         addingToMessagesID = id
