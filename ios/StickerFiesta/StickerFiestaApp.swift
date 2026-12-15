@@ -699,15 +699,22 @@ final class LibraryModel: ObservableObject {
 
     @discardableResult
     func addToMessages(_ id: String) async -> Bool {
-        guard let messagesStore else { return false }
+        guard let messagesStore, addingToMessagesID == nil else { return false }
         addingToMessagesID = id
+        errorMessage = nil
         defer { addingToMessagesID = nil }
-        return await perform("Adding to iMessage…") {
+        do {
             let library = try await AppRuntime.library.value
             let source = try await library.stickerSources(in: id)
-            try await self.messagesExporter.publish(id: id, title: source.title, stickers: source.stickers,
-                                                    to: messagesStore)
-            return "Added to iMessage. Open Sticker Fiesta from the + menu in a conversation."
+            try await messagesExporter.publish(id: id, title: source.title, stickers: source.stickers,
+                                               to: messagesStore)
+            messagesPackIDs.insert(id)
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
         }
     }
 

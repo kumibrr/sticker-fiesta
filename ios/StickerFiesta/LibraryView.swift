@@ -2283,7 +2283,7 @@ private struct CollectionView: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text("iMessage")
                                             .font(.body)
-                                        Text(isInMessages ? "Added to sticker drawer" : "Sticker drawer")
+                                        Text(isInMessages ? "Open + → Sticker Fiesta in Messages" : "iMessage app")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }
@@ -2295,22 +2295,28 @@ private struct CollectionView: View {
                                             }
                                         }
                                     } label: {
-                                        if isAdding {
-                                            ProgressView()
-                                                .controlSize(.small)
-                                                .frame(minWidth: 52)
-                                        } else {
-                                            Label(isInMessages ? "Update" : "Add",
-                                                  systemImage: isInMessages ? "arrow.clockwise" : "plus")
-                                                .font(.subheadline.weight(.semibold))
+                                        Group {
+                                            if isAdding {
+                                                ProgressView()
+                                                    .controlSize(.small)
+                                                    .tint(isInMessages ? accentInk : .white)
+                                                    .frame(minWidth: 44)
+                                            } else {
+                                                HStack(spacing: 4) {
+                                                    Image(systemName: isInMessages ? "arrow.clockwise" : "plus")
+                                                        .font(.caption.weight(.bold))
+                                                    Text(isInMessages ? "Update" : "Add")
+                                                        .font(.subheadline.weight(.semibold))
+                                                }
+                                            }
                                         }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(isInMessages ? accentInk.opacity(0.14) : accentInk, in: Capsule())
+                                        .foregroundStyle(isInMessages ? accentInk : .white)
                                     }
-                                    .buttonStyle(.borderedProminent)
-                                    .buttonBorderShape(.capsule)
-                                    .controlSize(.small)
-                                    .tint(isInMessages ? Color.secondary.opacity(0.25) : accentInk)
-                                    .foregroundStyle(isInMessages ? Color.primary : Color.white)
-                                    .disabled(model.working)
+                                    .buttonStyle(.borderless)
+                                    .disabled(isAdding || model.working)
                                 }
                                 .sensoryFeedback(.success, trigger: iMessageFeedbackTrigger)
                             }
