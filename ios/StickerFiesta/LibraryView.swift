@@ -142,20 +142,21 @@ struct LibraryView: View {
                 await model.syncAll()
             }
             .background(fiestaCanvas)
-            .overlay(alignment: .topLeading) {
+            .overlay(alignment: .bottom) {
                 if model.working && !model.awaitingFileDecision {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         ProgressView()
                             .controlSize(.small)
-                        Text("Syncing the pack")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
+                        Text(model.syncLabel ?? "Syncing…")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 4)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .padding(.leading, 16)
-                    .padding(.top, 4)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+                    .padding(.bottom, 16)
                     .allowsHitTesting(false)
                 }
             }
