@@ -48,8 +48,10 @@ public enum MessagesStickerImage {
         throw ConversionError.size
     }
 
+    private typealias AnimationTiming = (delaysMS: [Int], loopCount: Int)
+
     /// Binary-searches for the largest pixel dimension in `minSide...maxSide` that fits under 500 KB.
-    private static func bestFit(source: CGImageSource, timing: StickerWebP.AnimationTiming?, frameCount: Int,
+    private static func bestFit(source: CGImageSource, timing: AnimationTiming?, frameCount: Int,
                                 minSide: Int, maxSide: Int, stride: Int) throws -> Data? {
         guard let floorData = try encode(source: source, timing: timing, frameCount: frameCount, side: minSide, stride: stride) else {
             return nil
@@ -69,7 +71,7 @@ public enum MessagesStickerImage {
         return best
     }
 
-    private static func encode(source: CGImageSource, timing: StickerWebP.AnimationTiming?, frameCount: Int,
+    private static func encode(source: CGImageSource, timing: AnimationTiming?, frameCount: Int,
                                side: Int, stride: Int) throws -> Data? {
         try Task.checkCancellation()
         var indices: [Int] = []
