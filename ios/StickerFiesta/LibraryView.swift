@@ -1687,9 +1687,15 @@ private struct WhatsAppImportView: View {
     @ObservedObject var model: LibraryModel
     let collectionID: String
     @State private var handledInitialScroll = false
+    @State private var confettiTrigger = 0
 
     private var collection: StickerCollection? {
         model.collections.first { $0.id == collectionID }
+    }
+
+    private var isWhatsAppComplete: Bool {
+        guard let collection, collection.stickerCount > 0 else { return false }
+        return collection.confirmedStickerCount >= collection.stickerCount
     }
 
     var body: some View {
@@ -1738,6 +1744,29 @@ private struct WhatsAppImportView: View {
         }
         .navigationTitle("Add to WhatsApp")
         .navigationBarTitleDisplayMode(.inline)
+        .overlay {
+            FullScreenConfettiView(trigger: confettiTrigger)
+                .allowsHitTesting(false)
+                .ignoresSafeArea()
+        }
+        .sensoryFeedback(.success, trigger: confettiTrigger)
+        .onChange(of: isWhatsAppComplete) { wasComplete, isNowComplete in
+            if !wasComplete && isNowComplete {
+                confettiTrigger += 1
+            }
+        }
+        .onAppear {
+            if model.pendingWhatsAppCelebrationID == collectionID {
+                model.pendingWhatsAppCelebrationID = nil
+                confettiTrigger += 1
+            }
+        }
+        .onChange(of: model.pendingWhatsAppCelebrationID) { _, pendingID in
+            if pendingID == collectionID {
+                model.pendingWhatsAppCelebrationID = nil
+                confettiTrigger += 1
+            }
+        }
     }
 }
 

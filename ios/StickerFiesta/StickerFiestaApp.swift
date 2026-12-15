@@ -150,6 +150,7 @@ final class LibraryModel: ObservableObject {
 
     @Published var messagesPackIDs: Set<String> = []
     @Published var addingToMessagesID: String?
+    @Published var pendingWhatsAppCelebrationID: String?
 
     var working: Bool { syncLabel != nil }
     var awaitingFileDecision: Bool { fileUploadRequest != nil || creatorPackRequest != nil || convertingFileUpload }
@@ -803,9 +804,12 @@ final class LibraryModel: ObservableObject {
             if let opened = collection.parts.first(where: { $0.opened && !$0.confirmed }) {
                 await setImportConfirmation(opened, in: collection.id, confirmed: true)
             }
-            guard let updated = collections.first(where: { $0.id == route.collectionID }),
-                  let nextPart = updated.parts.first(where: { !$0.confirmed }) else { return }
-            await open(nextPart, in: updated.id)
+            guard let updated = collections.first(where: { $0.id == route.collectionID }) else { return }
+            if let nextPart = updated.parts.first(where: { !$0.confirmed }) {
+                await open(nextPart, in: updated.id)
+            } else if updated.stickerCount > 0 {
+                pendingWhatsAppCelebrationID = updated.id
+            }
         }
     }
 
