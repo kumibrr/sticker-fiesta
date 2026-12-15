@@ -53,13 +53,21 @@ public enum MessagesStickerImage {
             return data
         }
         if let timing {
-            for stride in [2, 3] {
-                if let data = try encode(source: source, timing: timing, frameCount: frameCount, side: 300, stride: stride) {
+            for (side, stride) in [(300, 2), (300, 3), (240, 2), (240, 3), (180, 3), (180, 4)] {
+                if let data = try encode(source: source, timing: timing, frameCount: frameCount, side: side, stride: stride) {
                     return data
                 }
             }
-            if let data = try encode(source: source, timing: nil, frameCount: 1, side: 300, stride: 1) {
-                return data
+            for side in [300, 240, 180] {
+                if let data = try encode(source: source, timing: nil, frameCount: 1, side: side, stride: 1) {
+                    return data
+                }
+            }
+        } else {
+            for side in [240, 180] {
+                if let data = try encode(source: source, timing: nil, frameCount: 1, side: side, stride: 1) {
+                    return data
+                }
             }
         }
         throw ConversionError.size
