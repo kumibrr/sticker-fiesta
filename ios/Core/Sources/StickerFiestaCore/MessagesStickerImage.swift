@@ -14,63 +14,59 @@ public enum MessagesStickerImage {
             throw ConversionError.decode
         }
 
-        for size in [408, 360, 300] {
-            try Task.checkCancellation()
-            let result = NSMutableData()
-            guard let destination = CGImageDestinationCreateWithData(result as CFMutableData, UTType.png.identifier as CFString,
-                                                                      frameCount, nil) else {
-                throw ConversionError.encode
-            }
-            if let timing {
-                let properties = [kCGImagePropertyPNGDictionary as String: [kCGImagePropertyAPNGLoopCount as String: timing.loopCount]]
-                CGImageDestinationSetProperties(destination, properties as CFDictionary)
-            }
-
-            for index in 0..<frameCount {
-                try Task.checkCancellation()
-                try autoreleasepool {
-                    let options = [kCGImageSourceShouldCache as String: false] as CFDictionary
-                    guard let picture = CGImageSourceCreateImageAtIndex(source, index, options),
-                          picture.width == 512, picture.height == 512 else { throw ConversionError.decode }
-                    let frame = try sized(picture, side: size)
-                    let properties: CFDictionary? = timing.map { timing in
-                        let seconds = Double(timing.delaysMS[index]) / 1_000
-                        return [kCGImagePropertyPNGDictionary as String: [
-                            kCGImagePropertyAPNGDelayTime as String: seconds,
-                            kCGImagePropertyAPNGUnclampedDelayTime as String: seconds,
-                        ]] as CFDictionary
-                    }
-                    CGImageDestinationAddImage(destination, frame, properties)
-                }
-            }
-
-            guard CGImageDestinationFinalize(destination) else { throw ConversionError.encode }
-            if result.length >= MessagesStickerStore.fileSizeLimit { continue }
-
-            let data = result as Data
-            guard let encoded = CGImageSourceCreateWithData(data as CFData, nil),
-                  CGImageSourceGetCount(encoded) == frameCount else { throw ConversionError.encode }
+        // Fast path: full quality at iMessage's recommended 408×408 regular sticker size.
+        if let data = try encode(source: source, timing: timing, frameCount: frameCount, side: 408, stride: 1) {
             return data
         }
+
         if let timing {
-            for (side, stride) in [(300, 2), (300, 3), (240, 2), (240, 3), (180, 3), (180, 4)] {
-                if let data = try encode(source: source, timing: timing, frameCount: frameCount, side: side, stride: stride) {
+            // Keep animation at the highest resolution that fits close to the 500 KB limit.
+            let tiers: [(minSide: Int, maxSide: Int, stride: Int)] = [
+                (240, 407, 1),
+                (220, 408, 2),
+                (180, 360, 3),
+                (150, 300, 4),
+            ]
+            for tier in tiers {
+                if let data = try bestFit(source: source, timing: timing, frameCount: frameCount,
+                                          minSide: tier.minSide, maxSide: tier.maxSide, stride: tier.stride) {
                     return data
                 }
             }
-            for side in [300, 240, 180] {
-                if let data = try encode(source: source, timing: nil, frameCount: 1, side: side, stride: 1) {
-                    return data
-                }
+            // Last resort for very heavy animations: highest-resolution still first frame.
+            if let data = try encode(source: source, timing: nil, frameCount: 1, side: 408, stride: 1) {
+                return data
+            }
+            if let data = try bestFit(source: source, timing: nil, frameCount: 1, minSide: 160, maxSide: 407, stride: 1) {
+                return data
             }
         } else {
-            for side in [240, 180] {
-                if let data = try encode(source: source, timing: nil, frameCount: 1, side: side, stride: 1) {
-                    return data
-                }
+            if let data = try bestFit(source: source, timing: nil, frameCount: 1, minSide: 160, maxSide: 407, stride: 1) {
+                return data
             }
         }
         throw ConversionError.size
+    }
+
+    /// Binary-searches for the largest pixel dimension in `minSide...maxSide` that fits under 500 KB.
+    private static func bestFit(source: CGImageSource, timing: StickerWebP.AnimationTiming?, frameCount: Int,
+                                minSide: Int, maxSide: Int, stride: Int) throws -> Data? {
+        guard let floorData = try encode(source: source, timing: timing, frameCount: frameCount, side: minSide, stride: stride) else {
+            return nil
+        }
+        var best = floorData
+        var low = minSide
+        var high = maxSide
+        while high - low > 8 {
+            let mid = (low + high + 1) / 2
+            if let data = try encode(source: source, timing: timing, frameCount: frameCount, side: mid, stride: stride) {
+                best = data
+                low = mid
+            } else {
+                high = mid - 1
+            }
+        }
+        return best
     }
 
     private static func encode(source: CGImageSource, timing: StickerWebP.AnimationTiming?, frameCount: Int,
