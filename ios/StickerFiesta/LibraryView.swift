@@ -72,7 +72,7 @@ private let publishDestinations: [ExportDestination] = [
 private let fileExports: [ExportDestination] = [
     ExportDestination(id: "signal", label: "Signal Desktop (ZIP)", description: "Sticker artwork and metadata for Signal Desktop."),
     ExportDestination(id: "whatsapp", label: "WhatsApp (.wastickers)", description: "Split pack archive for Sticker Maker."),
-    ExportDestination(id: "imessage", label: "Apple Messages (Xcode Catalog)", description: "Ordered .xcstickers catalog ZIP."),
+    ExportDestination(id: "imessage", label: "iMessage (Xcode Catalog)", description: "Ordered .xcstickers catalog ZIP."),
     ExportDestination(id: "line", label: "LINE Static (Creators Market ZIP)", description: "Static PNG bundle (8, 16, 24, 32, or 40)."),
     ExportDestination(id: "line-animated", label: "LINE Animated (APNG ZIP)", description: "Animated APNG bundle (8, 16, or 24)."),
     ExportDestination(id: "slack", label: "Slack (Emoji Artwork ZIP)", description: "128×128 PNG/GIF custom emoji artwork."),
@@ -688,6 +688,7 @@ private struct PackGridTile: View {
     let onTap: () -> Void
     @State private var cover: CGImage?
     @State private var coverRevision: UUID?
+    @State private var iMessageFeedbackTrigger = 0
 
     init(model: LibraryModel, collection: StickerCollection, hasUpdate: Bool, onTap: @escaping () -> Void) {
         self.model = model
@@ -2095,21 +2096,21 @@ private struct PackProviderDetailView: View {
                                 .foregroundStyle(.secondary)
                         }
                     } else if provider == "messages" {
-                        Section("Apple Messages") {
+                        Section("iMessage") {
                             Button {
                                 Task { await model.addToMessages(collection.id) }
                             } label: {
-                                Label("Add or update in Messages", systemImage: "message.badge.filled.fill")
+                                Label("Add or update in iMessage", systemImage: "message.badge.filled.fill")
                             }
                             .disabled(model.working)
-                            Text("Stickers appear directly in the Sticker Fiesta drawer inside Apple Messages.")
+                            Text("Stickers appear directly in the Sticker Fiesta drawer inside iMessage.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
                     }
                 }
                 .listStyle(.insetGrouped)
-                .navigationTitle(provider == "whatsapp" ? "WhatsApp" : "Apple Messages")
+                .navigationTitle(provider == "whatsapp" ? "WhatsApp" : "iMessage")
                 .navigationBarTitleDisplayMode(.inline)
                 .overlay {
                     FullScreenConfettiView(trigger: confettiTrigger)
@@ -2137,6 +2138,7 @@ private struct CollectionView: View {
     @State private var previews: [CGImage] = []
     @State private var coverImage: CGImage?
     @State private var coverRevision: UUID?
+    @State private var iMessageFeedbackTrigger = 0
 
     private var collection: StickerCollection? {
         model.collections.first { $0.id == id }
@@ -2245,18 +2247,43 @@ private struct CollectionView: View {
                             }
 
                             if model.supportsMessages {
-                                NavigationLink(value: LibraryDestination.providerDetail(id, "messages")) {
-                                    HStack(spacing: 12) {
-                                        SourceAppBadge(provider: "Messages")
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text("Apple Messages")
-                                                .font(.body)
-                                            Text("Sticker drawer")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
+                                let isInMessages = model.messagesPackIDs.contains(collection.id)
+                                let isAdding = model.addingToMessagesID == collection.id
+                                HStack(spacing: 12) {
+                                    SourceAppBadge(provider: "Messages")
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("iMessage")
+                                            .font(.body)
+                                        Text(isInMessages ? "Added to sticker drawer" : "Sticker drawer")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Button {
+                                        Task {
+                                            if await model.addToMessages(collection.id) {
+                                                iMessageFeedbackTrigger += 1
+                                            }
+                                        }
+                                    } label: {
+                                        if isAdding {
+                                            ProgressView()
+                                                .controlSize(.small)
+                                                .frame(minWidth: 52)
+                                        } else {
+                                            Label(isInMessages ? "Update" : "Add",
+                                                  systemImage: isInMessages ? "arrow.clockwise" : "plus")
+                                                .font(.subheadline.weight(.semibold))
                                         }
                                     }
+                                    .buttonStyle(.borderedProminent)
+                                    .buttonBorderShape(.capsule)
+                                    .controlSize(.small)
+                                    .tint(isInMessages ? Color.secondary.opacity(0.25) : accentInk)
+                                    .foregroundStyle(isInMessages ? Color.primary : Color.white)
+                                    .disabled(model.working)
                                 }
+                                .sensoryFeedback(.success, trigger: iMessageFeedbackTrigger)
                             }
 
                             NavigationLink {

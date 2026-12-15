@@ -52,7 +52,66 @@ public enum MessagesStickerImage {
                   CGImageSourceGetCount(encoded) == frameCount else { throw ConversionError.encode }
             return data
         }
+        if let timing {
+            for stride in [2, 3] {
+                if let data = try encode(source: source, timing: timing, frameCount: frameCount, side: 300, stride: stride) {
+                    return data
+                }
+            }
+            if let data = try encode(source: source, timing: nil, frameCount: 1, side: 300, stride: 1) {
+                return data
+            }
+        }
         throw ConversionError.size
+    }
+
+    private static func encode(source: CGImageSource, timing: StickerWebP.AnimationTiming?, frameCount: Int,
+                               side: Int, stride: Int) throws -> Data? {
+        try Task.checkCancellation()
+        var indices: [Int] = []
+        var delaysMS: [Int] = []
+        var index = 0
+        while index < frameCount {
+            indices.append(index)
+            if let timing {
+                let end = min(index + stride, frameCount)
+                delaysMS.append((index..<end).reduce(0) { $0 + timing.delaysMS[$1] })
+            }
+            index += stride
+        }
+
+        let result = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(result as CFMutableData, UTType.png.identifier as CFString,
+                                                                  indices.count, nil) else {
+            throw ConversionError.encode
+        }
+        if let timing {
+            let properties = [kCGImagePropertyPNGDictionary as String: [kCGImagePropertyAPNGLoopCount as String: timing.loopCount]]
+            CGImageDestinationSetProperties(destination, properties as CFDictionary)
+        }
+
+        for (outIndex, sourceIndex) in indices.enumerated() {
+            try Task.checkCancellation()
+            try autoreleasepool {
+                let options = [kCGImageSourceShouldCache as String: false] as CFDictionary
+                guard let picture = CGImageSourceCreateImageAtIndex(source, sourceIndex, options),
+                      picture.width == 512, picture.height == 512 else { throw ConversionError.decode }
+                let frame = try sized(picture, side: side)
+                let properties: CFDictionary? = timing == nil ? nil : [kCGImagePropertyPNGDictionary as String: [
+                    kCGImagePropertyAPNGDelayTime as String: Double(delaysMS[outIndex]) / 1_000,
+                    kCGImagePropertyAPNGUnclampedDelayTime as String: Double(delaysMS[outIndex]) / 1_000,
+                ]] as CFDictionary
+                CGImageDestinationAddImage(destination, frame, properties)
+            }
+        }
+
+        guard CGImageDestinationFinalize(destination) else { throw ConversionError.encode }
+        if result.length >= MessagesStickerStore.fileSizeLimit { return nil }
+
+        let data = result as Data
+        guard let encoded = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(encoded) == indices.count else { throw ConversionError.encode }
+        return data
     }
 
     private static func sized(_ image: CGImage, side: Int) throws -> CGImage {

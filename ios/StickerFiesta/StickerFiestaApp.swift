@@ -148,6 +148,9 @@ final class LibraryModel: ObservableObject {
     private var startingTelegramSignIn = false
     private var loginPollTask: Task<Void, Never>?
 
+    @Published var messagesPackIDs: Set<String> = []
+    @Published var addingToMessagesID: String?
+
     var working: Bool { syncLabel != nil }
     var awaitingFileDecision: Bool { fileUploadRequest != nil || creatorPackRequest != nil || convertingFileUpload }
     var supportsMessages: Bool { messagesStore != nil }
@@ -696,12 +699,14 @@ final class LibraryModel: ObservableObject {
     @discardableResult
     func addToMessages(_ id: String) async -> Bool {
         guard let messagesStore else { return false }
-        return await perform("Preparing stickers for Messages…") {
+        addingToMessagesID = id
+        defer { addingToMessagesID = nil }
+        return await perform("Adding to iMessage…") {
             let library = try await AppRuntime.library.value
             let source = try await library.stickerSources(in: id)
             try await self.messagesExporter.publish(id: id, title: source.title, stickers: source.stickers,
                                                     to: messagesStore)
-            return "Open Sticker Fiesta from the + menu in a Messages conversation."
+            return "Added to iMessage. Open Sticker Fiesta from the + menu in a conversation."
         }
     }
 
@@ -839,6 +844,10 @@ final class LibraryModel: ObservableObject {
             CollectionIndex.write(snapshot.collections)
             let unreadable = !snapshot.unreadableIDs.isEmpty
             if hasUnreadablePacks != unreadable { hasUnreadablePacks = unreadable }
+            if let messagesStore {
+                let ids = Set((try? messagesStore.packs())?.map(\.id) ?? [])
+                if messagesPackIDs != ids { messagesPackIDs = ids }
+            }
             let session = try ServerSessionStore.read()
             let url = AppRuntime.serverURL(for: session)
             let address = url?.absoluteString ?? ""

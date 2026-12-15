@@ -55,7 +55,7 @@ final class MessagesViewController: MSMessagesAppViewController, MSStickerBrowse
         do {
             packs = try store.packs()
             guard let pack = packs.first(where: { $0.id == selectedID }) ?? packs.first else {
-                showMessage("Open a pack in Sticker Fiesta and tap Add to Messages.")
+                showMessage("Open a pack in Sticker Fiesta and tap Add next to iMessage.")
                 return
             }
             showPack(pack, from: store)
