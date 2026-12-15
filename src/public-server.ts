@@ -74,7 +74,7 @@ export function loadPublicServerConfig(
     jwtSecret: overrides.jwtSecret ?? (rawJwtSecret || randomBytes(32).toString("hex")),
     jwtLifetimeSeconds: overrides.jwtLifetimeSeconds ?? parsePositiveInt(env.JWT_LIFETIME, 120),
     rateLimitWindowSeconds: overrides.rateLimitWindowSeconds ?? parsePositiveInt(env.RATELIMIT_WINDOW, 60),
-    rateLimitMax: overrides.rateLimitMax ?? parsePositiveInt(env.RATELIMIT_MAX, 20),
+    rateLimitMax: overrides.rateLimitMax ?? parsePositiveInt(env.RATELIMIT_MAX, 120),
     sessionRateLimitWindowSeconds: overrides.sessionRateLimitWindowSeconds ?? parsePositiveInt(env.SESSION_RATELIMIT_WINDOW, 60),
     sessionRateLimitMax: overrides.sessionRateLimitMax ?? parsePositiveInt(env.SESSION_RATELIMIT_MAX, 10),
   };

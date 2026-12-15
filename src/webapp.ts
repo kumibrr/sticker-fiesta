@@ -2353,7 +2353,7 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
     const limit = isSessionEndpoint
       ? publicConfig.sessionRateLimitMax
       : isFileDownload
-        ? publicConfig.rateLimitMax * 10
+        ? publicConfig.rateLimitMax * 20
         : publicConfig.rateLimitMax;
     const windowSeconds = isSessionEndpoint ? publicConfig.sessionRateLimitWindowSeconds : publicConfig.rateLimitWindowSeconds;
     const rateResult = rateLimiter.check(bucket, limit, windowSeconds);
