@@ -200,18 +200,42 @@ final class LibraryModel: ObservableObject {
         var existingNames = Set(trackedSets.map { $0.telegramName.lowercased() })
         let missing = remotePacks.filter { existingNames.insert($0.reference.lowercased()).inserted }
         guard !missing.isEmpty else { return }
-        _ = await perform("Syncing packs from Telegram bot…") {
+        _ = await perform("Syncing \(missing.count) pack\(missing.count == 1 ? "" : "s")…") {
             let library = try await AppRuntime.library.value
+            let concurrency = min(4, missing.count)
             var imported = 0
-            for pack in missing {
-                try Task.checkCancellation()
-                do {
-                    _ = try await library.trackAndSync(pack.reference, from: client)
-                    imported += 1
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    continue
+            try await withThrowingTaskGroup(of: Bool.self) { group in
+                var nextIndex = 0
+
+                func enqueue(_ index: Int) {
+                    let reference = missing[index].reference
+                    group.addTask {
+                        try Task.checkCancellation()
+                        do {
+                            _ = try await library.trackAndSync(reference, from: client)
+                            return true
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            return false
+                        }
+                    }
+                }
+
+                while nextIndex < concurrency {
+                    enqueue(nextIndex)
+                    nextIndex += 1
+                }
+
+                while let ok = try await group.next() {
+                    if ok {
+                        imported += 1
+                        await self.reload()
+                    }
+                    if nextIndex < missing.count {
+                        enqueue(nextIndex)
+                        nextIndex += 1
+                    }
                 }
             }
             return imported > 0 ? "Synced \(imported) new pack\(imported == 1 ? "" : "s") from Telegram bot." : nil
