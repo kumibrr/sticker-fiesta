@@ -30,7 +30,6 @@ final class MessagesViewController: MSStickerBrowserViewController {
         packBarContainer.isHidden = packs.count <= 1
         if stickerBrowserView.contentInset.top != barHeight {
             stickerBrowserView.contentInset.top = barHeight
-            stickerBrowserView.verticalScrollIndicatorInsets.top = barHeight
         }
     }
 
