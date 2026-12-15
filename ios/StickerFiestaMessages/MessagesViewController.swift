@@ -6,7 +6,7 @@ final class MessagesViewController: MSStickerBrowserViewController {
     private let store = MessagesStickerStore.configured()
     private let packBarScroll = UIScrollView()
     private let packBarStack = UIStackView()
-    private let packBarContainer = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    private var mountedInScrollView = false
     private var packs: [MessagesStickerStore.Pack] = []
     private var selectedID: String?
     private var stickers: [MSSticker] = []
@@ -27,10 +27,27 @@ final class MessagesViewController: MSStickerBrowserViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let barHeight: CGFloat = packs.count > 1 ? 54 : 0
-        packBarContainer.isHidden = packs.count <= 1
+        packBarScroll.isHidden = packs.count <= 1
         if stickerBrowserView.contentInset.top != barHeight {
             stickerBrowserView.contentInset.top = barHeight
         }
+        if !mountedInScrollView, let scrollView = firstScrollView(in: stickerBrowserView) {
+            packBarScroll.removeFromSuperview()
+            packBarScroll.translatesAutoresizingMaskIntoConstraints = true
+            scrollView.addSubview(packBarScroll)
+            mountedInScrollView = true
+        }
+        if mountedInScrollView, let superview = packBarScroll.superview {
+            packBarScroll.frame = CGRect(x: 0, y: -barHeight, width: superview.bounds.width, height: barHeight)
+        }
+    }
+
+    private func firstScrollView(in root: UIView) -> UIScrollView? {
+        for subview in root.subviews {
+            if let scroll = subview as? UIScrollView { return scroll }
+            if let nested = firstScrollView(in: subview) { return nested }
+        }
+        return nil
     }
 
     override func numberOfStickers(in stickerBrowserView: MSStickerBrowserView) -> Int {
@@ -42,10 +59,9 @@ final class MessagesViewController: MSStickerBrowserViewController {
     }
 
     private func configurePackBar() {
-        packBarContainer.translatesAutoresizingMaskIntoConstraints = false
-        packBarScroll.translatesAutoresizingMaskIntoConstraints = false
         packBarScroll.showsHorizontalScrollIndicator = false
         packBarScroll.alwaysBounceHorizontal = true
+        packBarScroll.backgroundColor = .clear
 
         packBarStack.axis = .horizontal
         packBarStack.spacing = 8
@@ -53,20 +69,7 @@ final class MessagesViewController: MSStickerBrowserViewController {
         packBarStack.translatesAutoresizingMaskIntoConstraints = false
 
         packBarScroll.addSubview(packBarStack)
-        packBarContainer.contentView.addSubview(packBarScroll)
-        view.addSubview(packBarContainer)
-
         NSLayoutConstraint.activate([
-            packBarContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            packBarContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            packBarContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            packBarContainer.heightAnchor.constraint(equalToConstant: 54),
-
-            packBarScroll.topAnchor.constraint(equalTo: packBarContainer.contentView.topAnchor),
-            packBarScroll.bottomAnchor.constraint(equalTo: packBarContainer.contentView.bottomAnchor),
-            packBarScroll.leadingAnchor.constraint(equalTo: packBarContainer.contentView.leadingAnchor),
-            packBarScroll.trailingAnchor.constraint(equalTo: packBarContainer.contentView.trailingAnchor),
-
             packBarStack.topAnchor.constraint(equalTo: packBarScroll.contentLayoutGuide.topAnchor),
             packBarStack.bottomAnchor.constraint(equalTo: packBarScroll.contentLayoutGuide.bottomAnchor),
             packBarStack.leadingAnchor.constraint(equalTo: packBarScroll.contentLayoutGuide.leadingAnchor, constant: 12),

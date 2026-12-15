@@ -98,6 +98,7 @@ private enum LibraryDestination: Hashable {
     case collection(String)
     case stickers(String)
     case whatsAppImport(String)
+    case bulkWhatsAppImport([String])
     case providerDetail(String, String)
 }
 
@@ -114,6 +115,10 @@ struct LibraryView: View {
     @State private var addPackAction: AddPackAction?
     @State private var sendingCollection: StickerCollection?
     @State private var homeConfettiTrigger = 0
+    @State private var isSelectingPacks = false
+    @State private var selectedPackIDs: Set<String> = []
+    @State private var draggingPackID: String?
+    @State private var bulkFeedbackTrigger = 0
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
@@ -158,8 +163,13 @@ struct LibraryView: View {
                     .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
                     .padding(.bottom, 16)
                     .allowsHitTesting(false)
+                } else if isSelectingPacks && !selectedPackIDs.isEmpty {
+                    bulkImportBar
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 16)
                 }
             }
+            .sensoryFeedback(.success, trigger: bulkFeedbackTrigger)
             .overlay {
                 FullScreenConfettiView(trigger: homeConfettiTrigger, origin: .topLeftLogo)
                     .allowsHitTesting(false)
@@ -178,6 +188,8 @@ struct LibraryView: View {
                     StickerGallery(model: model, id: id)
                 case .whatsAppImport(let id):
                     WhatsAppImportView(model: model, collectionID: id)
+                case .bulkWhatsAppImport(let ids):
+                    BulkWhatsAppImportView(model: model, collectionIDs: ids)
                 case .providerDetail(let id, let provider):
                     PackProviderDetailView(model: model, collectionID: id, provider: provider)
                 }
@@ -333,16 +345,109 @@ struct LibraryView: View {
         }
     }
 
-    private var importActions: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack {
-                libraryHeading.fixedSize()
-                Spacer()
-                openBotButton.fixedSize()
+    private var orderedSelectedIDs: [String] {
+        model.collections.map(\.id).filter { selectedPackIDs.contains($0) }
+    }
+
+    private var bulkImportBar: some View {
+        let ids = orderedSelectedIDs
+        return HStack(spacing: 10) {
+            Button {
+                isSelectingPacks = false
+                selectedPackIDs.removeAll()
+                navigationPath.append(.bulkWhatsAppImport(ids))
+            } label: {
+                Label("WhatsApp (\(ids.count))", systemImage: "message.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
             }
-            VStack(alignment: .leading, spacing: 10) {
-                libraryHeading
-                openBotButton
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .tint(Color(red: 0.145, green: 0.827, blue: 0.400))
+
+            if model.supportsMessages {
+                Button {
+                    Task {
+                        let count = await model.addMultipleToMessages(ids)
+                        if count > 0 {
+                            bulkFeedbackTrigger += 1
+                            isSelectingPacks = false
+                            selectedPackIDs.removeAll()
+                        }
+                    }
+                } label: {
+                    Label("iMessage (\(ids.count))", systemImage: "bubble.left.and.bubble.right.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .tint(accentInk)
+            }
+        }
+        .padding(10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
+    }
+
+    private var importActions: some View {
+        Group {
+            if isSelectingPacks {
+                HStack(spacing: 10) {
+                    let allSelected = !model.collections.isEmpty && selectedPackIDs.count == model.collections.count
+                    Button(allSelected ? "Deselect All" : "Select All") {
+                        if allSelected {
+                            selectedPackIDs.removeAll()
+                        } else {
+                            selectedPackIDs = Set(model.collections.map(\.id))
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(accentInk)
+
+                    Spacer()
+
+                    Button("Done") {
+                        isSelectingPacks = false
+                        selectedPackIDs.removeAll()
+                    }
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(accentInk)
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        libraryHeading.fixedSize()
+                        Spacer()
+                        if !model.collections.isEmpty {
+                            Button("Select") {
+                                isSelectingPacks = true
+                                selectedPackIDs.removeAll()
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(accentInk)
+                            .padding(.trailing, 4)
+                        }
+                        openBotButton.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            libraryHeading
+                            Spacer()
+                            if !model.collections.isEmpty {
+                                Button("Select") {
+                                    isSelectingPacks = true
+                                    selectedPackIDs.removeAll()
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(accentInk)
+                            }
+                        }
+                        openBotButton
+                    }
+                }
             }
         }
         .disabled(model.working)
@@ -445,16 +550,37 @@ struct LibraryView: View {
                 let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
                 LazyVGrid(columns: gridColumns, spacing: 12) {
                     ForEach(model.collections, id: \.id) { collection in
+                        let selected = selectedPackIDs.contains(collection.id)
                         PackGridTile(
                             model: model,
                             collection: collection,
-                            hasUpdate: model.updatedCollectionIDs.contains(collection.id)
+                            hasUpdate: model.updatedCollectionIDs.contains(collection.id),
+                            isSelecting: isSelectingPacks,
+                            isSelected: selected
                         ) {
-                            model.markPackSeen(collection.id)
-                            navigationPath.append(.collection(collection.id))
+                            if isSelectingPacks {
+                                if selected {
+                                    selectedPackIDs.remove(collection.id)
+                                } else {
+                                    selectedPackIDs.insert(collection.id)
+                                }
+                            } else {
+                                model.markPackSeen(collection.id)
+                                navigationPath.append(.collection(collection.id))
+                            }
                         }
+                        .onDrag {
+                            draggingPackID = collection.id
+                            return NSItemProvider(object: collection.id as NSString)
+                        }
+                        .onDrop(of: [.text], delegate: PackReorderDropDelegate(
+                            targetID: collection.id,
+                            draggingID: $draggingPackID,
+                            model: model
+                        ))
                     }
                 }
+                .padding(.bottom, isSelectingPacks ? 76 : 0)
             }
         }
     }
@@ -682,19 +808,47 @@ private final class PackCoverCache {
 }
 
 @MainActor
+private struct PackReorderDropDelegate: DropDelegate {
+    let targetID: String
+    @Binding var draggingID: String?
+    let model: LibraryModel
+
+    func dropEntered(info: DropInfo) {
+        guard let sourceID = draggingID, sourceID != targetID else { return }
+        withAnimation(.snappy(duration: 0.22)) {
+            model.movePack(from: sourceID, to: targetID)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingID = nil
+        return true
+    }
+}
+
+@MainActor
 private struct PackGridTile: View {
     let model: LibraryModel
     let collection: StickerCollection
     let hasUpdate: Bool
+    let isSelecting: Bool
+    let isSelected: Bool
     let onTap: () -> Void
     @State private var cover: CGImage?
     @State private var coverRevision: UUID?
     @State private var iMessageFeedbackTrigger = 0
 
-    init(model: LibraryModel, collection: StickerCollection, hasUpdate: Bool, onTap: @escaping () -> Void) {
+    init(model: LibraryModel, collection: StickerCollection, hasUpdate: Bool,
+         isSelecting: Bool = false, isSelected: Bool = false, onTap: @escaping () -> Void) {
         self.model = model
         self.collection = collection
         self.hasUpdate = hasUpdate
+        self.isSelecting = isSelecting
+        self.isSelected = isSelected
         self.onTap = onTap
         let revision = collection.parts.first?.revision
         let cached = revision.flatMap {
@@ -727,10 +881,18 @@ private struct PackGridTile: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                            .strokeBorder(isSelected ? accentInk : Color.primary.opacity(0.08),
+                                          lineWidth: isSelected ? 2.5 : 1)
                     )
 
-                    if hasUpdate {
+                    if isSelecting {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(isSelected ? accentInk : Color.secondary)
+                            .background(Circle().fill(Color(.systemBackground).opacity(0.85)))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .padding(6)
+                    } else if hasUpdate {
                         Text("New")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(Color(red: 0.20, green: 0.02, blue: 0.12))
@@ -1765,6 +1927,77 @@ private struct WhatsAppImportView: View {
         .onChange(of: model.pendingWhatsAppCelebrationID) { _, pendingID in
             if pendingID == collectionID {
                 model.pendingWhatsAppCelebrationID = nil
+                confettiTrigger += 1
+            }
+        }
+    }
+}
+
+@MainActor
+private struct BulkWhatsAppImportView: View {
+    @ObservedObject var model: LibraryModel
+    let collectionIDs: [String]
+    @State private var confettiTrigger = 0
+
+    private var selectedCollections: [StickerCollection] {
+        collectionIDs.compactMap { id in model.collections.first { $0.id == id } }
+    }
+
+    private var isAllComplete: Bool {
+        !selectedCollections.isEmpty && selectedCollections.allSatisfy {
+            $0.stickerCount > 0 && $0.confirmedStickerCount >= $0.stickerCount
+        }
+    }
+
+    var body: some View {
+        Form {
+            ExportFeedback(model: model)
+            if selectedCollections.isEmpty {
+                ContentUnavailableView("No packs selected", systemImage: "square.stack")
+            } else {
+                ForEach(selectedCollections, id: \.id) { collection in
+                    if !collection.parts.isEmpty {
+                        Section(collection.title) {
+                            ForEach(collection.parts) { part in
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(collection.parts.count > 1 ? "Part \(part.partNumber)" : collection.title)
+                                            .font(.subheadline.weight(.semibold))
+                                        Text(part.confirmed ? "Added" : "\(part.stickerCount) stickers")
+                                            .font(.caption)
+                                            .foregroundStyle(part.confirmed ? .green : .secondary)
+                                    }
+                                    Spacer()
+                                    if part.confirmed {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(.green)
+                                    } else {
+                                        Button("Add") {
+                                            Task { await model.open(part, in: collection.id) }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .buttonBorderShape(.capsule)
+                                        .controlSize(.small)
+                                        .tint(Color(red: 0.145, green: 0.827, blue: 0.400))
+                                        .disabled(model.working)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Add \(selectedCollections.count) Packs to WhatsApp")
+        .navigationBarTitleDisplayMode(.inline)
+        .overlay {
+            FullScreenConfettiView(trigger: confettiTrigger)
+                .allowsHitTesting(false)
+                .ignoresSafeArea()
+        }
+        .sensoryFeedback(.success, trigger: confettiTrigger)
+        .onChange(of: isAllComplete) { wasComplete, isNowComplete in
+            if !wasComplete && isNowComplete {
                 confettiTrigger += 1
             }
         }

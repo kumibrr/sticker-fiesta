@@ -722,6 +722,55 @@ final class LibraryModel: ObservableObject {
     }
 
     @discardableResult
+    private static let packOrderKey = "stickerFiestaPackOrder"
+
+    private func applySavedPackOrder(_ list: [StickerCollection]) -> [StickerCollection] {
+        guard let saved = UserDefaults.standard.stringArray(forKey: Self.packOrderKey), !saved.isEmpty else {
+            return list
+        }
+        let rank = Dictionary(uniqueKeysWithValues: saved.enumerated().map { ($1, $0) })
+        return list.sorted { lhs, rhs in
+            let l = rank[lhs.id] ?? Int.max
+            let r = rank[rhs.id] ?? Int.max
+            if l != r { return l < r }
+            return false
+        }
+    }
+
+    func movePack(from sourceID: String, to destinationID: String) {
+        guard sourceID != destinationID,
+              let fromIndex = collections.firstIndex(where: { $0.id == sourceID }),
+              let toIndex = collections.firstIndex(where: { $0.id == destinationID }) else { return }
+        let moved = collections.remove(at: fromIndex)
+        collections.insert(moved, at: toIndex)
+        UserDefaults.standard.set(collections.map(\.id), forKey: Self.packOrderKey)
+    }
+
+    func addMultipleToMessages(_ ids: [String]) async -> Int {
+        guard let messagesStore, !ids.isEmpty, !working else { return 0 }
+        var added = 0
+        _ = await perform("Adding 1 of \(ids.count) to iMessage…") {
+            let library = try await AppRuntime.library.value
+            for (index, id) in ids.enumerated() {
+                try Task.checkCancellation()
+                self.syncLabel = "Adding \(index + 1) of \(ids.count) to iMessage…"
+                do {
+                    let source = try await library.stickerSources(in: id)
+                    try await self.messagesExporter.publish(id: id, title: source.title, stickers: source.stickers,
+                                                            to: messagesStore)
+                    self.messagesPackIDs.insert(id)
+                    added += 1
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    continue
+                }
+            }
+            return added > 0 ? "Added \(added) pack\(added == 1 ? "" : "s") to iMessage." : nil
+        }
+        return added
+    }
+
     func addToMessages(_ id: String) async -> Bool {
         guard let messagesStore, addingToMessagesID == nil else { return false }
         addingToMessagesID = id
@@ -875,7 +924,7 @@ final class LibraryModel: ObservableObject {
         do {
             let library = try await AppRuntime.library.value
             let snapshot = try await library.snapshot()
-            collections = snapshot.collections
+            collections = applySavedPackOrder(snapshot.collections)
             CollectionIndex.write(snapshot.collections)
             let unreadable = !snapshot.unreadableIDs.isEmpty
             if hasUnreadablePacks != unreadable { hasUnreadablePacks = unreadable }
