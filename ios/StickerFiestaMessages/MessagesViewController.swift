@@ -26,7 +26,7 @@ final class MessagesViewController: MSStickerBrowserViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let barHeight: CGFloat = packs.count > 1 ? 48 : 0
+        let barHeight: CGFloat = packs.count > 1 ? 54 : 0
         packBarContainer.isHidden = packs.count <= 1
         if stickerBrowserView.contentInset.top != barHeight {
             stickerBrowserView.contentInset.top = barHeight
@@ -60,7 +60,7 @@ final class MessagesViewController: MSStickerBrowserViewController {
             packBarContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             packBarContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             packBarContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            packBarContainer.heightAnchor.constraint(equalToConstant: 48),
+            packBarContainer.heightAnchor.constraint(equalToConstant: 54),
 
             packBarScroll.topAnchor.constraint(equalTo: packBarContainer.contentView.topAnchor),
             packBarScroll.bottomAnchor.constraint(equalTo: packBarContainer.contentView.bottomAnchor),
@@ -100,16 +100,35 @@ final class MessagesViewController: MSStickerBrowserViewController {
             packBarStack.removeArrangedSubview(subview)
             subview.removeFromSuperview()
         }
+        guard let store else { return }
         for pack in packs {
             let isSelected = pack.id == selectedID
-            var config = isSelected ? UIButton.Configuration.filled() : UIButton.Configuration.tinted()
-            config.cornerStyle = .capsule
-            config.buttonSize = .small
-            config.title = pack.title
-            config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
-            let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
+            let button = UIButton(type: .custom, primaryAction: UIAction { [weak self] _ in
                 self?.selectPack(pack.id)
             })
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.accessibilityLabel = pack.title
+            button.layer.cornerRadius = 11
+            button.layer.cornerCurve = .continuous
+            button.clipsToBounds = true
+            button.backgroundColor = isSelected ? view.tintColor.withAlphaComponent(0.18) : .secondarySystemFill
+            button.layer.borderWidth = isSelected ? 2 : 0
+            button.layer.borderColor = isSelected ? view.tintColor.cgColor : nil
+
+            let imageView = UIImageView(image: UIImage(contentsOfFile: store.file(for: 0, in: pack).path))
+            imageView.contentMode = .scaleAspectFit
+            imageView.isUserInteractionEnabled = false
+            imageView.translatesAutoresizingMaskIntoConstraints = false
+            button.addSubview(imageView)
+
+            NSLayoutConstraint.activate([
+                button.widthAnchor.constraint(equalToConstant: 40),
+                button.heightAnchor.constraint(equalToConstant: 40),
+                imageView.topAnchor.constraint(equalTo: button.topAnchor, constant: 4),
+                imageView.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -4),
+                imageView.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 4),
+                imageView.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -4),
+            ])
             packBarStack.addArrangedSubview(button)
         }
     }
