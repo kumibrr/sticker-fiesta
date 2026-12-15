@@ -1958,14 +1958,14 @@ private struct BulkWhatsAppImportView: View {
                 ForEach(selectedCollections, id: \.id) { collection in
                     if !collection.parts.isEmpty {
                         Section(collection.title) {
-                            ForEach(collection.parts) { part in
+                            ForEach(Array(collection.parts.enumerated()), id: \.element.id) { index, part in
                                 HStack(spacing: 12) {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(collection.parts.count > 1 ? "Part \(part.partNumber)" : collection.title)
+                                        Text(collection.parts.count > 1 ? "Part \(index + 1)" : collection.title)
                                             .font(.subheadline.weight(.semibold))
                                         Text(part.confirmed ? "Added" : "\(part.stickerCount) stickers")
                                             .font(.caption)
-                                            .foregroundStyle(part.confirmed ? .green : .secondary)
+                                            .foregroundStyle(part.confirmed ? Color.green : Color.secondary)
                                     }
                                     Spacer()
                                     if part.confirmed {
