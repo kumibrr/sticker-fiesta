@@ -202,6 +202,11 @@ struct LibraryView: View {
                         homeWordmark
                     }
                 }
+                if !model.collections.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        selectionHeaderButton
+                    }
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if isSelectingPacks {
                         selectionConfirmControl
@@ -445,6 +450,38 @@ struct LibraryView: View {
                 .tint(accentInk)
                 .accessibilityLabel("Import selected packs")
             }
+        }
+    }
+
+    @ViewBuilder
+    private var selectionHeaderButton: some View {
+        let title: String = if !isSelectingPacks {
+            "Select"
+        } else if selectedPackIDs.isEmpty {
+            "Select All"
+        } else {
+            "Deselect All"
+        }
+        let action: () -> Void = {
+            if !isSelectingPacks {
+                isSelectingPacks = true
+                selectedPackIDs.removeAll()
+            } else if selectedPackIDs.isEmpty {
+                selectedPackIDs = Set(model.collections.map(\.id))
+            } else {
+                selectedPackIDs.removeAll()
+            }
+        }
+        if #available(iOS 26.0, *) {
+            Button(title, action: action)
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.glass)
+                .disabled(model.working)
+        } else {
+            Button(title, action: action)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(accentInk)
+                .disabled(model.working)
         }
     }
 
