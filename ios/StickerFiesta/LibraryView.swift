@@ -98,7 +98,6 @@ private enum LibraryDestination: Hashable {
     case collection(String)
     case stickers(String)
     case whatsAppImport(String)
-    case bulkWhatsAppImport([String])
     case providerDetail(String, String)
 }
 
@@ -115,11 +114,6 @@ struct LibraryView: View {
     @State private var addPackAction: AddPackAction?
     @State private var sendingCollection: StickerCollection?
     @State private var homeConfettiTrigger = 0
-    @State private var isSelectingPacks = false
-    @State private var selectedPackIDs: Set<String> = []
-    @State private var draggingPackID: String?
-    @State private var bulkFeedbackTrigger = 0
-    @State private var tileFrames: [String: CGRect] = [:]
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
@@ -144,10 +138,8 @@ struct LibraryView: View {
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
             }
-            .if(!isSelectingPacks) { view in
-                view.refreshable {
-                    await model.syncAll()
-                }
+            .refreshable {
+                await model.syncAll()
             }
             .background(fiestaCanvas)
             .overlay(alignment: .bottom) {
@@ -168,7 +160,6 @@ struct LibraryView: View {
                     .allowsHitTesting(false)
                 }
             }
-            .sensoryFeedback(.success, trigger: bulkFeedbackTrigger)
             .overlay {
                 FullScreenConfettiView(trigger: homeConfettiTrigger, origin: .topLeftLogo)
                     .allowsHitTesting(false)
@@ -187,8 +178,6 @@ struct LibraryView: View {
                     StickerGallery(model: model, id: id)
                 case .whatsAppImport(let id):
                     WhatsAppImportView(model: model, collectionID: id)
-                case .bulkWhatsAppImport(let ids):
-                    BulkWhatsAppImportView(model: model, collectionIDs: ids)
                 case .providerDetail(let id, let provider):
                     PackProviderDetailView(model: model, collectionID: id, provider: provider)
                 }
@@ -204,39 +193,27 @@ struct LibraryView: View {
                         homeWordmark
                     }
                 }
-                if !model.collections.isEmpty {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        selectionHeaderButton
-                    }
-                    if #available(iOS 26.0, *) {
-                        ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                    }
-                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if isSelectingPacks {
-                        selectionConfirmControl
-                    } else {
-                        Menu {
-                            Button {
-                                showingProviders = true
-                            } label: {
-                                Label("Add from a link", systemImage: "link")
-                            }
-                            Button {
-                                pickFile("files")
-                            } label: {
-                                Label("Import file", systemImage: "doc")
-                            }
+                    Menu {
+                        Button {
+                            showingProviders = true
                         } label: {
-                            Label("Add pack", systemImage: "plus")
+                            Label("Add from a link", systemImage: "link")
                         }
-                        .disabled(model.working)
-
-                        NavigationLink(value: LibraryDestination.settings) {
-                            Label("Settings", systemImage: "gearshape")
+                        Button {
+                            pickFile("files")
+                        } label: {
+                            Label("Import file", systemImage: "doc")
                         }
-                        .disabled(model.working)
+                    } label: {
+                        Label("Add pack", systemImage: "plus")
                     }
+                    .disabled(model.working)
+
+                    NavigationLink(value: LibraryDestination.settings) {
+                        Label("Settings", systemImage: "gearshape")
+                    }
+                    .disabled(model.working)
                 }
             }
         }
@@ -356,157 +333,9 @@ struct LibraryView: View {
         }
     }
 
-    private var orderedSelectedIDs: [String] {
-        model.collections.map(\.id).filter { selectedPackIDs.contains($0) }
-    }
-
-    @ViewBuilder
-    private var selectionConfirmControl: some View {
-        let ids = orderedSelectedIDs
-        if ids.isEmpty {
-            if #available(iOS 26.0, *) {
-                Button {
-                    withAnimation {
-                        selectedPackIDs.removeAll()
-                        isSelectingPacks = false
-                    }
-                } label: {
-                    Image(systemName: "checkmark")
-                        .font(.body.weight(.bold))
-                }
-                .buttonStyle(.glassProminent)
-                .tint(accentInk)
-                .accessibilityLabel("Done selecting")
-            } else {
-                Button {
-                    withAnimation {
-                        selectedPackIDs.removeAll()
-                        isSelectingPacks = false
-                    }
-                } label: {
-                    Image(systemName: "checkmark")
-                        .font(.body.weight(.bold))
-                }
-                .tint(accentInk)
-                .accessibilityLabel("Done selecting")
-            }
-        } else {
-            if #available(iOS 26.0, *) {
-                Menu {
-                    Button {
-                        withAnimation(.snappy(duration: 0.28)) {
-                            selectedPackIDs.removeAll()
-                            isSelectingPacks = false
-                        }
-                        navigationPath.append(.bulkWhatsAppImport(ids))
-                    } label: {
-                        Label("Add to WhatsApp (\(ids.count))", systemImage: "message.fill")
-                    }
-                    if model.supportsMessages {
-                        Button {
-                            Task {
-                                let count = await model.addMultipleToMessages(ids)
-                                if count > 0 {
-                                    bulkFeedbackTrigger += 1
-                                    withAnimation(.snappy(duration: 0.28)) {
-                                        selectedPackIDs.removeAll()
-                                        isSelectingPacks = false
-                                    }
-                                }
-                            }
-                        } label: {
-                            Label("Add to iMessage (\(ids.count))", systemImage: "bubble.left.and.bubble.right.fill")
-                        }
-                    }
-                    Divider()
-                    Button("Done") {
-                        withAnimation(.snappy(duration: 0.28)) {
-                            selectedPackIDs.removeAll()
-                            isSelectingPacks = false
-                        }
-                    }
-                } label: {
-                    Image(systemName: "checkmark")
-                        .font(.body.weight(.bold))
-                }
-                .buttonStyle(.glassProminent)
-                .tint(accentInk)
-                .accessibilityLabel("Import selected packs")
-            } else {
-                Menu {
-                    Button {
-                        withAnimation(.snappy(duration: 0.28)) {
-                            selectedPackIDs.removeAll()
-                            isSelectingPacks = false
-                        }
-                        navigationPath.append(.bulkWhatsAppImport(ids))
-                    } label: {
-                        Label("Add to WhatsApp (\(ids.count))", systemImage: "message.fill")
-                    }
-                    if model.supportsMessages {
-                        Button {
-                            Task {
-                                let count = await model.addMultipleToMessages(ids)
-                                if count > 0 {
-                                    bulkFeedbackTrigger += 1
-                                    withAnimation(.snappy(duration: 0.28)) {
-                                        selectedPackIDs.removeAll()
-                                        isSelectingPacks = false
-                                    }
-                                }
-                            }
-                        } label: {
-                            Label("Add to iMessage (\(ids.count))", systemImage: "bubble.left.and.bubble.right.fill")
-                        }
-                    }
-                    Divider()
-                    Button("Done") {
-                        withAnimation(.snappy(duration: 0.28)) {
-                            selectedPackIDs.removeAll()
-                            isSelectingPacks = false
-                        }
-                    }
-                } label: {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.title3.weight(.bold))
-                }
-                .tint(accentInk)
-                .accessibilityLabel("Import selected packs")
-            }
-        }
-    }
-
-    private var selectionHeaderButton: some View {
-        let title: String = if !isSelectingPacks {
-            "Select"
-        } else if selectedPackIDs.isEmpty {
-            "Select All"
-        } else {
-            "Deselect All"
-        }
-        return Button {
-            withAnimation(.snappy(duration: 0.28)) {
-                if !isSelectingPacks {
-                    selectedPackIDs.removeAll()
-                    isSelectingPacks = true
-                } else if selectedPackIDs.isEmpty {
-                    selectedPackIDs = Set(model.collections.map(\.id))
-                } else {
-                    selectedPackIDs.removeAll()
-                }
-            }
-        } label: {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .fixedSize()
-                .contentTransition(.interpolate)
-        }
-        .disabled(model.working)
-    }
-
     private var importActions: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
+            HStack {
                 libraryHeading.fixedSize()
                 Spacer()
                 openBotButton.fixedSize()
@@ -616,55 +445,13 @@ struct LibraryView: View {
                 let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
                 LazyVGrid(columns: gridColumns, spacing: 12) {
                     ForEach(model.collections, id: \.id) { collection in
-                        let selected = selectedPackIDs.contains(collection.id)
                         PackGridTile(
                             model: model,
                             collection: collection,
-                            hasUpdate: model.updatedCollectionIDs.contains(collection.id),
-                            isSelecting: isSelectingPacks,
-                            isSelected: selected
+                            hasUpdate: model.updatedCollectionIDs.contains(collection.id)
                         ) {
-                            if isSelectingPacks {
-                                if selected {
-                                    selectedPackIDs.remove(collection.id)
-                                } else {
-                                    selectedPackIDs.insert(collection.id)
-                                }
-                            } else {
-                                model.markPackSeen(collection.id)
-                                navigationPath.append(.collection(collection.id))
-                            }
-                        }
-                        .background(
-                            GeometryReader { proxy in
-                                Color.clear.onAppear {
-                                    tileFrames[collection.id] = proxy.frame(in: .named("packGrid"))
-                                }
-                                .onChange(of: proxy.frame(in: .named("packGrid"))) { _, frame in
-                                    tileFrames[collection.id] = frame
-                                }
-                            }
-                        )
-                        .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .onDrag {
-                            draggingPackID = collection.id
-                            return NSItemProvider(object: collection.id as NSString)
-                        }
-                        .onDrop(of: [.text], delegate: PackReorderDropDelegate(
-                            targetID: collection.id,
-                            draggingID: $draggingPackID,
-                            model: model
-                        ))
-                    }
-                }
-                .coordinateSpace(name: "packGrid")
-                .overlay {
-                    TwoFingerPanSelectOverlay { point in
-                        if !isSelectingPacks {
-                            isSelectingPacks = true
-                        }
-                        for (id, frame) in tileFrames where frame.contains(point) {
-                            selectedPackIDs.insert(id)
+                            model.markPackSeen(collection.id)
+                            navigationPath.append(.collection(collection.id))
                         }
                     }
                 }
@@ -894,161 +681,20 @@ private final class PackCoverCache {
     }
 }
 
-private extension View {
-    @ViewBuilder
-    func `if`<Content: View>(_ condition: Bool, transform: (Self) -> Content) -> some View {
-        if condition {
-            transform(self)
-        } else {
-            self
-        }
-    }
-}
-
-private struct TwoFingerPanSelectOverlay: UIViewRepresentable {
-    let onTouch: (CGPoint) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(onTouch: onTouch) }
-
-    func makeUIView(context: Context) -> AnchorView {
-        let view = AnchorView()
-        view.backgroundColor = .clear
-        view.isUserInteractionEnabled = false
-        view.coordinator = context.coordinator
-        return view
-    }
-
-    func updateUIView(_ uiView: AnchorView, context: Context) {
-        context.coordinator.onTouch = onTouch
-    }
-
-    final class AnchorView: UIView {
-        weak var coordinator: Coordinator?
-        private weak var attachedHost: UIView?
-        private var panGesture: UIPanGestureRecognizer?
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window == nil {
-                if let pan = panGesture { attachedHost?.removeGestureRecognizer(pan) }
-                attachedHost = nil
-                panGesture = nil
-                return
-            }
-            guard panGesture == nil, let coordinator else { return }
-            var host: UIView? = superview
-            while let current = host, !(current is UIScrollView) {
-                host = current.superview
-            }
-            let targetView = host ?? superview
-            guard let targetView else { return }
-            let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.handlePan(_:)))
-            pan.minimumNumberOfTouches = 2
-            pan.maximumNumberOfTouches = 2
-            pan.cancelsTouchesInView = false
-            pan.delegate = coordinator
-            targetView.addGestureRecognizer(pan)
-            attachedHost = targetView
-            panGesture = pan
-            coordinator.anchorView = self
-            coordinator.scrollView = targetView as? UIScrollView
-        }
-    }
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var onTouch: (CGPoint) -> Void
-        weak var anchorView: UIView?
-        weak var scrollView: UIScrollView?
-        init(onTouch: @escaping (CGPoint) -> Void) { self.onTouch = onTouch }
-
-        @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
-            switch gesture.state {
-            case .began:
-                scrollView?.isScrollEnabled = false
-                if let anchorView {
-                    onTouch(gesture.location(in: anchorView))
-                }
-            case .changed:
-                guard let anchorView else { return }
-                onTouch(gesture.location(in: anchorView))
-                if let scrollView {
-                    let inScroll = gesture.location(in: scrollView)
-                    let visibleTop = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-                    let visibleBottom = scrollView.contentOffset.y + scrollView.bounds.height - scrollView.adjustedContentInset.bottom
-                    let edgeMargin: CGFloat = 88
-                    let maxOffset = max(-scrollView.adjustedContentInset.top,
-                                        scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
-                    let minOffset = -scrollView.adjustedContentInset.top
-                    if inScroll.y > visibleBottom - edgeMargin {
-                        let nextY = min(maxOffset, scrollView.contentOffset.y + 10)
-                        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: nextY), animated: false)
-                    } else if inScroll.y < visibleTop + edgeMargin {
-                        let nextY = max(minOffset, scrollView.contentOffset.y - 10)
-                        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: nextY), animated: false)
-                    }
-                }
-            case .ended, .cancelled, .failed:
-                scrollView?.isScrollEnabled = true
-            default:
-                break
-            }
-        }
-
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            if let scrollView, otherGestureRecognizer === scrollView.panGestureRecognizer {
-                return false
-            }
-            return true
-        }
-    }
-}
-
-@MainActor
-private struct PackReorderDropDelegate: DropDelegate {
-    let targetID: String
-    @Binding var draggingID: String?
-    let model: LibraryModel
-
-    func dropEntered(info: DropInfo) {
-        guard let sourceID = draggingID, sourceID != targetID else { return }
-        withAnimation(.snappy(duration: 0.22)) {
-            model.movePack(from: sourceID, to: targetID)
-        }
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        draggingID = nil
-        return true
-    }
-}
-
 @MainActor
 private struct PackGridTile: View {
     let model: LibraryModel
     let collection: StickerCollection
     let hasUpdate: Bool
-    let isSelecting: Bool
-    let isSelected: Bool
-    let onLongPress: () -> Void
     let onTap: () -> Void
     @State private var cover: CGImage?
     @State private var coverRevision: UUID?
     @State private var iMessageFeedbackTrigger = 0
 
-    init(model: LibraryModel, collection: StickerCollection, hasUpdate: Bool,
-         isSelecting: Bool = false, isSelected: Bool = false,
-         onLongPress: @escaping () -> Void = {}, onTap: @escaping () -> Void) {
+    init(model: LibraryModel, collection: StickerCollection, hasUpdate: Bool, onTap: @escaping () -> Void) {
         self.model = model
         self.collection = collection
         self.hasUpdate = hasUpdate
-        self.isSelecting = isSelecting
-        self.isSelected = isSelected
-        self.onLongPress = onLongPress
         self.onTap = onTap
         let revision = collection.parts.first?.revision
         let cached = revision.flatMap {
@@ -1059,7 +705,8 @@ private struct PackGridTile: View {
     }
 
     var body: some View {
-        VStack(spacing: 6) {
+        Button(action: onTap) {
+            VStack(spacing: 6) {
                 ZStack(alignment: .topTrailing) {
                     ZStack(alignment: .bottom) {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -1080,18 +727,10 @@ private struct PackGridTile: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(isSelected ? accentInk : Color.primary.opacity(0.08),
-                                          lineWidth: isSelected ? 2.5 : 1)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                     )
 
-                    if isSelecting {
-                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(isSelected ? accentInk : Color.secondary)
-                            .background(Circle().fill(Color(.systemBackground).opacity(0.85)))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            .padding(6)
-                    } else if hasUpdate {
+                    if hasUpdate {
                         Text("New")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(Color(red: 0.20, green: 0.02, blue: 0.12))
@@ -1112,9 +751,8 @@ private struct PackGridTile: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
             }
-        .contentShape(Rectangle())
-        .onTapGesture { onTap() }
-        .accessibilityAddTraits(.isButton)
+        }
+        .buttonStyle(.plain)
         .task(id: collection.parts.first?.revision) {
             guard let revision = collection.parts.first?.revision, coverRevision != revision else { return }
             guard let image = await PackCoverCache.shared.load(for: collection.id, revision: revision, model: model),
@@ -2127,77 +1765,6 @@ private struct WhatsAppImportView: View {
         .onChange(of: model.pendingWhatsAppCelebrationID) { _, pendingID in
             if pendingID == collectionID {
                 model.pendingWhatsAppCelebrationID = nil
-                confettiTrigger += 1
-            }
-        }
-    }
-}
-
-@MainActor
-private struct BulkWhatsAppImportView: View {
-    @ObservedObject var model: LibraryModel
-    let collectionIDs: [String]
-    @State private var confettiTrigger = 0
-
-    private var selectedCollections: [StickerCollection] {
-        collectionIDs.compactMap { id in model.collections.first { $0.id == id } }
-    }
-
-    private var isAllComplete: Bool {
-        !selectedCollections.isEmpty && selectedCollections.allSatisfy {
-            $0.stickerCount > 0 && $0.confirmedStickerCount >= $0.stickerCount
-        }
-    }
-
-    var body: some View {
-        Form {
-            ExportFeedback(model: model)
-            if selectedCollections.isEmpty {
-                ContentUnavailableView("No packs selected", systemImage: "square.stack")
-            } else {
-                ForEach(selectedCollections, id: \.id) { collection in
-                    if !collection.parts.isEmpty {
-                        Section(collection.title) {
-                            ForEach(Array(collection.parts.enumerated()), id: \.element.id) { index, part in
-                                HStack(spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(collection.parts.count > 1 ? "Part \(index + 1)" : collection.title)
-                                            .font(.subheadline.weight(.semibold))
-                                        Text(part.confirmed ? "Added" : "\(part.stickerCount) stickers")
-                                            .font(.caption)
-                                            .foregroundStyle(part.confirmed ? Color.green : Color.secondary)
-                                    }
-                                    Spacer()
-                                    if part.confirmed {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(.green)
-                                    } else {
-                                        Button("Add") {
-                                            Task { await model.open(part, in: collection.id) }
-                                        }
-                                        .buttonStyle(.borderedProminent)
-                                        .buttonBorderShape(.capsule)
-                                        .controlSize(.small)
-                                        .tint(Color(red: 0.145, green: 0.827, blue: 0.400))
-                                        .disabled(model.working)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .navigationTitle("Add \(selectedCollections.count) Packs to WhatsApp")
-        .navigationBarTitleDisplayMode(.inline)
-        .overlay {
-            FullScreenConfettiView(trigger: confettiTrigger)
-                .allowsHitTesting(false)
-                .ignoresSafeArea()
-        }
-        .sensoryFeedback(.success, trigger: confettiTrigger)
-        .onChange(of: isAllComplete) { wasComplete, isNowComplete in
-            if !wasComplete && isNowComplete {
                 confettiTrigger += 1
             }
         }
