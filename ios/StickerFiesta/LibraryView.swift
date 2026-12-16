@@ -206,6 +206,9 @@ struct LibraryView: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         selectionHeaderButton
                     }
+                    if #available(iOS 26.0, *) {
+                        ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                    }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if isSelectingPacks {
@@ -453,7 +456,6 @@ struct LibraryView: View {
         }
     }
 
-    @ViewBuilder
     private var selectionHeaderButton: some View {
         let title: String = if !isSelectingPacks {
             "Select"
@@ -462,7 +464,7 @@ struct LibraryView: View {
         } else {
             "Deselect All"
         }
-        let action: () -> Void = {
+        return Button(title) {
             if !isSelectingPacks {
                 isSelectingPacks = true
                 selectedPackIDs.removeAll()
@@ -472,17 +474,8 @@ struct LibraryView: View {
                 selectedPackIDs.removeAll()
             }
         }
-        if #available(iOS 26.0, *) {
-            Button(title, action: action)
-                .font(.subheadline.weight(.semibold))
-                .buttonStyle(.glass)
-                .disabled(model.working)
-        } else {
-            Button(title, action: action)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(accentInk)
-                .disabled(model.working)
-        }
+        .font(.subheadline.weight(.semibold))
+        .disabled(model.working)
     }
 
     private var importActions: some View {
@@ -603,13 +596,7 @@ struct LibraryView: View {
                             collection: collection,
                             hasUpdate: model.updatedCollectionIDs.contains(collection.id),
                             isSelecting: isSelectingPacks,
-                            isSelected: selected,
-                            onLongPress: {
-                                if !isSelectingPacks {
-                                    isSelectingPacks = true
-                                }
-                                selectedPackIDs.insert(collection.id)
-                            }
+                            isSelected: selected
                         ) {
                             if isSelectingPacks {
                                 if selected {
@@ -633,18 +620,15 @@ struct LibraryView: View {
                             }
                         )
                         .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .if(isSelectingPacks) { view in
-                            view
-                                .onDrag {
-                                    draggingPackID = collection.id
-                                    return NSItemProvider(object: collection.id as NSString)
-                                }
-                                .onDrop(of: [.text], delegate: PackReorderDropDelegate(
-                                    targetID: collection.id,
-                                    draggingID: $draggingPackID,
-                                    model: model
-                                ))
+                        .onDrag {
+                            draggingPackID = collection.id
+                            return NSItemProvider(object: collection.id as NSString)
                         }
+                        .onDrop(of: [.text], delegate: PackReorderDropDelegate(
+                            targetID: collection.id,
+                            draggingID: $draggingPackID,
+                            model: model
+                        ))
                     }
                 }
                 .coordinateSpace(name: "packGrid")
@@ -1072,7 +1056,6 @@ private struct PackGridTile: View {
             }
         .contentShape(Rectangle())
         .onTapGesture { onTap() }
-        .onLongPressGesture(minimumDuration: 0.35) { onLongPress() }
         .accessibilityAddTraits(.isButton)
         .task(id: collection.parts.first?.revision) {
             guard let revision = collection.parts.first?.revision, coverRevision != revision else { return }
