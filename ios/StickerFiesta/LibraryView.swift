@@ -163,10 +163,6 @@ struct LibraryView: View {
                     .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
                     .padding(.bottom, 16)
                     .allowsHitTesting(false)
-                } else if isSelectingPacks && !selectedPackIDs.isEmpty {
-                    bulkImportBar
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 16)
                 }
             }
             .sensoryFeedback(.success, trigger: bulkFeedbackTrigger)
@@ -206,26 +202,30 @@ struct LibraryView: View {
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            showingProviders = true
+                    if isSelectingPacks {
+                        selectionConfirmControl
+                    } else {
+                        Menu {
+                            Button {
+                                showingProviders = true
+                            } label: {
+                                Label("Add from a link", systemImage: "link")
+                            }
+                            Button {
+                                pickFile("files")
+                            } label: {
+                                Label("Import file", systemImage: "doc")
+                            }
                         } label: {
-                            Label("Add from a link", systemImage: "link")
+                            Label("Add pack", systemImage: "plus")
                         }
-                        Button {
-                            pickFile("files")
-                        } label: {
-                            Label("Import file", systemImage: "doc")
-                        }
-                    } label: {
-                        Label("Add pack", systemImage: "plus")
-                    }
-                    .disabled(model.working)
+                        .disabled(model.working)
 
-                    NavigationLink(value: LibraryDestination.settings) {
-                        Label("Settings", systemImage: "gearshape")
+                        NavigationLink(value: LibraryDestination.settings) {
+                            Label("Settings", systemImage: "gearshape")
+                        }
+                        .disabled(model.working)
                     }
-                    .disabled(model.working)
                 }
             }
         }
@@ -349,104 +349,153 @@ struct LibraryView: View {
         model.collections.map(\.id).filter { selectedPackIDs.contains($0) }
     }
 
-    private var bulkImportBar: some View {
+    @ViewBuilder
+    private var selectionConfirmControl: some View {
         let ids = orderedSelectedIDs
-        return HStack(spacing: 10) {
-            Button {
-                isSelectingPacks = false
-                selectedPackIDs.removeAll()
-                navigationPath.append(.bulkWhatsAppImport(ids))
-            } label: {
-                Label("WhatsApp (\(ids.count))", systemImage: "message.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-            }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .tint(Color(red: 0.145, green: 0.827, blue: 0.400))
-
-            if model.supportsMessages {
+        if ids.isEmpty {
+            if #available(iOS 26.0, *) {
                 Button {
-                    Task {
-                        let count = await model.addMultipleToMessages(ids)
-                        if count > 0 {
-                            bulkFeedbackTrigger += 1
-                            isSelectingPacks = false
-                            selectedPackIDs.removeAll()
-                        }
-                    }
+                    isSelectingPacks = false
                 } label: {
-                    Label("iMessage (\(ids.count))", systemImage: "bubble.left.and.bubble.right.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.bold))
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
+                .buttonStyle(.glassProminent)
                 .tint(accentInk)
+                .accessibilityLabel("Done selecting")
+            } else {
+                Button {
+                    isSelectingPacks = false
+                } label: {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.bold))
+                }
+                .tint(accentInk)
+                .accessibilityLabel("Done selecting")
             }
-        }
-        .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
-    }
-
-    private var importActions: some View {
-        Group {
-            if isSelectingPacks {
-                HStack(spacing: 10) {
-                    let allSelected = !model.collections.isEmpty && selectedPackIDs.count == model.collections.count
-                    Button(allSelected ? "Deselect All" : "Select All") {
-                        if allSelected {
-                            selectedPackIDs.removeAll()
-                        } else {
-                            selectedPackIDs = Set(model.collections.map(\.id))
+        } else {
+            if #available(iOS 26.0, *) {
+                Menu {
+                    Button {
+                        isSelectingPacks = false
+                        selectedPackIDs.removeAll()
+                        navigationPath.append(.bulkWhatsAppImport(ids))
+                    } label: {
+                        Label("Add to WhatsApp (\(ids.count))", systemImage: "message.fill")
+                    }
+                    if model.supportsMessages {
+                        Button {
+                            Task {
+                                let count = await model.addMultipleToMessages(ids)
+                                if count > 0 {
+                                    bulkFeedbackTrigger += 1
+                                    isSelectingPacks = false
+                                    selectedPackIDs.removeAll()
+                                }
+                            }
+                        } label: {
+                            Label("Add to iMessage (\(ids.count))", systemImage: "bubble.left.and.bubble.right.fill")
                         }
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(accentInk)
-
-                    Spacer()
-
+                    Divider()
                     Button("Done") {
                         isSelectingPacks = false
                         selectedPackIDs.removeAll()
                     }
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(accentInk)
+                } label: {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.bold))
                 }
+                .buttonStyle(.glassProminent)
+                .tint(accentInk)
+                .accessibilityLabel("Import selected packs")
             } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack {
-                        libraryHeading.fixedSize()
-                        Spacer()
-                        if !model.collections.isEmpty {
-                            Button("Select") {
-                                isSelectingPacks = true
-                                selectedPackIDs.removeAll()
-                            }
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(accentInk)
-                            .padding(.trailing, 4)
-                        }
-                        openBotButton.fixedSize()
+                Menu {
+                    Button {
+                        isSelectingPacks = false
+                        selectedPackIDs.removeAll()
+                        navigationPath.append(.bulkWhatsAppImport(ids))
+                    } label: {
+                        Label("Add to WhatsApp (\(ids.count))", systemImage: "message.fill")
                     }
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            libraryHeading
-                            Spacer()
-                            if !model.collections.isEmpty {
-                                Button("Select") {
-                                    isSelectingPacks = true
+                    if model.supportsMessages {
+                        Button {
+                            Task {
+                                let count = await model.addMultipleToMessages(ids)
+                                if count > 0 {
+                                    bulkFeedbackTrigger += 1
+                                    isSelectingPacks = false
                                     selectedPackIDs.removeAll()
                                 }
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(accentInk)
                             }
+                        } label: {
+                            Label("Add to iMessage (\(ids.count))", systemImage: "bubble.left.and.bubble.right.fill")
                         }
-                        openBotButton
                     }
+                    Divider()
+                    Button("Done") {
+                        isSelectingPacks = false
+                        selectedPackIDs.removeAll()
+                    }
+                } label: {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title3.weight(.bold))
+                }
+                .tint(accentInk)
+                .accessibilityLabel("Import selected packs")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var selectAllToggleButton: some View {
+        let allSelected = !model.collections.isEmpty && selectedPackIDs.count == model.collections.count
+        let action: () -> Void = {
+            if allSelected {
+                selectedPackIDs.removeAll()
+            } else {
+                selectedPackIDs = Set(model.collections.map(\.id))
+            }
+        }
+        if #available(iOS 26.0, *) {
+            Button(action: action) {
+                Text(allSelected ? "Select None" : "Select All")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(accentInk)
+            }
+            .buttonStyle(.glass)
+            .tint(accentInk)
+        } else {
+            Button(action: action) {
+                Text(allSelected ? "Select None" : "Select All")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(accentInk)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+            }
+            .buttonStyle(.plain)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(accentInk.opacity(0.28), lineWidth: 1))
+        }
+    }
+
+    private var importActions: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                libraryHeading.fixedSize()
+                Spacer()
+                if isSelectingPacks {
+                    selectAllToggleButton.fixedSize()
+                }
+                openBotButton.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                libraryHeading
+                HStack(spacing: 8) {
+                    if isSelectingPacks {
+                        selectAllToggleButton
+                    }
+                    openBotButton
                 }
             }
         }
@@ -569,6 +618,15 @@ struct LibraryView: View {
                                 navigationPath.append(.collection(collection.id))
                             }
                         }
+                        .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .simultaneousGesture(
+                            LongPressGesture(minimumDuration: 0.35).onEnded { _ in
+                                if !isSelectingPacks {
+                                    isSelectingPacks = true
+                                }
+                                selectedPackIDs.insert(collection.id)
+                            }
+                        )
                         .onDrag {
                             draggingPackID = collection.id
                             return NSItemProvider(object: collection.id as NSString)
@@ -580,7 +638,6 @@ struct LibraryView: View {
                         ))
                     }
                 }
-                .padding(.bottom, isSelectingPacks ? 76 : 0)
             }
         }
     }
