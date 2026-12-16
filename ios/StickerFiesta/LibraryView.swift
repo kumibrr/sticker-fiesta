@@ -119,6 +119,7 @@ struct LibraryView: View {
     @State private var selectedPackIDs: Set<String> = []
     @State private var draggingPackID: String?
     @State private var bulkFeedbackTrigger = 0
+    @State private var tileFrames: [String: CGRect] = [:]
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
@@ -203,12 +204,8 @@ struct LibraryView: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if isSelectingPacks {
-                        selectionCycleButton
                         selectionConfirmControl
                     } else {
-                        if !model.collections.isEmpty {
-                            selectionCycleButton
-                        }
                         Menu {
                             Button {
                                 showingProviders = true
@@ -451,36 +448,6 @@ struct LibraryView: View {
         }
     }
 
-    private var selectionCycleButton: some View {
-        let icon: String
-        let label: String
-        if !isSelectingPacks {
-            icon = "checkmark.circle"
-            label = "Enter selection mode"
-        } else if selectedPackIDs.isEmpty {
-            icon = "checkmark.circle"
-            label = "Select all"
-        } else {
-            icon = "checkmark.circle.fill"
-            label = "Deselect all"
-        }
-        return Button {
-            if !isSelectingPacks {
-                isSelectingPacks = true
-                selectedPackIDs.removeAll()
-            } else if selectedPackIDs.isEmpty {
-                selectedPackIDs = Set(model.collections.map(\.id))
-            } else {
-                selectedPackIDs.removeAll()
-            }
-        } label: {
-            Image(systemName: icon)
-                .foregroundStyle(isSelectingPacks ? accentInk : Color.primary)
-        }
-        .disabled(model.working)
-        .accessibilityLabel(label)
-    }
-
     private var importActions: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
@@ -599,7 +566,13 @@ struct LibraryView: View {
                             collection: collection,
                             hasUpdate: model.updatedCollectionIDs.contains(collection.id),
                             isSelecting: isSelectingPacks,
-                            isSelected: selected
+                            isSelected: selected,
+                            onLongPress: {
+                                if !isSelectingPacks {
+                                    isSelectingPacks = true
+                                }
+                                selectedPackIDs.insert(collection.id)
+                            }
                         ) {
                             if isSelectingPacks {
                                 if selected {
@@ -612,6 +585,16 @@ struct LibraryView: View {
                                 navigationPath.append(.collection(collection.id))
                             }
                         }
+                        .background(
+                            GeometryReader { proxy in
+                                Color.clear.onAppear {
+                                    tileFrames[collection.id] = proxy.frame(in: .named("packGrid"))
+                                }
+                                .onChange(of: proxy.frame(in: .named("packGrid"))) { _, frame in
+                                    tileFrames[collection.id] = frame
+                                }
+                            }
+                        )
                         .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .onDrag {
                             draggingPackID = collection.id
@@ -622,6 +605,17 @@ struct LibraryView: View {
                             draggingID: $draggingPackID,
                             model: model
                         ))
+                    }
+                }
+                .coordinateSpace(name: "packGrid")
+                .overlay {
+                    TwoFingerPanSelectOverlay { point in
+                        if !isSelectingPacks {
+                            isSelectingPacks = true
+                        }
+                        for (id, frame) in tileFrames where frame.contains(point) {
+                            selectedPackIDs.insert(id)
+                        }
                     }
                 }
             }
@@ -850,6 +844,51 @@ private final class PackCoverCache {
     }
 }
 
+private struct TwoFingerPanSelectOverlay: UIViewRepresentable {
+    let onTouch: (CGPoint) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onTouch: onTouch) }
+
+    func makeUIView(context: Context) -> PassThroughView {
+        let view = PassThroughView()
+        view.backgroundColor = .clear
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.minimumNumberOfTouches = 2
+        pan.maximumNumberOfTouches = 2
+        pan.cancelsTouchesInView = false
+        pan.delegate = context.coordinator
+        view.addGestureRecognizer(pan)
+        return view
+    }
+
+    func updateUIView(_ uiView: PassThroughView, context: Context) {
+        context.coordinator.onTouch = onTouch
+    }
+
+    final class PassThroughView: UIView {
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            guard let event, event.allTouches?.count ?? 0 >= 2 else { return nil }
+            return self
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onTouch: (CGPoint) -> Void
+        init(onTouch: @escaping (CGPoint) -> Void) { self.onTouch = onTouch }
+
+        @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
+            guard gesture.state == .began || gesture.state == .changed else { return }
+            let location = gesture.location(in: gesture.view)
+            onTouch(location)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+    }
+}
+
 @MainActor
 private struct PackReorderDropDelegate: DropDelegate {
     let targetID: String
@@ -880,18 +919,21 @@ private struct PackGridTile: View {
     let hasUpdate: Bool
     let isSelecting: Bool
     let isSelected: Bool
+    let onLongPress: () -> Void
     let onTap: () -> Void
     @State private var cover: CGImage?
     @State private var coverRevision: UUID?
     @State private var iMessageFeedbackTrigger = 0
 
     init(model: LibraryModel, collection: StickerCollection, hasUpdate: Bool,
-         isSelecting: Bool = false, isSelected: Bool = false, onTap: @escaping () -> Void) {
+         isSelecting: Bool = false, isSelected: Bool = false,
+         onLongPress: @escaping () -> Void = {}, onTap: @escaping () -> Void) {
         self.model = model
         self.collection = collection
         self.hasUpdate = hasUpdate
         self.isSelecting = isSelecting
         self.isSelected = isSelected
+        self.onLongPress = onLongPress
         self.onTap = onTap
         let revision = collection.parts.first?.revision
         let cached = revision.flatMap {
@@ -902,8 +944,7 @@ private struct PackGridTile: View {
     }
 
     var body: some View {
-        Button(action: onTap) {
-            VStack(spacing: 6) {
+        VStack(spacing: 6) {
                 ZStack(alignment: .topTrailing) {
                     ZStack(alignment: .bottom) {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -956,8 +997,10 @@ private struct PackGridTile: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
             }
-        }
-        .buttonStyle(.plain)
+        .contentShape(Rectangle())
+        .onTapGesture { onTap() }
+        .onLongPressGesture(minimumDuration: 0.35) { onLongPress() }
+        .accessibilityAddTraits(.isButton)
         .task(id: collection.parts.first?.revision) {
             guard let revision = collection.parts.first?.revision, coverRevision != revision else { return }
             guard let image = await PackCoverCache.shared.load(for: collection.id, revision: revision, model: model),
