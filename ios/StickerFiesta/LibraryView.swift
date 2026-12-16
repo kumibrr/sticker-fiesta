@@ -2284,7 +2284,7 @@ private struct CollectionView: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text("iMessage")
                                             .font(.body)
-                                        Text(isInMessages ? "Open + → Sticker Fiesta in Messages" : "iMessage app")
+                                        Text(isInMessages ? "Added to iMessage" : "Ready to add")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }
