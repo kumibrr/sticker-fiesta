@@ -366,7 +366,9 @@ struct LibraryView: View {
         if ids.isEmpty {
             if #available(iOS 26.0, *) {
                 Button {
-                    isSelectingPacks = false
+                    withAnimation(.snappy(duration: 0.28)) {
+                        isSelectingPacks = false
+                    }
                 } label: {
                     Image(systemName: "checkmark")
                         .font(.body.weight(.bold))
@@ -376,7 +378,9 @@ struct LibraryView: View {
                 .accessibilityLabel("Done selecting")
             } else {
                 Button {
-                    isSelectingPacks = false
+                    withAnimation(.snappy(duration: 0.28)) {
+                        isSelectingPacks = false
+                    }
                 } label: {
                     Image(systemName: "checkmark")
                         .font(.body.weight(.bold))
@@ -410,8 +414,10 @@ struct LibraryView: View {
                     }
                     Divider()
                     Button("Done") {
-                        isSelectingPacks = false
-                        selectedPackIDs.removeAll()
+                        withAnimation(.snappy(duration: 0.28)) {
+                            selectedPackIDs.removeAll()
+                            isSelectingPacks = false
+                        }
                     }
                 } label: {
                     Image(systemName: "checkmark")
@@ -445,8 +451,10 @@ struct LibraryView: View {
                     }
                     Divider()
                     Button("Done") {
-                        isSelectingPacks = false
-                        selectedPackIDs.removeAll()
+                        withAnimation(.snappy(duration: 0.28)) {
+                            selectedPackIDs.removeAll()
+                            isSelectingPacks = false
+                        }
                     }
                 } label: {
                     Image(systemName: "checkmark.circle.fill")
