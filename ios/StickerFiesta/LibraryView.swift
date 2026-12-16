@@ -241,6 +241,7 @@ struct LibraryView: View {
             }
         }
         .fontDesign(.rounded)
+        .animation(.snappy(duration: 0.28), value: isSelectingPacks)
         .onChange(of: model.hasLoadedLibrary ? incomingURL : nil, initial: true) { _, pendingURL in
             guard let url = pendingURL else { return }
             incomingURL = nil
@@ -392,8 +393,10 @@ struct LibraryView: View {
             if #available(iOS 26.0, *) {
                 Menu {
                     Button {
-                        isSelectingPacks = false
-                        selectedPackIDs.removeAll()
+                        withAnimation(.snappy(duration: 0.28)) {
+                            selectedPackIDs.removeAll()
+                            isSelectingPacks = false
+                        }
                         navigationPath.append(.bulkWhatsAppImport(ids))
                     } label: {
                         Label("Add to WhatsApp (\(ids.count))", systemImage: "message.fill")
@@ -404,8 +407,10 @@ struct LibraryView: View {
                                 let count = await model.addMultipleToMessages(ids)
                                 if count > 0 {
                                     bulkFeedbackTrigger += 1
-                                    isSelectingPacks = false
-                                    selectedPackIDs.removeAll()
+                                    withAnimation(.snappy(duration: 0.28)) {
+                                        selectedPackIDs.removeAll()
+                                        isSelectingPacks = false
+                                    }
                                 }
                             }
                         } label: {
@@ -429,8 +434,10 @@ struct LibraryView: View {
             } else {
                 Menu {
                     Button {
-                        isSelectingPacks = false
-                        selectedPackIDs.removeAll()
+                        withAnimation(.snappy(duration: 0.28)) {
+                            selectedPackIDs.removeAll()
+                            isSelectingPacks = false
+                        }
                         navigationPath.append(.bulkWhatsAppImport(ids))
                     } label: {
                         Label("Add to WhatsApp (\(ids.count))", systemImage: "message.fill")
@@ -441,8 +448,10 @@ struct LibraryView: View {
                                 let count = await model.addMultipleToMessages(ids)
                                 if count > 0 {
                                     bulkFeedbackTrigger += 1
-                                    isSelectingPacks = false
-                                    selectedPackIDs.removeAll()
+                                    withAnimation(.snappy(duration: 0.28)) {
+                                        selectedPackIDs.removeAll()
+                                        isSelectingPacks = false
+                                    }
                                 }
                             }
                         } label: {
