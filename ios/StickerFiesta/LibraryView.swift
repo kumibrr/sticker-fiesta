@@ -467,9 +467,7 @@ struct LibraryView: View {
             "Deselect All"
         }
         return Button {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
+            withAnimation(.snappy(duration: 0.28)) {
                 if !isSelectingPacks {
                     selectedPackIDs.removeAll()
                     isSelectingPacks = true
@@ -483,7 +481,7 @@ struct LibraryView: View {
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .fixedSize()
-                .transaction { $0.animation = nil }
+                .contentTransition(.interpolate)
         }
         .disabled(model.working)
     }
