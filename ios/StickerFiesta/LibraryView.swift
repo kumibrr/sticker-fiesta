@@ -144,8 +144,10 @@ struct LibraryView: View {
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
             }
-            .refreshable {
-                await model.syncAll()
+            .if(!isSelectingPacks) { view in
+                view.refreshable {
+                    await model.syncAll()
+                }
             }
             .background(fiestaCanvas)
             .overlay(alignment: .bottom) {
@@ -925,23 +927,55 @@ private struct TwoFingerPanSelectOverlay: UIViewRepresentable {
             attachedHost = targetView
             panGesture = pan
             coordinator.anchorView = self
+            coordinator.scrollView = targetView as? UIScrollView
         }
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var onTouch: (CGPoint) -> Void
         weak var anchorView: UIView?
+        weak var scrollView: UIScrollView?
         init(onTouch: @escaping (CGPoint) -> Void) { self.onTouch = onTouch }
 
         @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
-            guard gesture.state == .began || gesture.state == .changed, let anchorView else { return }
-            let location = gesture.location(in: anchorView)
-            onTouch(location)
+            switch gesture.state {
+            case .began:
+                scrollView?.isScrollEnabled = false
+                if let anchorView {
+                    onTouch(gesture.location(in: anchorView))
+                }
+            case .changed:
+                guard let anchorView else { return }
+                onTouch(gesture.location(in: anchorView))
+                if let scrollView {
+                    let inScroll = gesture.location(in: scrollView)
+                    let visibleTop = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+                    let visibleBottom = scrollView.contentOffset.y + scrollView.bounds.height - scrollView.adjustedContentInset.bottom
+                    let edgeMargin: CGFloat = 88
+                    let maxOffset = max(-scrollView.adjustedContentInset.top,
+                                        scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+                    let minOffset = -scrollView.adjustedContentInset.top
+                    if inScroll.y > visibleBottom - edgeMargin {
+                        let nextY = min(maxOffset, scrollView.contentOffset.y + 10)
+                        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: nextY), animated: false)
+                    } else if inScroll.y < visibleTop + edgeMargin {
+                        let nextY = max(minOffset, scrollView.contentOffset.y - 10)
+                        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: nextY), animated: false)
+                    }
+                }
+            case .ended, .cancelled, .failed:
+                scrollView?.isScrollEnabled = true
+            default:
+                break
+            }
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            true
+            if let scrollView, otherGestureRecognizer === scrollView.panGestureRecognizer {
+                return false
+            }
+            return true
         }
     }
 }
