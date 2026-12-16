@@ -596,15 +596,18 @@ struct LibraryView: View {
                             }
                         )
                         .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .onDrag {
-                            draggingPackID = collection.id
-                            return NSItemProvider(object: collection.id as NSString)
+                        .if(isSelectingPacks) { view in
+                            view
+                                .onDrag {
+                                    draggingPackID = collection.id
+                                    return NSItemProvider(object: collection.id as NSString)
+                                }
+                                .onDrop(of: [.text], delegate: PackReorderDropDelegate(
+                                    targetID: collection.id,
+                                    draggingID: $draggingPackID,
+                                    model: model
+                                ))
                         }
-                        .onDrop(of: [.text], delegate: PackReorderDropDelegate(
-                            targetID: collection.id,
-                            draggingID: $draggingPackID,
-                            model: model
-                        ))
                     }
                 }
                 .coordinateSpace(name: "packGrid")
@@ -844,41 +847,74 @@ private final class PackCoverCache {
     }
 }
 
+private extension View {
+    @ViewBuilder
+    func `if`<Content: View>(_ condition: Bool, transform: (Self) -> Content) -> some View {
+        if condition {
+            transform(self)
+        } else {
+            self
+        }
+    }
+}
+
 private struct TwoFingerPanSelectOverlay: UIViewRepresentable {
     let onTouch: (CGPoint) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onTouch: onTouch) }
 
-    func makeUIView(context: Context) -> PassThroughView {
-        let view = PassThroughView()
+    func makeUIView(context: Context) -> AnchorView {
+        let view = AnchorView()
         view.backgroundColor = .clear
-        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
-        pan.minimumNumberOfTouches = 2
-        pan.maximumNumberOfTouches = 2
-        pan.cancelsTouchesInView = false
-        pan.delegate = context.coordinator
-        view.addGestureRecognizer(pan)
+        view.isUserInteractionEnabled = false
+        view.coordinator = context.coordinator
         return view
     }
 
-    func updateUIView(_ uiView: PassThroughView, context: Context) {
+    func updateUIView(_ uiView: AnchorView, context: Context) {
         context.coordinator.onTouch = onTouch
     }
 
-    final class PassThroughView: UIView {
-        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-            guard let event, event.allTouches?.count ?? 0 >= 2 else { return nil }
-            return self
+    final class AnchorView: UIView {
+        weak var coordinator: Coordinator?
+        private weak var attachedHost: UIView?
+        private var panGesture: UIPanGestureRecognizer?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil {
+                if let pan = panGesture { attachedHost?.removeGestureRecognizer(pan) }
+                attachedHost = nil
+                panGesture = nil
+                return
+            }
+            guard panGesture == nil, let coordinator else { return }
+            var host: UIView? = superview
+            while let current = host, !(current is UIScrollView) {
+                host = current.superview
+            }
+            let targetView = host ?? superview
+            guard let targetView else { return }
+            let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.handlePan(_:)))
+            pan.minimumNumberOfTouches = 2
+            pan.maximumNumberOfTouches = 2
+            pan.cancelsTouchesInView = false
+            pan.delegate = coordinator
+            targetView.addGestureRecognizer(pan)
+            attachedHost = targetView
+            panGesture = pan
+            coordinator.anchorView = self
         }
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var onTouch: (CGPoint) -> Void
+        weak var anchorView: UIView?
         init(onTouch: @escaping (CGPoint) -> Void) { self.onTouch = onTouch }
 
         @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
-            guard gesture.state == .began || gesture.state == .changed else { return }
-            let location = gesture.location(in: gesture.view)
+            guard gesture.state == .began || gesture.state == .changed, let anchorView else { return }
+            let location = gesture.location(in: anchorView)
             onTouch(location)
         }
 
