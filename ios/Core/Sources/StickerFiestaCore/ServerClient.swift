@@ -47,13 +47,18 @@ public struct TrackedBotPack: Equatable, Identifiable, Sendable {
     public let reference: String
     public let title: String
     public let fromTelegramBot: Bool
+    public let stickerCount: Int
+    public let coverURL: String?
 
-    public init(id: Int64, source: String, reference: String, title: String, fromTelegramBot: Bool) {
+    public init(id: Int64, source: String, reference: String, title: String, fromTelegramBot: Bool,
+                stickerCount: Int = 0, coverURL: String? = nil) {
         self.id = id
         self.source = source
         self.reference = reference
         self.title = title
         self.fromTelegramBot = fromTelegramBot
+        self.stickerCount = stickerCount
+        self.coverURL = coverURL
     }
 }
 
@@ -361,6 +366,8 @@ public struct StickerFiestaServerClient: StickerFeed {
                 let reference: String
                 let title: String
                 let from_telegram_bot: Bool?
+                let sticker_count: Int?
+                let cover_url: String?
             }
             let items: [Item]
         }
@@ -375,9 +382,31 @@ public struct StickerFiestaServerClient: StickerFeed {
                     source: $0.source,
                     reference: $0.reference,
                     title: $0.title,
-                    fromTelegramBot: $0.from_telegram_bot ?? false
+                    fromTelegramBot: $0.from_telegram_bot ?? false,
+                    stickerCount: $0.sticker_count ?? 0,
+                    coverURL: $0.cover_url
                 )
             }
+    }
+
+    public func fetchCover(path: String) async throws -> Data {
+        let request = makeRequest(path: path, method: "GET", authenticated: true)
+        return try await send(request, limit: 512 * 1024)
+    }
+
+    public func registerTrackedTelegramPack(reference: String, title: String? = nil, stickerCount: Int? = nil) async {
+        struct Payload: Encodable {
+            let reference: String
+            let title: String?
+            let sticker_count: Int?
+        }
+        guard let body = try? JSONEncoder().encode(Payload(reference: reference, title: title, sticker_count: stickerCount)) else {
+            return
+        }
+        var request = makeRequest(path: "/api/tracked/register", method: "POST", authenticated: true)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        _ = try? await send(request, limit: 64 * 1024)
     }
 
     public func fetchSet(_ name: String) async throws -> RemoteSet {

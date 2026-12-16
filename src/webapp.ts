@@ -10,7 +10,7 @@ import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { ArchiveSelectionRequired } from "./archives.ts";
-import { splitPack } from "./media.ts";
+import { encodeStaticPng, renderFrames, splitPack } from "./media.ts";
 import { MAX_PACK_BYTES, STICKER_FIESTA_PACK_MIME, TransferError } from "./model.ts";
 import { PendingArchiveUploads } from "./pending-uploads.ts";
 import {
@@ -49,6 +49,7 @@ const EXPORT_BUNDLE_ROUTE_RE = /^\/api\/exports\/([\w-]{16,64})\/bundle\.zip$/;
 const EXPORT_RECORD_ROUTE_RE = /^\/api\/exports\/([\w-]{16,64})$/;
 const EXPORT_PREVIEW_ROUTE_RE = /^\/api\/exports\/([\w-]{16,64})\/preview\/(\d{1,3})\.png$/;
 const TELEGRAM_STICKER_SET_ROUTE_RE = /^\/api\/telegram\/sticker-set\/([A-Za-z0-9_]{1,64})$/;
+const TELEGRAM_COVER_ROUTE_RE = /^\/api\/telegram\/cover\/([A-Za-z0-9_]{1,64})$/;
 const TRACKED_SYNC_ROUTE_RE = /^\/api\/tracked\/(\d+)\/sync$/;
 const TRACKED_ITEM_ROUTE_RE = /^\/api\/tracked\/(\d+)$/;
 
@@ -147,6 +148,7 @@ function serializeTracked(store: FiestaStore, item: TrackedPack) {
     ...metadata,
     title: title || item.reference,
     from_telegram_bot: Boolean(chat_id && !chat_id.startsWith("web:")),
+    cover_url: item.source === "telegram" ? `/api/telegram/cover/${encodeURIComponent(item.reference)}` : null,
     latest_export: serializeExport(store, last_export_token ? store.getExport(last_export_token) : null),
   };
 }
@@ -2348,7 +2350,7 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
   if (publicConfig.publicMode && path.startsWith("/api/") && path !== "/api/health" && path !== "/api/ready" && path !== "/api/info" && path !== "/api/telegram/webhook") {
     const clientIp = extractClientIp(request, publicConfig);
     const isSessionEndpoint = path === "/api/session";
-    const isFileDownload = path === "/api/telegram/file" || path.startsWith("/api/exports/");
+    const isFileDownload = path === "/api/telegram/file" || path.startsWith("/api/telegram/cover/") || path.startsWith("/api/exports/");
     const bucket = isSessionEndpoint ? `session:${clientIp}` : isFileDownload ? `file:${clientIp}` : `api:${clientIp}`;
     const limit = isSessionEndpoint
       ? publicConfig.sessionRateLimitMax
@@ -2464,7 +2466,8 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
   const protectedRoute = path === "/api/convert" || path === "/api/upload" || path === "/api/upload/select" ||
     trackingRoute || Boolean(exportMatch);
   const stickerSetMatch = path.startsWith("/api/telegram/sticker-set/") ? TELEGRAM_STICKER_SET_ROUTE_RE.exec(path) : null;
-  const publicApiRoute = protectedRoute || stickerSetMatch || path === "/api/telegram/file";
+  const coverMatch = path.startsWith("/api/telegram/cover/") ? TELEGRAM_COVER_ROUTE_RE.exec(path) : null;
+  const publicApiRoute = protectedRoute || stickerSetMatch || coverMatch || path === "/api/telegram/file";
   const publicAuthorized = publicConfig.publicMode && verifyPublicAuthorization(request, publicConfig);
   const rawToken = bearerToken(request);
   const session = rawToken ? store.getAuthSession(rawToken) : null;
@@ -2527,6 +2530,41 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
         return Buffer.from(JSON.stringify(set));
       });
       return send(response, 200, body, "application/json; charset=utf-8", undefined, acceptEncoding);
+    }
+    if (coverMatch) {
+      if (!publicAuthorized && !session) return signInRequired();
+      const name = coverMatch[1];
+      let png = await store.getTelegramCover(name);
+      if (!png) {
+        const setBody = await telegramCache.sets.get(name, async () => {
+          const set = await (deps.fetchStickerSet ?? fetchTelegramStickerSetRaw)(name);
+          return Buffer.from(JSON.stringify(set));
+        });
+        const set = JSON.parse(setBody.toString("utf8")) as RawTelegramStickerSet;
+        const first = set.stickers?.[0];
+        if (!first) return json(404, { error: "Sticker pack has no stickers." });
+        const firstMeta = first as { thumbnail?: { file_id?: string }; thumb?: { file_id?: string } };
+        const thumbId = firstMeta.thumbnail?.file_id ?? firstMeta.thumb?.file_id ?? first.file_id;
+        const raw = await telegramCache.files.get(thumbId, () => (deps.fetchStickerFile ?? fetchTelegramFileRaw)(thumbId));
+        const usingFull = thumbId === first.file_id;
+        const format = usingFull && first.is_animated ? "tgs" : usingFull && first.is_video ? "webm" : "webp";
+        if (format === "webp") {
+          png = await encodeStaticPng(raw, [192, 192]);
+        } else {
+          const rendered = await renderFrames({ name: "cover", description: "", data: raw, format, emojis: [] }, { firstFrameOnly: true });
+          const sharp = (await import("sharp")).default;
+          const frame = rendered.frames[0];
+          png = await sharp(frame.rgba, { raw: { width: frame.width, height: frame.height, channels: 4 } })
+            .resize(192, 192, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } })
+            .png()
+            .toBuffer();
+        }
+        void store.saveTelegramCover(name, png).catch(() => {});
+      }
+      return send(response, 200, png, "image/png", {
+        "Cache-Control": "public, max-age=86400",
+        Vary: "Authorization",
+      });
     }
     if (path === "/api/telegram/file") {
       if (!publicAuthorized && !session) return signInRequired();
@@ -2629,6 +2667,16 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
       if (!nonce) return json(400, { error: "Missing login nonce." });
       store.cancelAuthChallenge(nonce);
       return json(200, { ok: true });
+    }
+    if (path === "/api/tracked/register") {
+      const input = await readJson(request);
+      const reference = text(input.reference);
+      if (!reference) throw new TransferError("Enter a sticker pack link or ID.");
+      const title = text(input.title);
+      const stickerCount = typeof input.sticker_count === "number" ? input.sticker_count : undefined;
+      const chatId = ownerId === undefined ? "" : `web:${ownerId}`;
+      const item = store.registerTrackedTelegramPack(reference, chatId, title, stickerCount);
+      return json(200, { tracked: serializeTracked(store, item) });
     }
     if (path === "/api/convert" || path === "/api/tracked") {
       const input = await readJson(request);

@@ -415,7 +415,7 @@ struct LibraryView: View {
             if model.collections.isEmpty && !model.hasLoadedLibrary {
                 ProgressView("Loading saved packs…")
                     .frame(maxWidth: .infinity)
-            } else if model.collections.isEmpty {
+            } else if model.collections.isEmpty && model.pendingRemotePacks.isEmpty {
                 if model.hasUnreadablePacks {
                     ContentUnavailableView("Saved packs unavailable", systemImage: "square.stack")
                 } else {
@@ -453,6 +453,12 @@ struct LibraryView: View {
                             model.markPackSeen(collection.id)
                             navigationPath.append(.collection(collection.id))
                         }
+                    }
+                    ForEach(model.pendingRemotePacks) { pending in
+                        PendingPackGridTile(
+                            pack: pending,
+                            cover: model.remoteCoverImages[pending.reference.lowercased()]
+                        )
                     }
                 }
             }
@@ -678,6 +684,75 @@ private final class PackCoverCache {
                 }
             }
         }
+    }
+}
+
+@MainActor
+private struct PendingPackGridTile: View {
+    let pack: TrackedBotPack
+    let cover: CGImage?
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(fiestaTile)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(fiestaBorder, lineWidth: 0.75)
+                    )
+                    .aspectRatio(1, contentMode: .fit)
+
+                if let cover {
+                    Image(decorative: cover, scale: 1)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(10)
+                        .opacity(0.45)
+                } else {
+                    Image(systemName: "face.smiling")
+                        .font(.title)
+                        .foregroundStyle(.tertiary)
+                        .opacity(0.5)
+                }
+
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.black.opacity(0.28))
+
+                HomeScreenDownloadRing()
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .aspectRatio(1, contentMode: .fit)
+
+            Text(pack.title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .accessibilityLabel("\(pack.title), downloading")
+    }
+}
+
+private struct HomeScreenDownloadRing: View {
+    @State private var spinning = false
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color.black.opacity(0.35))
+                .frame(width: 40, height: 40)
+            Circle()
+                .stroke(Color.white.opacity(0.28), lineWidth: 3)
+                .frame(width: 30, height: 30)
+            Circle()
+                .trim(from: 0, to: 0.68)
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .frame(width: 30, height: 30)
+                .rotationEffect(.degrees(spinning ? 360 : 0))
+                .animation(.linear(duration: 1.0).repeatForever(autoreverses: false), value: spinning)
+        }
+        .onAppear { spinning = true }
     }
 }
 

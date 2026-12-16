@@ -151,6 +151,8 @@ final class LibraryModel: ObservableObject {
     @Published var messagesPackIDs: Set<String> = []
     @Published var addingToMessagesID: String?
     @Published var pendingWhatsAppCelebrationID: String?
+    @Published private(set) var pendingRemotePacks: [TrackedBotPack] = []
+    @Published private(set) var remoteCoverImages: [String: CGImage] = [:]
 
     var working: Bool { syncLabel != nil }
     var awaitingFileDecision: Bool { fileUploadRequest != nil || creatorPackRequest != nil || convertingFileUpload }
@@ -200,11 +202,41 @@ final class LibraryModel: ObservableObject {
         var existingNames = Set(trackedSets.map { $0.telegramName.lowercased() })
         let missing = remotePacks.filter { existingNames.insert($0.reference.lowercased()).inserted }
         guard !missing.isEmpty else { return }
+
+        pendingRemotePacks = missing
+        let coverTask = Task { [weak self] in
+            await withTaskGroup(of: (String, CGImage?).self) { group in
+                for pack in missing {
+                    guard let coverPath = pack.coverURL else { continue }
+                    let key = pack.reference.lowercased()
+                    group.addTask {
+                        guard let data = try? await client.fetchCover(path: coverPath),
+                              let source = CGImageSourceCreateWithData(data as CFData, nil),
+                              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                            return (key, nil)
+                        }
+                        return (key, image)
+                    }
+                }
+                for await (key, image) in group {
+                    if let image {
+                        await MainActor.run {
+                            self?.remoteCoverImages[key] = image
+                        }
+                    }
+                }
+            }
+        }
+        defer {
+            coverTask.cancel()
+            pendingRemotePacks = []
+        }
+
         _ = await perform("Syncing \(missing.count) pack\(missing.count == 1 ? "" : "s")…") {
             let library = try await AppRuntime.library.value
             let concurrency = min(4, missing.count)
             var imported = 0
-            try await withThrowingTaskGroup(of: Bool.self) { group in
+            try await withThrowingTaskGroup(of: (String, Bool).self) { group in
                 var nextIndex = 0
 
                 func enqueue(_ index: Int) {
@@ -213,11 +245,11 @@ final class LibraryModel: ObservableObject {
                         try Task.checkCancellation()
                         do {
                             _ = try await library.trackAndSync(reference, from: client)
-                            return true
+                            return (reference, true)
                         } catch is CancellationError {
                             throw CancellationError()
                         } catch {
-                            return false
+                            return (reference, false)
                         }
                     }
                 }
@@ -227,7 +259,9 @@ final class LibraryModel: ObservableObject {
                     nextIndex += 1
                 }
 
-                while let ok = try await group.next() {
+                while let (reference, ok) = try await group.next() {
+                    let key = reference.lowercased()
+                    self.pendingRemotePacks.removeAll { $0.reference.lowercased() == key }
                     if ok {
                         imported += 1
                         await self.reload()
@@ -286,6 +320,14 @@ final class LibraryModel: ObservableObject {
             let library = try await AppRuntime.library.value
             let collection = try await library.trackAndSync(name, from: feed)
             collectionID = collection.id
+            if let session = try? AppRuntime.activeSession(), let url = session.url {
+                let client = StickerFiestaServerClient(baseURL: url, sessionToken: session.sessionToken)
+                let title = collection.title
+                let count = collection.stickerCount
+                Task.detached(priority: .utility) {
+                    await client.registerTrackedTelegramPack(reference: name, title: title, stickerCount: count)
+                }
+            }
             return "Sticker set is ready."
         }
         return imported ? collectionID : nil

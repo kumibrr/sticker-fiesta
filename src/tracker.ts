@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
-import { lstat, rename, writeFile } from "node:fs/promises";
+import { lstat, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -781,6 +781,44 @@ export class FiestaStore {
     return this.db.prepare(`
       SELECT * FROM tracked_packs WHERE source = ? AND reference = ? AND receiver = ? AND target = ? AND chat_id = ?
     `).get(...keys) as unknown as TrackedPack;
+  }
+
+  registerTrackedTelegramPack(reference: string, chatId: string, title?: string, stickerCount?: number): TrackedPack {
+    const item = this.addTracked("telegram", reference, "whatsapp", { chatId });
+    const nextTitle = title?.trim() || "";
+    const nextCount = typeof stickerCount === "number" && stickerCount > 0 ? stickerCount : 0;
+    if ((nextTitle && !item.title) || (nextCount > 0 && item.sticker_count === 0)) {
+      this.db.prepare(`
+        UPDATE tracked_packs
+           SET title = CASE WHEN title = '' AND ? != '' THEN ? ELSE title END,
+               sticker_count = CASE WHEN sticker_count = 0 AND ? > 0 THEN ? ELSE sticker_count END
+         WHERE id = ?
+      `).run(nextTitle, nextTitle, nextCount, nextCount, item.id);
+      return this.db.prepare("SELECT * FROM tracked_packs WHERE id = ?").get(item.id) as unknown as TrackedPack;
+    }
+    return item;
+  }
+
+  private telegramCoverPath(name: string): string {
+    const safe = name.toLowerCase().replace(/[^a-z0-9_]/g, "");
+    return join(this.previewsDir, "covers", `${safe}.png`);
+  }
+
+  async getTelegramCover(name: string): Promise<Buffer | null> {
+    try {
+      return await readFile(this.telegramCoverPath(name));
+    } catch {
+      return null;
+    }
+  }
+
+  async saveTelegramCover(name: string, png: Buffer): Promise<void> {
+    const dir = join(this.previewsDir, "covers");
+    mkdirSync(dir, { recursive: true });
+    const target = this.telegramCoverPath(name);
+    const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+    await writeFile(tmp, png);
+    await rename(tmp, target);
   }
 
   private findTrackedAlias(source: string, reference: string, receiver: string, target: string, chatId: string): TrackedPack | undefined {
