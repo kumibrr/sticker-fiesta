@@ -203,8 +203,12 @@ struct LibraryView: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if isSelectingPacks {
+                        selectionCycleButton
                         selectionConfirmControl
                     } else {
+                        if !model.collections.isEmpty {
+                            selectionCycleButton
+                        }
                         Menu {
                             Button {
                                 showingProviders = true
@@ -447,36 +451,34 @@ struct LibraryView: View {
         }
     }
 
-    @ViewBuilder
-    private var selectAllToggleButton: some View {
-        let allSelected = !model.collections.isEmpty && selectedPackIDs.count == model.collections.count
-        let action: () -> Void = {
-            if allSelected {
-                selectedPackIDs.removeAll()
-            } else {
-                selectedPackIDs = Set(model.collections.map(\.id))
-            }
-        }
-        if #available(iOS 26.0, *) {
-            Button(action: action) {
-                Text(allSelected ? "Select None" : "Select All")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(accentInk)
-            }
-            .buttonStyle(.glass)
-            .tint(accentInk)
+    private var selectionCycleButton: some View {
+        let icon: String
+        let label: String
+        if !isSelectingPacks {
+            icon = "checkmark.circle"
+            label = "Enter selection mode"
+        } else if selectedPackIDs.isEmpty {
+            icon = "checkmark.circle"
+            label = "Select all"
         } else {
-            Button(action: action) {
-                Text(allSelected ? "Select None" : "Select All")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(accentInk)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-            }
-            .buttonStyle(.plain)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(accentInk.opacity(0.28), lineWidth: 1))
+            icon = "checkmark.circle.fill"
+            label = "Deselect all"
         }
+        return Button {
+            if !isSelectingPacks {
+                isSelectingPacks = true
+                selectedPackIDs.removeAll()
+            } else if selectedPackIDs.isEmpty {
+                selectedPackIDs = Set(model.collections.map(\.id))
+            } else {
+                selectedPackIDs.removeAll()
+            }
+        } label: {
+            Image(systemName: icon)
+                .foregroundStyle(isSelectingPacks ? accentInk : Color.primary)
+        }
+        .disabled(model.working)
+        .accessibilityLabel(label)
     }
 
     private var importActions: some View {
@@ -484,19 +486,11 @@ struct LibraryView: View {
             HStack(spacing: 8) {
                 libraryHeading.fixedSize()
                 Spacer()
-                if isSelectingPacks {
-                    selectAllToggleButton.fixedSize()
-                }
                 openBotButton.fixedSize()
             }
             VStack(alignment: .leading, spacing: 10) {
                 libraryHeading
-                HStack(spacing: 8) {
-                    if isSelectingPacks {
-                        selectAllToggleButton
-                    }
-                    openBotButton
-                }
+                openBotButton
             }
         }
         .disabled(model.working)
@@ -619,14 +613,6 @@ struct LibraryView: View {
                             }
                         }
                         .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .simultaneousGesture(
-                            LongPressGesture(minimumDuration: 0.35).onEnded { _ in
-                                if !isSelectingPacks {
-                                    isSelectingPacks = true
-                                }
-                                selectedPackIDs.insert(collection.id)
-                            }
-                        )
                         .onDrag {
                             draggingPackID = collection.id
                             return NSItemProvider(object: collection.id as NSString)
