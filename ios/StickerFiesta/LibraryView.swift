@@ -466,17 +466,25 @@ struct LibraryView: View {
         } else {
             "Deselect All"
         }
-        return Button(title) {
-            if !isSelectingPacks {
-                isSelectingPacks = true
-                selectedPackIDs.removeAll()
-            } else if selectedPackIDs.isEmpty {
-                selectedPackIDs = Set(model.collections.map(\.id))
-            } else {
-                selectedPackIDs.removeAll()
+        return Button {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                if !isSelectingPacks {
+                    selectedPackIDs.removeAll()
+                    isSelectingPacks = true
+                } else if selectedPackIDs.isEmpty {
+                    selectedPackIDs = Set(model.collections.map(\.id))
+                } else {
+                    selectedPackIDs.removeAll()
+                }
             }
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .fixedSize()
+                .transaction { $0.animation = nil }
         }
-        .font(.subheadline.weight(.semibold))
         .disabled(model.working)
     }
 
