@@ -241,7 +241,6 @@ struct LibraryView: View {
             }
         }
         .fontDesign(.rounded)
-        .animation(.snappy(duration: 0.28), value: isSelectingPacks)
         .onChange(of: model.hasLoadedLibrary ? incomingURL : nil, initial: true) { _, pendingURL in
             guard let url = pendingURL else { return }
             incomingURL = nil
@@ -367,7 +366,8 @@ struct LibraryView: View {
         if ids.isEmpty {
             if #available(iOS 26.0, *) {
                 Button {
-                    withAnimation(.snappy(duration: 0.28)) {
+                    withAnimation {
+                        selectedPackIDs.removeAll()
                         isSelectingPacks = false
                     }
                 } label: {
@@ -379,7 +379,8 @@ struct LibraryView: View {
                 .accessibilityLabel("Done selecting")
             } else {
                 Button {
-                    withAnimation(.snappy(duration: 0.28)) {
+                    withAnimation {
+                        selectedPackIDs.removeAll()
                         isSelectingPacks = false
                     }
                 } label: {
