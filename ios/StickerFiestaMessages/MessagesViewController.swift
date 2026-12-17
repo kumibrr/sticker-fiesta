@@ -6,6 +6,7 @@ final class MessagesViewController: MSStickerBrowserViewController {
     private let store = MessagesStickerStore.configured()
     private let packBarScroll = UIScrollView()
     private let packBarStack = UIStackView()
+    private let emptyStateView = UIStackView()
     private var mountedInScrollView = false
     private var packs: [MessagesStickerStore.Pack] = []
     private var selectedID: String?
@@ -16,6 +17,7 @@ final class MessagesViewController: MSStickerBrowserViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         configurePackBar()
+        configureEmptyState()
         reloadPacks()
     }
 
@@ -78,10 +80,48 @@ final class MessagesViewController: MSStickerBrowserViewController {
         ])
     }
 
+    private func configureEmptyState() {
+        emptyStateView.axis = .vertical
+        emptyStateView.alignment = .center
+        emptyStateView.spacing = 6
+        emptyStateView.isUserInteractionEnabled = false
+        emptyStateView.translatesAutoresizingMaskIntoConstraints = false
+
+        let icon = UIImageView(image: UIImage(systemName: "face.smiling"))
+        icon.tintColor = .secondaryLabel
+        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 32, weight: .medium)
+
+        let title = UILabel()
+        title.text = "No sticker packs yet"
+        title.font = .preferredFont(forTextStyle: .headline)
+        title.textColor = .label
+        title.textAlignment = .center
+
+        let subtitle = UILabel()
+        subtitle.text = "Open Sticker Fiesta, pick a pack, and tap Add next to iMessage."
+        subtitle.font = .preferredFont(forTextStyle: .subheadline)
+        subtitle.textColor = .secondaryLabel
+        subtitle.textAlignment = .center
+        subtitle.numberOfLines = 0
+
+        emptyStateView.addArrangedSubview(icon)
+        emptyStateView.addArrangedSubview(title)
+        emptyStateView.addArrangedSubview(subtitle)
+        view.addSubview(emptyStateView)
+
+        NSLayoutConstraint.activate([
+            emptyStateView.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+            emptyStateView.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
+            emptyStateView.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 28),
+            emptyStateView.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -28),
+        ])
+    }
+
     private func reloadPacks() {
         guard let store, let loaded = try? store.packs() else {
             packs = []
             stickers = []
+            emptyStateView.isHidden = false
             rebuildPackBar()
             stickerBrowserView.reloadData()
             return
@@ -147,12 +187,14 @@ final class MessagesViewController: MSStickerBrowserViewController {
     private func loadStickers(from store: MessagesStickerStore) {
         guard let pack = packs.first(where: { $0.id == selectedID }) ?? packs.first else {
             stickers = []
+            emptyStateView.isHidden = false
             stickerBrowserView.reloadData()
             return
         }
         stickers = pack.descriptions.enumerated().compactMap { index, description in
             try? MSSticker(contentsOfFileURL: store.file(for: index, in: pack), localizedDescription: description)
         }
+        emptyStateView.isHidden = !stickers.isEmpty
         stickerBrowserView.reloadData()
     }
 }
