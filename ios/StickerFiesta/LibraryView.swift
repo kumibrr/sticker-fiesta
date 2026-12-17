@@ -445,22 +445,39 @@ struct LibraryView: View {
                 let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
                 let pendingRefs = Set(model.pendingRemotePacks.map { $0.reference.lowercased() })
                 let readyCollections = model.collections.filter { !pendingRefs.contains($0.telegramName.lowercased()) }
+                let orderIndex: [String: Int] = Dictionary(
+                    model.savedPackOrder.enumerated().map { ($0.element, $0.offset) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                let items: [HomeGridItem] = (
+                    readyCollections.map { HomeGridItem.ready($0) } +
+                    model.pendingRemotePacks.map { HomeGridItem.pending($0) }
+                ).sorted { lhs, rhs in
+                    let li = orderIndex[lhs.orderKey] ?? Int.max
+                    let ri = orderIndex[rhs.orderKey] ?? Int.max
+                    if li != ri { return li < ri }
+                    return lhs.sortTitle.localizedCaseInsensitiveCompare(rhs.sortTitle) == .orderedAscending
+                }
                 LazyVGrid(columns: gridColumns, spacing: 12) {
-                    ForEach(readyCollections, id: \.id) { collection in
-                        PackGridTile(
-                            model: model,
-                            collection: collection,
-                            hasUpdate: model.updatedCollectionIDs.contains(collection.id)
-                        ) {
-                            model.markPackSeen(collection.id)
-                            navigationPath.append(.collection(collection.id))
+                    ForEach(items) { item in
+                        switch item {
+                        case .ready(let collection):
+                            PackGridTile(
+                                model: model,
+                                collection: collection,
+                                hasUpdate: model.updatedCollectionIDs.contains(collection.id),
+                                fallbackCover: model.remoteCoverImages[collection.telegramName.lowercased()],
+                                justFinished: model.recentlyFinishedRefs.contains(collection.telegramName.lowercased())
+                            ) {
+                                model.markPackSeen(collection.id)
+                                navigationPath.append(.collection(collection.id))
+                            }
+                        case .pending(let pending):
+                            PendingPackGridTile(
+                                pack: pending,
+                                cover: model.remoteCoverImages[pending.reference.lowercased()]
+                            )
                         }
-                    }
-                    ForEach(model.pendingRemotePacks) { pending in
-                        PendingPackGridTile(
-                            pack: pending,
-                            cover: model.remoteCoverImages[pending.reference.lowercased()]
-                        )
                     }
                 }
             }
@@ -755,20 +772,96 @@ private struct HomeScreenDownloadRing: View {
     }
 }
 
+private enum HomeGridItem: Identifiable {
+    case ready(StickerCollection)
+    case pending(TrackedBotPack)
+
+    var id: String {
+        switch self {
+        case .ready(let collection):
+            return collection.isFileImport ? "file:\(collection.id)" : "tg:\(collection.telegramName.lowercased())"
+        case .pending(let pack):
+            return "tg:\(pack.reference.lowercased())"
+        }
+    }
+
+    var orderKey: String {
+        switch self {
+        case .ready(let collection):
+            return collection.isFileImport ? collection.id : collection.telegramName.lowercased()
+        case .pending(let pack):
+            return pack.reference.lowercased()
+        }
+    }
+
+    var sortTitle: String {
+        switch self {
+        case .ready(let collection): return collection.title
+        case .pending(let pack): return pack.title
+        }
+    }
+}
+
+private struct CircularCutoutShape: Shape {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addRect(rect)
+        let maxRadius = hypot(rect.width, rect.height) * 0.55
+        let radius = maxRadius * max(0, min(1, progress))
+        if radius > 0 {
+            let circleRect = CGRect(
+                x: rect.midX - radius,
+                y: rect.midY - radius,
+                width: radius * 2,
+                height: radius * 2
+            )
+            path.addEllipse(in: circleRect)
+        }
+        return path
+    }
+}
+
+private struct CircularRevealDimOverlay: View {
+    @State private var progress: CGFloat = 0
+
+    var body: some View {
+        CircularCutoutShape(progress: progress)
+            .fill(Color.black.opacity(0.55), style: FillStyle(eoFill: true))
+            .allowsHitTesting(false)
+            .onAppear {
+                withAnimation(.easeOut(duration: 0.45)) {
+                    progress = 1
+                }
+            }
+    }
+}
+
 @MainActor
 private struct PackGridTile: View {
     let model: LibraryModel
     let collection: StickerCollection
     let hasUpdate: Bool
+    let fallbackCover: CGImage?
+    let justFinished: Bool
     let onTap: () -> Void
     @State private var cover: CGImage?
     @State private var coverRevision: UUID?
     @State private var iMessageFeedbackTrigger = 0
 
-    init(model: LibraryModel, collection: StickerCollection, hasUpdate: Bool, onTap: @escaping () -> Void) {
+    init(model: LibraryModel, collection: StickerCollection, hasUpdate: Bool,
+         fallbackCover: CGImage? = nil, justFinished: Bool = false, onTap: @escaping () -> Void) {
         self.model = model
         self.collection = collection
         self.hasUpdate = hasUpdate
+        self.fallbackCover = fallbackCover
+        self.justFinished = justFinished
         self.onTap = onTap
         let revision = collection.parts.first?.revision
         let cached = revision.flatMap {
@@ -790,11 +883,22 @@ private struct PackGridTile: View {
                                 .resizable()
                                 .scaledToFit()
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        } else if let fallbackCover {
+                            Image(decorative: fallbackCover, scale: 1)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         } else {
                             Image(systemName: "sparkles.rectangle.stack")
                                 .font(.title2)
                                 .foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
+                    .overlay {
+                        if justFinished {
+                            CircularRevealDimOverlay()
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         }
                     }
                     .aspectRatio(1, contentMode: .fit)

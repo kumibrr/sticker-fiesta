@@ -153,6 +153,22 @@ final class LibraryModel: ObservableObject {
     @Published var pendingWhatsAppCelebrationID: String?
     @Published private(set) var pendingRemotePacks: [TrackedBotPack] = []
     @Published private(set) var remoteCoverImages: [String: CGImage] = [:]
+    @Published private(set) var recentlyFinishedRefs: Set<String> = []
+    @Published private(set) var savedPackOrder: [String] = UserDefaults.standard.stringArray(forKey: "stickerFiestaPackOrder") ?? []
+
+    private func recordPackOrder(_ keys: [String]) {
+        var order = savedPackOrder
+        var seen = Set(order)
+        var changed = false
+        for key in keys where seen.insert(key).inserted {
+            order.append(key)
+            changed = true
+        }
+        if changed {
+            savedPackOrder = order
+            UserDefaults.standard.set(order, forKey: "stickerFiestaPackOrder")
+        }
+    }
 
     var working: Bool { syncLabel != nil }
     var awaitingFileDecision: Bool { fileUploadRequest != nil || creatorPackRequest != nil || convertingFileUpload }
@@ -203,6 +219,7 @@ final class LibraryModel: ObservableObject {
         let missing = remotePacks.filter { existingNames.insert($0.reference.lowercased()).inserted }
         guard !missing.isEmpty else { return }
 
+        recordPackOrder(collections.map { $0.telegramName.lowercased() } + missing.map { $0.reference.lowercased() })
         pendingRemotePacks = missing
         let coverTask = Task { [weak self] in
             await withTaskGroup(of: (String, CGImage?).self) { group in
@@ -264,6 +281,11 @@ final class LibraryModel: ObservableObject {
                     if ok {
                         imported += 1
                         await self.reload()
+                        self.recentlyFinishedRefs.insert(key)
+                        Task { @MainActor [weak self] in
+                            try? await Task.sleep(nanoseconds: 700_000_000)
+                            self?.recentlyFinishedRefs.remove(key)
+                        }
                     }
                     self.pendingRemotePacks.removeAll { $0.reference.lowercased() == key }
                     if nextIndex < missing.count {
