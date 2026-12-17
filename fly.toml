@@ -20,7 +20,6 @@ primary_region = "cdg"
   SESSION_RATELIMIT_WINDOW = "60"
   SESSION_RATELIMIT_MAX = "10"
   API_AUTH_REQUIRED = "0"
-  DISABLE_WEBAPP = "1"
 
 [mounts]
   source = "sticker_fiesta_data"
