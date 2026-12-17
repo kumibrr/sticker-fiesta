@@ -699,7 +699,7 @@ private struct PendingPackGridTile: View {
                     .fill(fiestaTile)
                     .overlay(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(fiestaBorder, lineWidth: 0.75)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
                     )
                     .aspectRatio(1, contentMode: .fit)
 
