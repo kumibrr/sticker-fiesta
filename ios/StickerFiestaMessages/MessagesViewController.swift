@@ -98,7 +98,7 @@ final class MessagesViewController: MSStickerBrowserViewController {
         title.textAlignment = .center
 
         let subtitle = UILabel()
-        subtitle.text = "Open Sticker Fiesta, pick a pack, and tap Add next to iMessage."
+        subtitle.text = "Add a sticker pack from Sticker Fiesta to use them here."
         subtitle.font = .preferredFont(forTextStyle: .subheadline)
         subtitle.textColor = .secondaryLabel
         subtitle.textAlignment = .center
