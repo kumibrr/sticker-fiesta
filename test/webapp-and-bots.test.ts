@@ -3149,7 +3149,7 @@ test("proxied requests to a loopback listener require sign-in", async (t) => {
     assert.equal((await request("/api/tracked", { headers })).status, 401);
     assert.equal((await post("/api/convert", {}, headers)).status, 401);
     assert.equal((await request("/api/ready", { headers })).status, 503);
-    assert.match(await (await request("/account", { headers })).text(), /<body data-requires-sign-in="true">/);
+    assert.match(await (await request("/account", { headers })).text(), /<body data-requires-sign-in="true"[\s>]/);
   }
   assert.equal((await request("/api/tracked")).status, 200);
   assert.equal((await request("/api/ready")).status, 200);
