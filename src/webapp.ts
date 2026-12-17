@@ -2485,6 +2485,10 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
   }
   if (method === "GET" || downloadMetadata) {
     if (path === "/" || path === "/index.html" || path === "/account") {
+      if (path !== "/account" && process.env.DISABLE_WEBAPP === "1") {
+        send(response, 404, "Not found.", "text/plain; charset=utf-8");
+        return;
+      }
       const html = getWebPagePayload(requireAuth, path === "/account", deps.syncIntervalMinutes);
       sendCached(response, 200, html, "text/html; charset=utf-8", undefined, acceptEncoding);
       return;
