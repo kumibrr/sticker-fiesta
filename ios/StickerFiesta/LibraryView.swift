@@ -726,7 +726,7 @@ private struct PendingPackGridTile: View {
                     Image(decorative: cover, scale: 1)
                         .resizable()
                         .scaledToFit()
-                        .padding(10)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         .opacity(0.45)
                 } else {
                     Image(systemName: "face.smiling")
