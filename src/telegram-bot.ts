@@ -311,7 +311,7 @@ export class StickerFiestaBot {
             name: fullName,
           });
           if (approved) {
-            await send("Signed in to Sticker Fiesta. Return to the app to finish connecting.");
+            await send("Signed in to Sticker Fiesta! 🎉\n\nDrop any sticker into this chat to add its pack, or return to the app to view your packs.");
           } else {
             await send("This sign-in link has expired. Return to Sticker Fiesta and tap Connect with Telegram again.");
           }
