@@ -336,7 +336,7 @@ final class LibraryModel: ObservableObject {
 
     func add(_ link: String) async -> String? {
         var collectionID: String?
-        let imported = await perform("Preparing the sticker set…") {
+        let imported = await perform("Preparing the pack…") {
             let name = try SetLink.name(from: link)
             let feed = try AppRuntime.feed()
             let library = try await AppRuntime.library.value
@@ -350,7 +350,7 @@ final class LibraryModel: ObservableObject {
                     await client.registerTrackedTelegramPack(reference: name, title: title, stickerCount: count)
                 }
             }
-            return "Sticker set is ready."
+            return "Pack is ready."
         }
         return imported ? collectionID : nil
     }
@@ -727,7 +727,7 @@ final class LibraryModel: ObservableObject {
 
     func sync(_ id: String) async {
         let before = collections.first { $0.id == id }.map { ($0.stickerCount, $0.parts.map(\.revision)) }
-        _ = await perform("Refreshing the sticker set…") {
+        _ = await perform("Refreshing the pack…") {
             let feed = try AppRuntime.feed()
             let library = try await AppRuntime.library.value
             _ = try await library.sync(id, from: feed)
@@ -748,7 +748,7 @@ final class LibraryModel: ObservableObject {
                 }
             }
             if updated.isEmpty {
-                return "Sticker set checked."
+                return "Pack checked."
             }
             return "Synced and updated \(updated.joined(separator: ", "))."
         }
@@ -929,7 +929,7 @@ final class LibraryModel: ObservableObject {
         let feed = try AppRuntime.feed()
         let failures = try await AppRuntime.sync(candidates, library: library, feed: feed)
         guard failures == 0 else {
-            throw StickerFiestaError.failure("\(failures) of \(candidates.count) sticker sets could not sync.")
+            throw StickerFiestaError.failure("\(failures) of \(candidates.count) packs could not sync.")
         }
         return "Tracked sets checked."
     }

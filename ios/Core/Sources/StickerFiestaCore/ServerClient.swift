@@ -414,7 +414,7 @@ public struct StickerFiestaServerClient: StickerFeed {
         let request = makeRequest(path: "/api/telegram/sticker-set/\(name)", method: "GET", authenticated: true)
         let data = try await send(request, limit: 1024 * 1024)
         guard let result = try? JSONDecoder().decode(ProxySetResponse.self, from: data) else {
-            throw StickerFiestaError.failure("The Sticker Fiesta server returned an unexpected sticker set.")
+            throw StickerFiestaError.failure("The Sticker Fiesta server returned an unexpected pack.")
         }
         guard !result.stickers.isEmpty, result.stickers.count <= 200 else {
             throw StickerFiestaError.failure("Telegram returned an invalid sticker count.")

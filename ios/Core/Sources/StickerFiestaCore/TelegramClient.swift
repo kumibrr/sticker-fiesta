@@ -48,10 +48,10 @@ public enum StickerFiestaError: LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidLink: "Enter a Telegram sticker set link or its short name."
+        case .invalidLink: "Enter a Telegram pack link or its short name."
         case .invalidToken: "Enter a valid Telegram bot token from BotFather."
-        case .packMissing: "This sticker set is no longer tracked."
-        case .busy: "This sticker set is already syncing."
+        case .packMissing: "This pack is no longer tracked."
+        case .busy: "This pack is already syncing."
         case .outdated: "The pack changed. Open the latest copy from your library."
         case .failure(let message), .transport(let message, _): message
         }
