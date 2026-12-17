@@ -443,8 +443,10 @@ struct LibraryView: View {
                 }
             } else {
                 let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
+                let pendingRefs = Set(model.pendingRemotePacks.map { $0.reference.lowercased() })
+                let readyCollections = model.collections.filter { !pendingRefs.contains($0.telegramName.lowercased()) }
                 LazyVGrid(columns: gridColumns, spacing: 12) {
-                    ForEach(model.collections, id: \.id) { collection in
+                    ForEach(readyCollections, id: \.id) { collection in
                         PackGridTile(
                             model: model,
                             collection: collection,
@@ -740,15 +742,12 @@ private struct HomeScreenDownloadRing: View {
     var body: some View {
         ZStack {
             Circle()
-                .fill(Color.black.opacity(0.35))
-                .frame(width: 40, height: 40)
+                .stroke(Color.gray.opacity(0.45), lineWidth: 6)
+                .frame(width: 44, height: 44)
             Circle()
-                .stroke(Color.white.opacity(0.28), lineWidth: 3)
-                .frame(width: 30, height: 30)
-            Circle()
-                .trim(from: 0, to: 0.68)
-                .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                .frame(width: 30, height: 30)
+                .trim(from: 0, to: 0.62)
+                .stroke(Color(red: 0.04, green: 0.52, blue: 1.0), style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                .frame(width: 44, height: 44)
                 .rotationEffect(.degrees(spinning ? 360 : 0))
                 .animation(.linear(duration: 1.0).repeatForever(autoreverses: false), value: spinning)
         }

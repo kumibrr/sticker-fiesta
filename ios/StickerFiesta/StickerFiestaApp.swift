@@ -261,11 +261,11 @@ final class LibraryModel: ObservableObject {
 
                 while let (reference, ok) = try await group.next() {
                     let key = reference.lowercased()
-                    self.pendingRemotePacks.removeAll { $0.reference.lowercased() == key }
                     if ok {
                         imported += 1
                         await self.reload()
                     }
+                    self.pendingRemotePacks.removeAll { $0.reference.lowercased() == key }
                     if nextIndex < missing.count {
                         enqueue(nextIndex)
                         nextIndex += 1
