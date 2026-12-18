@@ -1762,8 +1762,7 @@ public final class MainActivity extends AppCompatActivity {
         chooseWhatsAppClient(parts.get(0), client -> {
             WhatsAppHandoff handoff = new WhatsAppHandoff(source.name(), client);
             boolean resuming = client.equals(whatsAppResume.clientFor(source.name()));
-            if (parts.size() == 1 && !resuming) launchWhatsAppImport(parts.get(0), handoff);
-            else if (Build.VERSION.SDK_INT >= 33 && !resuming
+            if (parts.size() > 1 && Build.VERSION.SDK_INT >= 33 && !resuming
                     && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
                     && !getPreferences(MODE_PRIVATE).getBoolean("askedProgress", false)) {
                 getPreferences(MODE_PRIVATE).edit().putBoolean("askedProgress", true).apply();
@@ -1825,25 +1824,25 @@ public final class MainActivity extends AppCompatActivity {
                 String progress = WhatsAppInstallStatus.progressLabel(parts, clientName);
                 var returnState = WhatsAppInstallStatus.returningState(parts,
                         whatsAppResume.revisionFor(handoff.source(), client));
-                if (returningFromWhatsApp && returnState == WhatsAppInstallStatus.ReturnState.COMPLETE) {
+                boolean celebrateCompletion = returningFromWhatsApp && returnState == WhatsAppInstallStatus.ReturnState.COMPLETE;
+                if (celebrateCompletion) {
                     whatsAppResume.clear(handoff.source(), client);
                     ImportNotification.clear(this, handoff.source());
                     renderLibrary();
-                    showStatus(progress + ".", false);
-                    if (rootFrame != null && brandLogo != null) celebrate(rootFrame, brandLogo);
-                    return;
                 }
                 boolean reviewUpdate = returnState == WhatsAppInstallStatus.ReturnState.REVIEW_UPDATE;
                 boolean canFinishReview = reviewUpdate
                         && parts.stream().allMatch(part -> part.status() == WhatsAppInstallStatus.ADDED);
-                if (returningFromWhatsApp && client.equals(whatsAppResume.clientFor(handoff.source()))) {
+                if (returningFromWhatsApp && !celebrateCompletion && client.equals(whatsAppResume.clientFor(handoff.source()))) {
                     ImportNotification.update(this, latest, parts, clientName);
                 }
                 boolean installed = whatsAppImportIntent(latest.packs().get(0)).setPackage(client)
                         .resolveActivity(getPackageManager()) != null;
                 showStatus(null, false);
+                FrameLayout dialogRoot = new FrameLayout(this);
                 ScrollView scroll = new ScrollView(this);
-                var dialog = screen(clientName, scroll);
+                dialogRoot.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+                var dialog = screen(clientName, dialogRoot);
                 var page = column();
                 page.setPadding(dp(20), dp(12), dp(20), dp(32));
                 scroll.addView(page);
@@ -1867,6 +1866,9 @@ public final class MainActivity extends AppCompatActivity {
                 bar.setIndicatorColor(getColor(R.color.whatsapp_action));
                 bar.setTrackColor(getColor(R.color.pack_mint));
                 addFull(panel, bar, 12);
+                if (celebrateCompletion) {
+                    dialogRoot.post(() -> celebrate(dialogRoot, bar));
+                }
                 int first = 1;
                 for (int i = 0; i < parts.size(); i++) {
                     int index = i;
@@ -2993,7 +2995,7 @@ public final class MainActivity extends AppCompatActivity {
         if (current == null) return;
         boolean resuming = handoff.client().equals(whatsAppResume.clientFor(handoff.source()));
         if (current.packs().size() == 1 && !resuming) {
-            openWhatsAppImporter(pack, handoff, false, null);
+            openWhatsAppImporter(pack, handoff, true, null);
             return;
         }
         checkingWhatsAppParts = true;
