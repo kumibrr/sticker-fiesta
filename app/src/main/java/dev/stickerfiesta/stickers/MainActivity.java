@@ -243,6 +243,7 @@ public final class MainActivity extends AppCompatActivity {
     private MaterialButton botShortcut;
     private FrameLayout rootFrame;
     private View brandLogo;
+    private Runnable refreshOpenPackWhatsAppStatus;
     private final int colorSeed = new java.util.Random().nextInt(10_000);
     private final Map<Integer, Integer> tileColorCache = new java.util.HashMap<>();
     private boolean checkingWhatsAppParts;
@@ -998,10 +999,10 @@ public final class MainActivity extends AppCompatActivity {
             if (parts > 1) status += " · " + parts + " parts";
             TextView statusView = styledText(status, 14, muted, false);
             addFull(target, statusView, 2);
-            if (!row.whatsAppInProgress() && parts > 0) {
+            if (parts > 0) {
                 var packList = source.packs();
                 String authority = WhatsAppStickerProvider.authority(this);
-                whatsappExecutor.execute(() -> {
+                Runnable refreshStatus = () -> whatsappExecutor.execute(() -> {
                     String client = null;
                     for (String candidate : CLIENTS) {
                         if (whatsAppImportIntent(packList.get(0)).setPackage(candidate)
@@ -1026,6 +1027,13 @@ public final class MainActivity extends AppCompatActivity {
                         }
                     });
                 });
+                refreshOpenPackWhatsAppStatus = refreshStatus;
+                detail.setOnDismissListener(d -> {
+                    if (refreshOpenPackWhatsAppStatus == refreshStatus) {
+                        refreshOpenPackWhatsAppStatus = null;
+                    }
+                });
+                if (!row.whatsAppInProgress()) refreshStatus.run();
             }
             addWeighted(whatsapp, target, 12);
             var arrow = new ImageView(this);
@@ -1824,6 +1832,9 @@ public final class MainActivity extends AppCompatActivity {
                 String progress = WhatsAppInstallStatus.progressLabel(parts, clientName);
                 var returnState = WhatsAppInstallStatus.returningState(parts,
                         whatsAppResume.revisionFor(handoff.source(), client));
+                if (returningFromWhatsApp && refreshOpenPackWhatsAppStatus != null) {
+                    refreshOpenPackWhatsAppStatus.run();
+                }
                 boolean celebrateCompletion = returningFromWhatsApp && returnState == WhatsAppInstallStatus.ReturnState.COMPLETE;
                 if (celebrateCompletion) {
                     whatsAppResume.clear(handoff.source(), client);
@@ -1843,6 +1854,9 @@ public final class MainActivity extends AppCompatActivity {
                 ScrollView scroll = new ScrollView(this);
                 dialogRoot.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
                 var dialog = screen(clientName, dialogRoot);
+                dialog.setOnDismissListener(d -> {
+                    if (refreshOpenPackWhatsAppStatus != null) refreshOpenPackWhatsAppStatus.run();
+                });
                 var page = column();
                 page.setPadding(dp(20), dp(12), dp(20), dp(32));
                 scroll.addView(page);
