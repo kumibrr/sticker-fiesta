@@ -86,6 +86,16 @@ public class WhatsAppInstallStatusTest {
                 WhatsAppInstallStatus.returningState(List.of(first, addedLast), null));
     }
 
+    @Test public void formatsRowStatusLabelsMatchingIos() {
+        assertEquals("Ready to add", WhatsAppInstallStatus.rowStatusLabel(List.of(
+                part(20, WhatsAppInstallStatus.NOT_ADDED))));
+        assertEquals("Added to WhatsApp", WhatsAppInstallStatus.rowStatusLabel(List.of(
+                part(20, WhatsAppInstallStatus.ADDED))));
+        assertEquals("20 of 31 stickers added", WhatsAppInstallStatus.rowStatusLabel(List.of(
+                part(20, WhatsAppInstallStatus.ADDED),
+                part(11, WhatsAppInstallStatus.NOT_ADDED))));
+    }
+
     private static WhatsAppInstallStatus.Part part(int count, WhatsAppInstallStatus status) {
         var stickers = Collections.nCopies(count, new PackStore.Sticker("sticker.webp", "🎫"));
         var pack = new PackStore.Pack("part", "Fiesta Tickets", "1", false, "tray.png", stickers);

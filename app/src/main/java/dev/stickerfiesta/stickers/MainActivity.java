@@ -72,7 +72,11 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -98,7 +102,8 @@ public final class MainActivity extends AppCompatActivity {
 
     private record LibraryRow(PackStore.Source source, List<File> previews, boolean whatsAppInProgress,
                               String checkedAgo) {}
-    private record LibraryState(List<LibraryRow> rows, boolean unreadable, boolean telegramConnected) {}
+    private record LibraryState(List<PackOrder.UnifiedItem<LibraryRow>> items, boolean unreadable,
+                                boolean telegramConnected, int coverRevision) {}
 
     private record ImportSource(String name, Runnable open) {}
     private record LinkSource(String id, String label, String hint, String instructions) {}
@@ -226,6 +231,11 @@ public final class MainActivity extends AppCompatActivity {
     private final ExecutorService authExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService libraryExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService previewExecutor = Executors.newFixedThreadPool(2);
+    private final ExecutorService coverExecutor = Executors.newFixedThreadPool(4);
+    private final List<ServerClient.TrackedBotPack> pendingRemotePacks = new CopyOnWriteArrayList<>();
+    private final Map<String, Bitmap> remoteCoverImages = new ConcurrentHashMap<>();
+    private volatile int coverRevision;
+    private boolean syncingBotPacks;
     private boolean libraryLoading;
     private boolean libraryRefreshPending;
     private LibraryState libraryState;
@@ -297,6 +307,7 @@ public final class MainActivity extends AppCompatActivity {
         authExecutor.shutdownNow();
         libraryExecutor.shutdownNow();
         previewExecutor.shutdownNow();
+        coverExecutor.shutdownNow();
         whatsappExecutor.shutdownNow();
         super.onDestroy();
     }
@@ -455,7 +466,15 @@ public final class MainActivity extends AppCompatActivity {
                 rows.add(new LibraryRow(source, previewFilesFor(source, 4),
                         whatsAppResume.clientFor(source.name()) != null, checkedAgo));
             }
-            var loaded = new LibraryState(rows, snapshot.hasUnreadablePacks(), telegramConnected);
+            List<String> savedOrder = SyncEngine.savedPackOrder(this);
+            var items = PackOrder.mergeAndSort(
+                    rows,
+                    row -> row.source().name(),
+                    row -> row.source().title(),
+                    row -> !row.source().packs().isEmpty(),
+                    new ArrayList<>(pendingRemotePacks),
+                    savedOrder);
+            var loaded = new LibraryState(items, snapshot.hasUnreadablePacks(), telegramConnected, coverRevision);
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
                 libraryLoading = false;
@@ -467,12 +486,17 @@ public final class MainActivity extends AppCompatActivity {
                 libraryState = loaded;
                 if (openGallery != null) {
                     StickerGallery gallery = openGallery;
-                    gallery.refresh(loaded.rows().stream().map(LibraryRow::source)
+                    gallery.refresh(loaded.items().stream()
+                            .filter(item -> !item.isPending())
+                            .map(item -> item.ready().source())
                             .filter(source -> source.name().equals(gallery.sourceName))
                             .findFirst().orElse(null));
                 }
                 drawLibrary();
-                if (initialLoad) drainPendingImports();
+                if (initialLoad) {
+                    drainPendingImports();
+                    if (telegramConnected) syncBotPacks();
+                }
             });
             if (initialLoad) SyncJob.schedule(getApplicationContext());
         });
@@ -487,34 +511,95 @@ public final class MainActivity extends AppCompatActivity {
         if (!ready || (libraryState.equals(displayedLibrary) && displayedBusy == busy)) return;
         displayedLibrary = libraryState;
         displayedBusy = busy;
-        var rows = libraryState.rows();
-        boolean hasTrackedTelegram = rows.stream().anyMatch(row -> !row.source().isFile());
-        syncAllButton.setVisibility(hasTrackedTelegram ? View.VISIBLE : View.GONE);
-        syncAllButton.setEnabled(!busy && libraryState.telegramConnected() && hasTrackedTelegram);
+        var items = libraryState.items();
+        boolean hasTrackedTelegram = items.stream().anyMatch(item -> item.isPending() || !item.ready().source().isFile());
+        syncAllButton.setVisibility(hasTrackedTelegram || libraryState.telegramConnected() ? View.VISIBLE : View.GONE);
+        syncAllButton.setEnabled(!busy && libraryState.telegramConnected());
 
         libraryWarning.setVisibility(libraryState.unreadable() ? View.VISIBLE : View.GONE);
-        librarySectionHeader.setVisibility(rows.isEmpty() ? View.GONE : View.VISIBLE);
+        librarySectionHeader.setVisibility(items.isEmpty() ? View.GONE : View.VISIBLE);
         sectionCount.setText(getResources().getQuantityString(
-                R.plurals.library_pack_count, rows.size(), rows.size()));
+                R.plurals.library_pack_count, items.size(), items.size()));
 
         galleryRevision = new Object();
         library.removeAllViews();
-        if (rows.isEmpty()) {
+        if (items.isEmpty()) {
             if (!libraryState.unreadable()) renderEmptyState();
             return;
         }
 
-        for (int i = 0; i < rows.size(); i++) {
-            renderGalleryCard(rows.get(i), i > 0 ? 14 : 0);
+        for (int i = 0; i < items.size(); i++) {
+            var item = items.get(i);
+            if (item.isPending()) {
+                renderPendingCard(item.pending(), i > 0 ? 14 : 0);
+            } else {
+                renderGalleryCard(item.ready(), i > 0 ? 14 : 0);
+            }
         }
     }
 
     private void renderEmptyState() {
         int onSurface = color(com.google.android.material.R.attr.colorOnSurface, Color.rgb(20, 30, 26));
+        int onSurfaceVariant = color(com.google.android.material.R.attr.colorOnSurfaceVariant, Color.rgb(67, 81, 75));
 
         TextView title = styledText("No packs yet", 18, onSurface, true);
         title.setGravity(Gravity.CENTER);
         addFull(library, title, 30);
+
+        TextView subtitle = styledText(
+                "Send stickers to the Telegram bot to sync them automatically, or tap Add from a link.",
+                14, onSurfaceVariant, false);
+        subtitle.setGravity(Gravity.CENTER);
+        subtitle.setPadding(dp(20), 0, dp(20), 0);
+        addFull(library, subtitle, 8);
+    }
+
+    private void renderPendingCard(ServerClient.TrackedBotPack pack, int topMarginDp) {
+        int cardBg = color(com.google.android.material.R.attr.colorSurfaceContainerLowest, Color.WHITE);
+        int outline = color(com.google.android.material.R.attr.colorOutlineVariant, Color.rgb(197, 211, 203));
+        int mosaicBg = color(com.google.android.material.R.attr.colorSurfaceContainerLow, Color.rgb(236, 242, 238));
+        int onSurface = color(com.google.android.material.R.attr.colorOnSurface, Color.rgb(20, 30, 26));
+        int onSurfaceVariant = color(com.google.android.material.R.attr.colorOnSurfaceVariant, Color.rgb(67, 81, 75));
+
+        MaterialCardView card = surfaceCard(cardBg, outline, 24);
+        LinearLayout body = column();
+        body.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        LinearLayout headerRow = row();
+        Bitmap cover = remoteCoverImages.get(PackOrder.normalizeKey(pack.reference()));
+        ImageView coverView = new ImageView(this);
+        coverView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        coverView.setBackground(roundedRect(mosaicBg, 12, Color.TRANSPARENT));
+        coverView.setPadding(dp(4), dp(4), dp(4), dp(4));
+        if (cover != null) {
+            coverView.setImageBitmap(cover);
+        }
+        LinearLayout.LayoutParams coverParams = new LinearLayout.LayoutParams(dp(52), dp(52));
+        coverParams.setMarginEnd(dp(12));
+        headerRow.addView(coverView, coverParams);
+
+        LinearLayout titleCol = column();
+        TextView heading = styledText(pack.title(), 18, onSurface, true);
+        heading.setMaxLines(2);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
+        titleCol.addView(heading);
+
+        String meta = pack.stickerCount() > 0
+                ? pack.stickerCount() + (pack.stickerCount() == 1 ? " sticker" : " stickers") + " · Downloading…"
+                : "Downloading…";
+        addFull(titleCol, styledText(meta, 13, onSurfaceVariant, false), 2);
+        addWeighted(headerRow, titleCol, 0);
+        body.addView(headerRow);
+
+        LinearProgressIndicator indicator = new LinearProgressIndicator(this);
+        indicator.setIndeterminate(true);
+        addFull(body, indicator, 10);
+
+        TextView srcView = styledText("From Telegram", 12, onSurfaceVariant, false);
+        addFull(body, srcView, 8);
+
+        card.addView(body);
+        addFull(library, card, topMarginDp);
     }
 
     private void renderGalleryCard(LibraryRow row, int topMarginDp) {
@@ -1745,13 +1830,154 @@ public final class MainActivity extends AppCompatActivity {
             showTelegramSettings(() -> addTelegramPack(name));
             return;
         }
-        runWork("Fetching Telegram pack…", () -> {
+        runWork("Preparing the pack…", () -> {
             try {
                 SyncEngine.addTelegramPack(this, name, session, () -> false);
             } finally {
                 SyncJob.schedule(this);
             }
-            return "Sticker pack is ready.";
+            return "Pack is ready.";
+        });
+    }
+
+    private void syncBotPacks() {
+        if (busy || syncingBotPacks || isDestroyed() || isFinishing()) return;
+        SyncEngine.Session session = SyncEngine.session(this);
+        if (session == null) return;
+        syncingBotPacks = true;
+        SyncEngine.QUEUE.execute(() -> {
+            try {
+                ServerClient client;
+                try {
+                    client = new ServerClient(session.serverUrl(), session.sessionToken());
+                } catch (IllegalArgumentException ignored) {
+                    return;
+                }
+                List<ServerClient.TrackedBotPack> remotePacks;
+                try {
+                    remotePacks = client.trackedTelegramPacks();
+                } catch (IOException ignored) {
+                    return;
+                }
+                SyncEngine.Session active = SyncEngine.session(this);
+                if (active == null || !active.equals(session)) return;
+
+                List<PackStore.Source> localSources = store.list();
+                Set<String> existingReady = new LinkedHashSet<>();
+                List<String> orderKeys = new ArrayList<>();
+                for (PackStore.Source source : localSources) {
+                    String key = PackOrder.normalizeKey(source.name());
+                    orderKeys.add(key);
+                    if (!source.isFile() && !source.packs().isEmpty()) {
+                        existingReady.add(key);
+                    }
+                }
+                List<ServerClient.TrackedBotPack> missing = new ArrayList<>();
+                for (ServerClient.TrackedBotPack pack : remotePacks) {
+                    String key = PackOrder.normalizeKey(pack.reference());
+                    if (existingReady.add(key)) {
+                        missing.add(pack);
+                        orderKeys.add(key);
+                    }
+                }
+                if (missing.isEmpty()) return;
+
+                SyncEngine.recordPackOrder(this, orderKeys);
+                pendingRemotePacks.clear();
+                pendingRemotePacks.addAll(missing);
+                runOnUiThread(() -> {
+                    setBusy(true, "Syncing " + missing.size() + (missing.size() == 1 ? " pack…" : " packs…"));
+                    renderLibrary();
+                });
+
+                List<Future<?>> coverTasks = new ArrayList<>();
+                for (ServerClient.TrackedBotPack pack : missing) {
+                    String coverPath = pack.coverUrl();
+                    if (coverPath == null || coverPath.isEmpty()) continue;
+                    String key = PackOrder.normalizeKey(pack.reference());
+                    if (remoteCoverImages.containsKey(key)) continue;
+                    coverTasks.add(coverExecutor.submit(() -> {
+                        try {
+                            byte[] data = client.fetchCover(coverPath);
+                            Bitmap bitmap = BitmapFactory.decodeByteArray(data, 0, data.length);
+                            if (bitmap != null) {
+                                remoteCoverImages.put(key, bitmap);
+                                coverRevision++;
+                                runOnUiThread(this::renderLibrary);
+                            }
+                        } catch (IOException ignored) {
+                        }
+                    }));
+                }
+
+                int imported = 0;
+                try {
+                    var completion = new ExecutorCompletionService<String>(SyncEngine.PACK_SYNC_POOL);
+                    int nextIndex = 0;
+                    int inFlight = 0;
+                    int limit = Math.min(SyncEngine.PACK_SYNC_CONCURRENCY, missing.size());
+                    while (nextIndex < limit) {
+                        String ref = missing.get(nextIndex++).reference();
+                        completion.submit(() -> {
+                            try {
+                                SyncEngine.syncRemoteTelegramPack(this, ref, session, () -> isDestroyed());
+                                return ref;
+                            } catch (IOException error) {
+                                return "";
+                            }
+                        });
+                        inFlight++;
+                    }
+                    while (inFlight > 0) {
+                        Future<String> finished = completion.take();
+                        inFlight--;
+                        String completedRef = "";
+                        try {
+                            completedRef = finished.get();
+                        } catch (Exception ignored) {
+                        }
+                        if (!completedRef.isEmpty()) {
+                            imported++;
+                            String key = PackOrder.normalizeKey(completedRef);
+                            pendingRemotePacks.removeIf(p -> PackOrder.normalizeKey(p.reference()).equals(key));
+                            runOnUiThread(this::renderLibrary);
+                        }
+                        if (nextIndex < missing.size() && !isDestroyed()) {
+                            String ref = missing.get(nextIndex++).reference();
+                            completion.submit(() -> {
+                                try {
+                                    SyncEngine.syncRemoteTelegramPack(this, ref, session, () -> isDestroyed());
+                                    return ref;
+                                } catch (IOException error) {
+                                    return "";
+                                }
+                            });
+                            inFlight++;
+                        }
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    for (Future<?> task : coverTasks) task.cancel(true);
+                    pendingRemotePacks.clear();
+                    SyncJob.schedule(this);
+                }
+
+                int finalImported = imported;
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    if (finalImported > 0) {
+                        showStatus("Synced " + finalImported + " new "
+                                + (finalImported == 1 ? "pack" : "packs") + " from Telegram bot.", false);
+                    }
+                    renderLibrary();
+                });
+            } finally {
+                runOnUiThread(() -> {
+                    syncingBotPacks = false;
+                    if (busy) setBusy(false, null);
+                });
+            }
         });
     }
 
@@ -1778,21 +2004,45 @@ public final class MainActivity extends AppCompatActivity {
         }
         var sources = store.tracked();
         if (sources.isEmpty()) {
-            showStatus("No tracked Telegram packs yet.", false);
+            syncBotPacks();
             return;
         }
         runWork("Checking all tracked packs…", () -> {
             IOException firstError = null;
             int checked = 0;
             int updated = 0;
-            for (PackStore.Source source : sources) {
+            var completion = new ExecutorCompletionService<SyncEngine.SyncResult>(SyncEngine.PACK_SYNC_POOL);
+            int nextIndex = 0;
+            int inFlight = 0;
+            int limit = Math.min(SyncEngine.PACK_SYNC_CONCURRENCY, sources.size());
+            while (nextIndex < limit) {
+                PackStore.Source source = sources.get(nextIndex++);
+                completion.submit(() -> SyncEngine.sync(this, source, session, () -> isDestroyed()));
+                inFlight++;
+            }
+            while (inFlight > 0) {
                 try {
-                    var result = SyncEngine.sync(this, source, session, () -> false);
-                    if (result == null) continue;
-                    checked++;
-                    if (result.updated()) updated++;
-                } catch (IOException error) {
-                    if (firstError == null) firstError = error;
+                    Future<SyncEngine.SyncResult> finished = completion.take();
+                    inFlight--;
+                    SyncEngine.SyncResult result = finished.get();
+                    if (result != null) {
+                        checked++;
+                        if (result.updated()) updated++;
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    break;
+                } catch (Exception failed) {
+                    Throwable cause = failed.getCause();
+                    if (firstError == null) {
+                        firstError = cause instanceof IOException io ? io
+                                : new IOException("Could not sync a pack.", cause);
+                    }
+                }
+                if (nextIndex < sources.size() && !isDestroyed()) {
+                    PackStore.Source source = sources.get(nextIndex++);
+                    completion.submit(() -> SyncEngine.sync(this, source, session, () -> isDestroyed()));
+                    inFlight++;
                 }
             }
             if (firstError != null) throw firstError;
@@ -1833,7 +2083,7 @@ public final class MainActivity extends AppCompatActivity {
         }
 
         form.addView(styledText(
-                "Sign in through the Sticker Fiesta Telegram bot to sync sticker sets. Tap Connect with Telegram, then tap Start in Telegram.",
+                "Sign in through the Sticker Fiesta Telegram bot to sync packs. Tap Connect with Telegram, then tap Start in Telegram.",
                 14, muted, false));
         TextInputLayout serverLayout = null;
         TextInputEditText serverField = null;
@@ -1965,7 +2215,11 @@ public final class MainActivity extends AppCompatActivity {
                 SyncJob.schedule(this);
                 showStatus("Signed in as " + session.displayName() + ".", false);
                 renderLibrary();
-                if (afterConnect != null) afterConnect.run();
+                if (afterConnect != null) {
+                    afterConnect.run();
+                } else {
+                    syncBotPacks();
+                }
             } catch (IOException saveError) {
                 showStatus("Could not save Telegram sign-in.", true);
             }

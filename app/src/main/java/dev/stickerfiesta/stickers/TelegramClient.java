@@ -85,7 +85,7 @@ final class TelegramClient {
             }
             return new RemoteSet(name, title, Collections.unmodifiableList(stickers));
         } catch (JSONException invalidSet) {
-            throw new IOException("Telegram returned an incomplete sticker set.");
+            throw new IOException("Telegram returned an incomplete pack.");
         }
     }
 
@@ -199,7 +199,7 @@ final class TelegramClient {
             return new ResponseException("Telegram is limiting requests. Wait a moment and try again.");
         }
         if (status == 400 && "getStickerSet".equals(method)) {
-            return new ResponseException("Telegram could not find this sticker set. Check the pack link.");
+            return new ResponseException("Telegram could not find this pack. Check the pack link.");
         }
         if (status == 400 && "getFile".equals(method)) {
             return new ResponseException("Telegram could not prepare a sticker file. Try syncing again.");
