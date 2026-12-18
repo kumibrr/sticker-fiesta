@@ -665,8 +665,10 @@ public final class MainActivity extends AppCompatActivity {
         librarySectionHeader.setVisibility(onboarding ? View.GONE : View.VISIBLE);
         sectionCount.setText(String.valueOf(items.size()));
 
-        if (packDetail != null && (busy || items.stream().noneMatch(item ->
-                !item.isPending() && item.ready().source().equals(detailSource)))) packDetail.dismiss();
+        if (packDetail != null && items.stream().noneMatch(item ->
+                !item.isPending() && item.ready().source().name().equals(detailSource == null ? null : detailSource.name()))) {
+            packDetail.dismiss();
+        }
         galleryRevision = new Object();
         library.removeAllViews();
         if (items.isEmpty()) {
