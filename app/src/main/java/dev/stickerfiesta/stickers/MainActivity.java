@@ -366,6 +366,7 @@ public final class MainActivity extends AppCompatActivity {
     private int cachedDarkBase;
     private final List<ServerClient.TrackedBotPack> pendingRemotePacks = new CopyOnWriteArrayList<>();
     private final Map<String, Bitmap> remoteCoverImages = new ConcurrentHashMap<>();
+    private final Map<String, ImageView> pendingCoverViews = new java.util.HashMap<>();
     private volatile int coverRevision;
     private boolean syncingBotPacks;
     private boolean libraryLoading;
@@ -572,7 +573,7 @@ public final class MainActivity extends AppCompatActivity {
                 surface), 40, Color.TRANSPARENT));
         progress.setElevation(dp(6));
         progress.setPadding(dp(18), dp(12), dp(18), dp(12));
-        progress.addView(syncRing(22));
+        progress.addView(expressiveSpinner(24, false), new LinearLayout.LayoutParams(dp(24), dp(24)));
         progressLabel = styledText("Working…", 14,
                 color(com.google.android.material.R.attr.colorOnPrimaryContainer, onSurface), true);
         progressLabel.setPadding(dp(10), 0, 0, 0);
@@ -869,6 +870,7 @@ public final class MainActivity extends AppCompatActivity {
             packDetail.dismiss();
         }
         galleryRevision = new Object();
+        pendingCoverViews.clear();
         library.removeAllViews();
         if (items.isEmpty()) {
             if (!libraryState.unreadable()) renderEmptyState(onboarding);
@@ -908,13 +910,17 @@ public final class MainActivity extends AppCompatActivity {
         if (!busy && !libraryLoading) revealNames.clear();
     }
 
-    private CircularProgressIndicator syncRing(int size) {
-        CircularProgressIndicator ring = new CircularProgressIndicator(this);
-        ring.setTrackThickness(dp(3));
-        ring.setIndicatorSize(dp(size));
-        ring.setIndicatorInset(0);
-        ring.setIndeterminate(true);
-        return ring;
+    private com.google.android.material.loadingindicator.LoadingIndicator expressiveSpinner(int indicatorDp, boolean contained) {
+        var indicator = new com.google.android.material.loadingindicator.LoadingIndicator(this);
+        indicator.setIndicatorSize(dp(indicatorDp));
+        int containerDp = contained ? indicatorDp + 14 : indicatorDp;
+        indicator.setContainerWidth(dp(containerDp));
+        indicator.setContainerHeight(dp(containerDp));
+        int onPrimaryCont = color(com.google.android.material.R.attr.colorOnPrimaryContainer, cachedOnSurface);
+        int primaryCont = color(com.google.android.material.R.attr.colorPrimaryContainer, Color.WHITE);
+        indicator.setContainerColor(contained ? primaryCont : Color.TRANSPARENT);
+        indicator.setIndicatorColor(onPrimaryCont);
+        return indicator;
     }
 
     private int packTint(int index) {
@@ -974,12 +980,12 @@ public final class MainActivity extends AppCompatActivity {
         LinearLayout tile = column();
         tile.setGravity(Gravity.CENTER_HORIZONTAL);
         FrameLayout cover = new FrameLayout(this);
-        var shapeView = new ExpressiveShapes.TileShapeView(this, shapeIndex, tint);
-        cover.addView(shapeView, new FrameLayout.LayoutParams(-1, -1));
+        var shapeClip = new ExpressiveShapes.ShapeClipLayout(this, shapeIndex, tint);
         ImageView art = new ImageView(this);
-        art.setPadding(dp(14), dp(14), dp(14), dp(14));
+        art.setPadding(dp(10), dp(10), dp(10), dp(10));
         art.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        cover.addView(art, new FrameLayout.LayoutParams(-1, -1));
+        shapeClip.addView(art, new FrameLayout.LayoutParams(-1, -1));
+        cover.addView(shapeClip, new FrameLayout.LayoutParams(-1, -1));
         if (item.previews().isEmpty()) {
             Bitmap cachedPanda = cachedArtworkBitmap(this, R.drawable.party_panda, 160);
             if (cachedPanda != null) art.setImageBitmap(cachedPanda);
@@ -992,7 +998,7 @@ public final class MainActivity extends AppCompatActivity {
         boolean syncing = syncingNames.contains(source.name());
         if (syncing) {
             art.setAlpha(.28f);
-            cover.addView(syncRing(36), new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+            shapeClip.addView(expressiveSpinner(30, true), new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
         }
         addCover(tile, cover, source.effectiveProvider());
         TextView title = styledText(source.title(), 14, cachedOnSurface, true);
@@ -1000,17 +1006,19 @@ public final class MainActivity extends AppCompatActivity {
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setGravity(Gravity.CENTER);
         addFull(tile, title, 6);
-        String label = syncing ? "Syncing…" : !source.error().isEmpty() ? "Needs attention"
+        String statusLabel = syncing ? "Syncing…" : !source.error().isEmpty() ? "Needs attention"
                 : item.whatsAppInProgress() ? "Resume import" : source.retiredParts() > 0 ? "Parts replaced"
-                : source.packs().isEmpty() ? "Waiting for sync" : source.stickerCount() + " stickers";
-        TextView meta = styledText(label, 12, cachedOnSurfaceVariant, false);
-        meta.setGravity(Gravity.CENTER);
-        addFull(tile, meta, 2);
-        tile.setContentDescription(source.title() + ", " + label);
+                : source.packs().isEmpty() ? "Waiting for sync" : "";
+        if (!statusLabel.isEmpty()) {
+            TextView meta = styledText(statusLabel, 12, cachedOnSurfaceVariant, false);
+            meta.setGravity(Gravity.CENTER);
+            addFull(tile, meta, 2);
+        }
+        tile.setContentDescription(statusLabel.isEmpty() ? source.title() : source.title() + ", " + statusLabel);
         tile.setOnClickListener(v -> {
-            android.graphics.Rect shapeRect = screenRectOf(shapeView);
+            android.graphics.Rect shapeRect = screenRectOf(shapeClip);
             android.graphics.Rect stickerRect = screenRectOf(art);
-            stickerRect.inset(dp(14), dp(14));
+            stickerRect.inset(dp(10), dp(10));
             showPackDetail(item, shapeIndex, tint, shapeRect, stickerRect);
         });
         if (!source.packs().isEmpty()) {
@@ -1078,12 +1086,12 @@ public final class MainActivity extends AppCompatActivity {
         LinearLayout tile = column();
         tile.setGravity(Gravity.CENTER_HORIZONTAL);
         FrameLayout cover = new FrameLayout(this);
-        cover.addView(new ExpressiveShapes.TileShapeView(this, shapeIndex, packTint(index)),
-                new FrameLayout.LayoutParams(-1, -1));
+        var shapeClip = new ExpressiveShapes.ShapeClipLayout(this, shapeIndex, packTint(index));
         ImageView art = new ImageView(this);
-        art.setPadding(dp(14), dp(14), dp(14), dp(14));
+        art.setPadding(dp(10), dp(10), dp(10), dp(10));
         art.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        Bitmap remoteCover = remoteCoverImages.get(PackOrder.normalizeKey(pack.reference()));
+        String pendingKey = PackOrder.normalizeKey(pack.reference());
+        Bitmap remoteCover = remoteCoverImages.get(pendingKey);
         if (remoteCover != null) {
             art.setImageBitmap(remoteCover);
         } else {
@@ -1091,17 +1099,18 @@ public final class MainActivity extends AppCompatActivity {
             if (cachedPanda != null) art.setImageBitmap(cachedPanda);
             else art.setImageResource(R.drawable.party_panda);
         }
+        pendingCoverViews.put(pendingKey, art);
         art.setAlpha(.28f);
-        cover.addView(art, new FrameLayout.LayoutParams(-1, -1));
-        cover.addView(syncRing(36), new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        shapeClip.addView(art, new FrameLayout.LayoutParams(-1, -1));
+        shapeClip.addView(expressiveSpinner(30, true), new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
+        cover.addView(shapeClip, new FrameLayout.LayoutParams(-1, -1));
         addCover(tile, cover, "telegram");
         TextView title = styledText(pack.title(), 14, cachedOnSurface, true);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setGravity(Gravity.CENTER);
         addFull(tile, title, 6);
-        String label = pack.stickerCount() > 0 ? pack.stickerCount() + " stickers" : "Downloading…";
-        TextView meta = styledText(label, 12, cachedOnSurfaceVariant, false);
+        TextView meta = styledText("Downloading…", 12, cachedOnSurfaceVariant, false);
         meta.setGravity(Gravity.CENTER);
         addFull(tile, meta, 2);
         return tile;
@@ -1298,11 +1307,29 @@ public final class MainActivity extends AppCompatActivity {
         addWeighted(topBar, titleView, 2);
         heroHeader.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
 
-        LinearLayout heroArtRow = row();
+        LinearLayout heroArtRow = new LinearLayout(this) {
+            @Override protected void dispatchDraw(android.graphics.Canvas canvas) {
+                android.graphics.Path mask = heroShape.currentPath();
+                if (!mask.isEmpty()) {
+                    int save = canvas.save();
+                    float ox = heroHeader.getLeft() + getLeft();
+                    float oy = heroHeader.getTop() + getTop();
+                    canvas.translate(-ox, -oy);
+                    canvas.clipPath(mask);
+                    canvas.translate(ox, oy);
+                    super.dispatchDraw(canvas);
+                    canvas.restoreToCount(save);
+                    return;
+                }
+                super.dispatchDraw(canvas);
+            }
+        };
+        heroArtRow.setOrientation(LinearLayout.HORIZONTAL);
         heroArtRow.setClipChildren(false);
         heroArtRow.setClipToPadding(false);
         heroArtRow.setGravity(Gravity.CENTER_VERTICAL);
         heroArtRow.setPadding(dp(18), dp(12), dp(24), dp(8));
+        heroShape.setMaskedTarget(heroArtRow);
 
         ImageView cover = new ImageView(this);
         cover.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -1529,7 +1556,7 @@ public final class MainActivity extends AppCompatActivity {
                             originStickerRect.width() / (float) Math.max(1, cover.getWidth()));
 
                     if (pageView != null) pageView.setBackgroundColor(Color.TRANSPARENT);
-                    heroShape.setTransform(startCx, startCy, startR, -14f);
+                    heroShape.setTransform(startCx, startCy, startR, 0f);
                     cover.setTranslationX(startDx);
                     cover.setTranslationY(startDy);
                     cover.setScaleX(startScale);
@@ -1543,7 +1570,7 @@ public final class MainActivity extends AppCompatActivity {
 
                     var springCurve = new android.view.animation.PathInterpolator(0.08f, 0.88f, 0.18f, 1.015f);
                     var enterAnim = android.animation.ValueAnimator.ofFloat(0f, 1f);
-                    enterAnim.setDuration(440);
+                    enterAnim.setDuration(450);
                     enterAnim.setInterpolator(springCurve);
                     enterAnim.addUpdateListener(anim -> {
                         float t = (float) anim.getAnimatedValue();
@@ -1552,7 +1579,7 @@ public final class MainActivity extends AppCompatActivity {
                                 startCx + (endCx - startCx) * t,
                                 startCy + (endCy - startCy) * t,
                                 startR + (endR - startR) * t,
-                                -14f * (1f - t));
+                                ExpressiveShapes.RESTING_ROTATION_DEG * t);
                         cover.setTranslationX(startDx * (1f - t));
                         cover.setTranslationY(startDy * (1f - t));
                         float s = startScale + (1f - startScale) * t;
@@ -1610,7 +1637,7 @@ public final class MainActivity extends AppCompatActivity {
                                     endCx + (startCx - endCx) * t,
                                     endCy + (startCy - endCy) * t,
                                     endR + (startR - endR) * t,
-                                    -14f * t);
+                                    ExpressiveShapes.RESTING_ROTATION_DEG * (1f - t));
                             cover.setTranslationX(startDx * t);
                             cover.setTranslationY(startDy * t);
                             float s = 1f + (startScale - 1f) * t;
@@ -2365,82 +2392,137 @@ public final class MainActivity extends AppCompatActivity {
 
     private void showSettings() {
         ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
         AlertDialog dialog = screen("Settings", scroll, true);
-        var page = sheetBody(scroll, color(com.google.android.material.R.attr.colorSurfaceContainerLowest, Color.WHITE));
+        LinearLayout page = column();
+        page.setPadding(dp(16), dp(8), dp(16), dp(32));
+        scroll.addView(page, new FrameLayout.LayoutParams(-1, -2));
+
+        int cardSurface = cachedNightMode
+                ? color(com.google.android.material.R.attr.colorSurfaceContainerHigh, Color.rgb(42, 34, 30))
+                : color(com.google.android.material.R.attr.colorSurfaceContainerLowest, Color.WHITE);
         int ink = color(com.google.android.material.R.attr.colorOnSurface, Color.BLACK);
         int muted = color(com.google.android.material.R.attr.colorOnSurfaceVariant, Color.GRAY);
         int accent = color(androidx.appcompat.R.attr.colorPrimary, ink);
+        int primaryContainer = color(com.google.android.material.R.attr.colorPrimaryContainer, cardSurface);
+        int onPrimaryContainer = color(com.google.android.material.R.attr.colorOnPrimaryContainer, ink);
+        int iconContainer = color(com.google.android.material.R.attr.colorSecondaryContainer, cardSurface);
+        int onIconContainer = color(com.google.android.material.R.attr.colorOnSecondaryContainer, ink);
+        int errorColor = color(androidx.appcompat.R.attr.colorError, Color.RED);
+        int errorContainer = color(com.google.android.material.R.attr.colorErrorContainer,
+                androidx.core.graphics.ColorUtils.setAlphaComponent(errorColor, 36));
+        int onErrorContainer = color(com.google.android.material.R.attr.colorOnErrorContainer, errorColor);
+
         var session = SyncEngine.session(this);
         var input = new TextInputLayout(this);
+        input.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
+        float boxR = dp(16);
+        input.setBoxCornerRadii(boxR, boxR, boxR, boxR);
         var field = new TextInputEditText(input.getContext());
-        var header = row();
-        header.setPadding(dp(8), dp(4), dp(8), dp(8));
-        header.addView(artwork(R.drawable.brand_telegram, 18), new LinearLayout.LayoutParams(dp(58), dp(58)));
+
+        // Expressive Telegram account hero card.
+        LinearLayout heroCard = row();
+        heroCard.setBackground(roundedRect(primaryContainer, 28, Color.TRANSPARENT));
+        heroCard.setPadding(dp(18), dp(18), dp(18), dp(18));
+        var shapedBadge = new ExpressiveShapes.ShapeClipLayout(this, 0, Color.WHITE);
+        ImageView tgIcon = new ImageView(this);
+        Bitmap cachedTg = cachedArtworkBitmap(this, R.drawable.brand_telegram, 96);
+        if (cachedTg != null) tgIcon.setImageBitmap(cachedTg);
+        else tgIcon.setImageResource(R.drawable.brand_telegram);
+        tgIcon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        shapedBadge.addView(tgIcon, new FrameLayout.LayoutParams(-1, -1));
+        heroCard.addView(shapedBadge, new LinearLayout.LayoutParams(dp(58), dp(58)));
         var account = column();
-        var title = styledText("Telegram account", 20, ink, true);
+        var title = styledText("Telegram account", 20, onPrimaryContainer, true);
         androidx.core.view.ViewCompat.setAccessibilityHeading(title, true);
         account.addView(title);
         String subtitle = session == null ? "Send a sticker to the bot to sync its whole pack."
                 : "Signed in as " + session.displayName();
-        addFull(account, styledText(subtitle, 15, muted, false), 4);
-        addWeighted(header, account, 14);
-        page.addView(header);
+        addFull(account, styledText(subtitle, 14,
+                androidx.core.graphics.ColorUtils.setAlphaComponent(onPrimaryContainer, 200), false), 4);
+        addWeighted(heroCard, account, 16);
+        addFull(page, heroCard, 4);
+
+        List<View> accountRows = new ArrayList<>();
         if (session != null) {
-            addFull(page, actionRow("Sign out", R.drawable.ic_logout, ink, false, () -> {
-                dialog.dismiss();
-                runWork("Signing out…", () -> {
-                    try {
-                        new ServerClient(session.serverUrl(), session.sessionToken()).logout();
-                    } catch (IOException | IllegalArgumentException ignored) {}
-                    SyncEngine.saveSession(this, null);
-                    SyncJob.schedule(this);
-                    return "Signed out of Telegram.";
-                });
-            }), 8);
-            addFull(page, actionRow("Delete account", R.drawable.ic_trash,
-                    color(androidx.appcompat.R.attr.colorError, Color.RED), false, () -> {
-                dialog.dismiss();
-                confirmAccountDeletion(session);
-            }), 0);
+            accountRows.add(expressiveListRow(
+                    expressiveIconBadge(R.drawable.ic_logout, onIconContainer, iconContainer),
+                    "Sign out", "Disconnect Telegram on this device", ink, muted, false, () -> {
+                        dialog.dismiss();
+                        runWork("Signing out…", () -> {
+                            try {
+                                new ServerClient(session.serverUrl(), session.sessionToken()).logout();
+                            } catch (IOException | IllegalArgumentException ignored) {}
+                            SyncEngine.saveSession(this, null);
+                            SyncJob.schedule(this);
+                            return "Signed out of Telegram.";
+                        });
+                    }, null));
+            accountRows.add(expressiveListRow(
+                    expressiveIconBadge(R.drawable.ic_trash, onErrorContainer, errorContainer),
+                    "Delete account", "Permanently remove your server account", errorColor, muted, false, () -> {
+                        dialog.dismiss();
+                        confirmAccountDeletion(session);
+                    }, null));
         } else {
-            addFull(page, actionRow("Connect with Telegram", R.drawable.ic_plane, accent, true, () -> {
-                try {
-                    String entered = field.getText() == null ? "" : field.getText().toString().trim();
-                    String url = entered.isEmpty() ? SyncEngine.bundledServerUrl() : ServerClient.normalizeServerUrl(entered);
-                    if (url.isEmpty()) throw new IllegalArgumentException("Enter a Sticker Fiesta server address.");
-                    dialog.dismiss();
-                    startTelegramSignIn(url, null);
-                } catch (IllegalArgumentException error) {
-                    input.setError(error.getMessage());
-                }
-            }), 16);
+            accountRows.add(expressiveListRow(
+                    expressiveIconBadge(R.drawable.ic_plane, onPrimaryContainer, primaryContainer),
+                    "Connect with Telegram", "Sync all packs you send to the bot", accent, muted, true, () -> {
+                        try {
+                            String entered = field.getText() == null ? "" : field.getText().toString().trim();
+                            String url = entered.isEmpty() ? SyncEngine.bundledServerUrl() : ServerClient.normalizeServerUrl(entered);
+                            if (url.isEmpty()) throw new IllegalArgumentException("Enter a Sticker Fiesta server address.");
+                            dialog.dismiss();
+                            startTelegramSignIn(url, null);
+                        } catch (IllegalArgumentException error) {
+                            input.setError(error.getMessage());
+                        }
+                    }, null));
         }
-        settingsSection(page, "Sticker Fiesta server");
+        addExpressiveGroup(page, accountRows, cardSurface, 12);
+
+        // Material 3 Expressive segmented server settings section.
+        addExpressiveSectionHeader(page, "Sticker Fiesta server", accent, 22);
+        List<View> serverRows = new ArrayList<>();
+        LinearLayout serverInputCard = column();
+        serverInputCard.setPadding(dp(16), dp(16), dp(16), dp(14));
         input.setHint("Server address");
         field.setSingleLine(true);
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         field.setText(SyncEngine.lastServerUrl(this));
         input.addView(field);
-        addFull(page, input, 12);
-        addFull(page, actionRow("Save server address", R.drawable.ic_check, accent, false, () -> {
-            try {
-                SyncEngine.saveServerUrl(this, field.getText().toString().trim());
-                SyncJob.schedule(this);
-                renderLibrary();
-                dialog.dismiss();
-                showSettings();
-                Toast.makeText(this, "Server settings saved", Toast.LENGTH_SHORT).show();
-            } catch (IOException | IllegalArgumentException error) {
-                input.setError(error.getMessage());
-            }
-        }), 12);
+        serverInputCard.addView(input, new LinearLayout.LayoutParams(-1, -2));
         String defaultHint = SyncEngine.bundledServerUrl().isEmpty()
                 ? "Public WhatsApp links and local pack files work without a server."
                 : "Leave blank to use the default Sticker Fiesta server.";
-        addFull(page, styledText(defaultHint
-                + (session == null ? "" : " Changing servers signs you out."), 14, muted, false), 12);
-        settingsSection(page, "Privacy");
-        addFull(page, actionRow("Privacy policy", R.drawable.ic_shield, ink, true, this::showPrivacyPolicy), 4);
+        addFull(serverInputCard, styledText(defaultHint
+                + (session == null ? "" : " Changing servers signs you out."), 13, muted, false), 10);
+        serverRows.add(serverInputCard);
+        serverRows.add(expressiveListRow(
+                expressiveIconBadge(R.drawable.ic_check, onIconContainer, iconContainer),
+                "Save server address", "Apply and reconnect to this server", accent, muted, false, () -> {
+                    try {
+                        SyncEngine.saveServerUrl(this, field.getText().toString().trim());
+                        SyncJob.schedule(this);
+                        renderLibrary();
+                        dialog.dismiss();
+                        showSettings();
+                        Toast.makeText(this, "Server settings saved", Toast.LENGTH_SHORT).show();
+                    } catch (IOException | IllegalArgumentException error) {
+                        input.setError(error.getMessage());
+                    }
+                }, null));
+        addExpressiveGroup(page, serverRows, cardSurface, 10);
+
+        // Material 3 Expressive segmented privacy section.
+        addExpressiveSectionHeader(page, "Privacy", accent, 22);
+        List<View> privacyRows = new ArrayList<>();
+        privacyRows.add(expressiveListRow(
+                expressiveIconBadge(R.drawable.ic_shield, onIconContainer, iconContainer),
+                "Privacy policy", "How Sticker Fiesta handles your data", ink, muted, true,
+                this::showPrivacyPolicy, null));
+        addExpressiveGroup(page, privacyRows, cardSurface, 10);
         showDialog(dialog);
     }
 
@@ -3442,8 +3524,12 @@ public final class MainActivity extends AppCompatActivity {
                             Bitmap bitmap = BitmapFactory.decodeByteArray(data, 0, data.length);
                             if (bitmap != null) {
                                 remoteCoverImages.put(key, bitmap);
-                                coverRevision++;
-                                runOnUiThread(this::renderLibrary);
+                                runOnUiThread(() -> {
+                                    ImageView target = pendingCoverViews.get(key);
+                                    if (target != null && target.isAttachedToWindow()) {
+                                        target.setImageBitmap(bitmap);
+                                    }
+                                });
                             }
                         } catch (IOException ignored) {
                         }

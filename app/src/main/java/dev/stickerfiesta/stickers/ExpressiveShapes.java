@@ -6,6 +6,7 @@ import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.view.View;
+import android.widget.FrameLayout;
 
 import androidx.graphics.shapes.RoundedPolygon;
 import androidx.graphics.shapes.Shapes_androidKt;
@@ -13,12 +14,14 @@ import androidx.graphics.shapes.Shapes_androidKt;
 import com.google.android.material.shape.MaterialShapes;
 
 /**
- * Curated Material 3 Expressive shapes that frame stickers cleanly in the library grid
+ * Curated Material 3 Expressive shapes that mask stickers cleanly in the library grid
  * and expand gracefully into the top-left hero quadrant of the pack detail screen.
  * Asymmetric, spiky, or cleft shapes (triangles, arrows, hearts, ghosts, sharp bursts, etc.)
  * are intentionally excluded so the top-left quadrant always covers the header cleanly.
  */
 final class ExpressiveShapes {
+    static final float RESTING_ROTATION_DEG = 18f;
+
     private static final RoundedPolygon[] POLYGONS = {
             MaterialShapes.COOKIE_9,
             MaterialShapes.CLOVER_8,
@@ -61,14 +64,17 @@ final class ExpressiveShapes {
         }
     }
 
-    /** Compact expressive shape backdrop used inside each Home Screen pack tile. */
-    static final class TileShapeView extends View {
+    /**
+     * Expressive shape container used for each Home Screen pack tile (and shaped badges).
+     * Draws the tinted shape fill and strictly clips all child views (stickers) to the shape path.
+     */
+    static final class ShapeClipLayout extends FrameLayout {
         private final Path basePath;
         private final Path drawPath = new Path();
         private final Matrix matrix = new Matrix();
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-        TileShapeView(Context context, int shapeIndex, int fillColor) {
+        ShapeClipLayout(Context context, int shapeIndex, int fillColor) {
             super(context);
             this.basePath = normalizedPath(shapeIndex);
             paint.setStyle(Paint.Style.FILL);
@@ -91,15 +97,24 @@ final class ExpressiveShapes {
             basePath.transform(matrix, drawPath);
         }
 
-        @Override protected void onDraw(Canvas canvas) {
-            if (!drawPath.isEmpty()) canvas.drawPath(drawPath, paint);
+        @Override protected void dispatchDraw(Canvas canvas) {
+            if (drawPath.isEmpty()) {
+                super.dispatchDraw(canvas);
+                return;
+            }
+            canvas.drawPath(drawPath, paint);
+            int save = canvas.save();
+            canvas.clipPath(drawPath);
+            super.dispatchDraw(canvas);
+            canvas.restoreToCount(save);
         }
     }
 
     /**
      * Full-bleed expressive shape used on Pack Detail.
-     * Supports animating smoothly from a grid tile's exact (cx, cy, radius) into
-     * the giant top-left quadrant covering the pack header and hero sticker.
+     * Supports animating smoothly (with gentle rotation) from a grid tile's exact (cx, cy, radius)
+     * into the giant top-left quadrant covering the pack header and hero sticker, while exposing
+     * its live Path so the hero sticker is strictly clipped to the shape boundary at every frame.
      */
     static final class HeroQuadrantView extends View {
         private final Path basePath;
@@ -109,9 +124,10 @@ final class ExpressiveShapes {
         private float cx;
         private float cy;
         private float radius;
-        private float rotationDeg;
+        private float rotationDeg = RESTING_ROTATION_DEG;
         private boolean customTransform;
         private int topInsetPx;
+        private View maskedTarget;
 
         HeroQuadrantView(Context context, int shapeIndex, int fillColor) {
             super(context);
@@ -120,12 +136,21 @@ final class ExpressiveShapes {
             paint.setColor(fillColor);
         }
 
+        void setMaskedTarget(View target) {
+            this.maskedTarget = target;
+        }
+
+        Path currentPath() {
+            return drawPath;
+        }
+
         void setTopInsetPx(int topInsetPx) {
             if (this.topInsetPx == topInsetPx) return;
             this.topInsetPx = topInsetPx;
             if (!customTransform) {
                 applyRestingTransform(getWidth());
                 invalidate();
+                if (maskedTarget != null) maskedTarget.invalidate();
             }
         }
 
@@ -144,12 +169,14 @@ final class ExpressiveShapes {
             this.rotationDeg = rotationDeg;
             rebuildPath();
             invalidate();
+            if (maskedTarget != null) maskedTarget.invalidate();
         }
 
         void setResting() {
             this.customTransform = false;
             applyRestingTransform(getWidth());
             invalidate();
+            if (maskedTarget != null) maskedTarget.invalidate();
         }
 
         private void applyRestingTransform(int width) {
@@ -159,7 +186,7 @@ final class ExpressiveShapes {
             this.cx = rest[0];
             this.cy = rest[1];
             this.radius = rest[2];
-            this.rotationDeg = 0f;
+            this.rotationDeg = RESTING_ROTATION_DEG;
             rebuildPath();
         }
 
