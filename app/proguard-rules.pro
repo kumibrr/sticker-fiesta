@@ -3,6 +3,7 @@
 -keep public class dev.stickerfiesta.stickers.MainActivity { *; }
 -keep public class dev.stickerfiesta.stickers.WhatsAppStickerProvider { *; }
 -keep public class dev.stickerfiesta.stickers.SyncJob { *; }
+-keep public class dev.stickerfiesta.stickers.StickerKeyboardService { *; }
 -keep class dev.stickerfiesta.stickers.WhatsAppCatalogImport { *; }
 
 # Keep FFmpegKit native JNI hooks

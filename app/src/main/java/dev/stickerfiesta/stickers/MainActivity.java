@@ -2511,6 +2511,39 @@ public final class MainActivity extends AppCompatActivity {
                 }, null));
         addExpressiveGroup(page, serverRows, cardSurface, 10);
 
+        // Material 3 Expressive segmented sticker keyboard section.
+        addExpressiveSectionHeader(page, "Sticker keyboard", accent, 22);
+        List<View> keyboardRows = new ArrayList<>();
+        boolean keyboardEnabled = isStickerKeyboardEnabled();
+        keyboardRows.add(expressiveListRow(
+                expressiveIconBadge(R.drawable.ic_keyboard, onIconContainer, iconContainer),
+                keyboardEnabled ? "Switch to Sticker keyboard" : "Enable Sticker keyboard",
+                keyboardEnabled
+                        ? "Enabled · Tap to open Android’s keyboard switcher"
+                        : "Send stickers in Google Messages, Instagram, Telegram & more",
+                ink, muted, true, () -> {
+                    if (isStickerKeyboardEnabled()) {
+                        var imm = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                        if (imm != null) imm.showInputMethodPicker();
+                    } else {
+                        try {
+                            startActivity(new Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS));
+                        } catch (ActivityNotFoundException error) {
+                            Toast.makeText(this, "Open Android Settings → System → Keyboard.", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                }, null));
+        if (keyboardEnabled) {
+            keyboardRows.add(expressiveListRow(
+                    expressiveIconBadge(R.drawable.ic_gear, onIconContainer, iconContainer),
+                    "Manage keyboards", "Open Android on-screen keyboard settings", ink, muted, true, () -> {
+                        try {
+                            startActivity(new Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS));
+                        } catch (ActivityNotFoundException ignored) {}
+                    }, null));
+        }
+        addExpressiveGroup(page, keyboardRows, cardSurface, 10);
+
         // Material 3 Expressive segmented privacy section.
         addExpressiveSectionHeader(page, "Privacy", accent, 22);
         List<View> privacyRows = new ArrayList<>();
@@ -2520,6 +2553,16 @@ public final class MainActivity extends AppCompatActivity {
                 this::showPrivacyPolicy, null));
         addExpressiveGroup(page, privacyRows, cardSurface, 10);
         showDialog(dialog);
+    }
+
+    private boolean isStickerKeyboardEnabled() {
+        var imm = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm == null) return false;
+        String pkg = getPackageName();
+        for (var info : imm.getEnabledInputMethodList()) {
+            if (pkg.equals(info.getPackageName())) return true;
+        }
+        return false;
     }
 
     private void showPrivacyPolicy() {

@@ -96,6 +96,19 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <service
+            android:name=".StickerKeyboardService"
+            android:label="Sticker Fiesta Stickers"
+            android:exported="true"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/sticker_keyboard_method" />
+        </service>
+
         <!-- Remove heavy library startup providers that run before Application.onCreate(). -->
         <provider
             android:name="io.sentry.android.core.SentryInitProvider"

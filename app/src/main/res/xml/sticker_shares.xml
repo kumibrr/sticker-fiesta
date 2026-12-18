@@ -1,3 +1,4 @@
 <paths>
     <cache-path name="stickers" path="shared-stickers/" />
+    <files-path name="source_media" path="sources/" />
 </paths>
