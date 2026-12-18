@@ -1605,6 +1605,34 @@ public final class MainActivity extends AppCompatActivity {
         page.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         dialog.create();
         dialog.setContentView(page);
+        if (Build.VERSION.SDK_INT >= 34) {
+            dialog.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    new android.window.OnBackAnimationCallback() {
+                        @Override public void onBackProgressed(android.window.BackEvent backEvent) {
+                            float p = backEvent.getProgress();
+                            float scale = 1f - 0.08f * p;
+                            float dir = backEvent.getSwipeEdge() == android.window.BackEvent.EDGE_LEFT ? 1f : -1f;
+                            page.setPivotX(page.getWidth() / 2f);
+                            page.setPivotY(page.getHeight() / 2f);
+                            page.setScaleX(scale);
+                            page.setScaleY(scale);
+                            page.setTranslationX(dir * dp(24) * p);
+                            page.setAlpha(1f - 0.18f * p);
+                        }
+
+                        @Override public void onBackCancelled() {
+                            page.animate().scaleX(1f).scaleY(1f).translationX(0f).alpha(1f)
+                                    .setDuration(180)
+                                    .setInterpolator(new androidx.interpolator.view.animation.FastOutSlowInInterpolator())
+                                    .start();
+                        }
+
+                        @Override public void onBackInvoked() {
+                            dialog.dismiss();
+                        }
+                    });
+        }
         var window = dialog.getWindow();
         if (window != null) {
             window.setLayout(-1, -1);
