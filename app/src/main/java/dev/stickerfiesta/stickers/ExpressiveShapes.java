@@ -2,12 +2,17 @@ package dev.stickerfiesta.stickers;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RectF;
+import android.os.SystemClock;
 import android.view.View;
+import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 
+import androidx.graphics.shapes.Morph;
 import androidx.graphics.shapes.RoundedPolygon;
 import androidx.graphics.shapes.Shapes_androidKt;
 
@@ -206,6 +211,120 @@ final class ExpressiveShapes {
 
         @Override protected void onDraw(Canvas canvas) {
             if (!drawPath.isEmpty()) canvas.drawPath(drawPath, paint);
+        }
+    }
+
+    /**
+     * Smooth, jitter-free Material 3 Expressive morphing loading indicator.
+     * Driven by a single monotonic uptime clock so rotation and shape morphs are strictly
+     * continuous across boundaries and stay phase-locked across grid refreshes.
+     */
+    static final class ExpressiveLoadingView extends View {
+        private static final double STEP_MS = 700.0;
+        private static final PathInterpolator MORPH_EASING = new PathInterpolator(0.2f, 0f, 0f, 1f);
+        private static volatile Morph[] morphSequence;
+
+        private final Path rawPath = new Path();
+        private final Path drawPath = new Path();
+        private final Matrix matrix = new Matrix();
+        private final Paint containerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint indicatorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int indicatorSizePx;
+        private int containerSizePx;
+        private boolean hasContainer;
+
+        ExpressiveLoadingView(Context context, int indicatorSizePx, int containerSizePx,
+                              int indicatorColor, int containerColor) {
+            super(context);
+            this.indicatorSizePx = indicatorSizePx;
+            this.containerSizePx = Math.max(indicatorSizePx, containerSizePx);
+            this.hasContainer = containerColor != Color.TRANSPARENT;
+            containerPaint.setStyle(Paint.Style.FILL);
+            containerPaint.setColor(containerColor);
+            indicatorPaint.setStyle(Paint.Style.FILL);
+            indicatorPaint.setColor(indicatorColor);
+        }
+
+        private static Morph[] morphs() {
+            Morph[] cached = morphSequence;
+            if (cached != null) return cached;
+            synchronized (ExpressiveLoadingView.class) {
+                cached = morphSequence;
+                if (cached == null) {
+                    RectF bounds = new RectF(-1f, -1f, 1f, 1f);
+                    RoundedPolygon[] seq = {
+                            MaterialShapes.normalize(MaterialShapes.SOFT_BURST, true, bounds),
+                            MaterialShapes.normalize(MaterialShapes.COOKIE_9, true, bounds),
+                            MaterialShapes.normalize(MaterialShapes.PENTAGON, true, bounds),
+                            MaterialShapes.normalize(MaterialShapes.PILL, true, bounds),
+                            MaterialShapes.normalize(MaterialShapes.SUNNY, true, bounds),
+                            MaterialShapes.normalize(MaterialShapes.COOKIE_4, true, bounds),
+                            MaterialShapes.normalize(MaterialShapes.OVAL, true, bounds),
+                    };
+                    cached = new Morph[seq.length];
+                    for (int i = 0; i < seq.length; i++) {
+                        cached[i] = new Morph(seq[i], seq[(i + 1) % seq.length]);
+                    }
+                    morphSequence = cached;
+                }
+                return cached;
+            }
+        }
+
+        @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int size = containerSizePx;
+            setMeasuredDimension(resolveSize(size, widthMeasureSpec), resolveSize(size, heightMeasureSpec));
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            float cx = w / 2f;
+            float cy = h / 2f;
+            if (hasContainer) {
+                float r = Math.min(w, h) / 2f;
+                canvas.drawCircle(cx, cy, r, containerPaint);
+            }
+            Morph[] seq = morphs();
+            boolean animate = android.animation.ValueAnimator.areAnimatorsEnabled();
+            int morphIdx = 0;
+            float morphT = 0f;
+            float rotation = 0f;
+            if (animate) {
+                long now = SystemClock.uptimeMillis();
+                double totalSteps = now / STEP_MS;
+                long stepIndex = (long) Math.floor(totalSteps);
+                morphIdx = (int) Math.floorMod(stepIndex, seq.length);
+                float frac = (float) (totalSteps - stepIndex);
+                float morphRaw = Math.min(1f, frac / 0.80f);
+                morphT = MORPH_EASING.getInterpolation(morphRaw);
+                rotation = ((stepIndex % 360L) * 120f + frac * 45f + morphT * 75f) % 360f;
+            }
+
+            rawPath.rewind();
+            Shapes_androidKt.toPath(seq[morphIdx], morphT, rawPath);
+            float radius = Math.min(indicatorSizePx, Math.min(w, h)) / 2f;
+            matrix.reset();
+            matrix.postScale(radius, radius);
+            matrix.postRotate(rotation);
+            matrix.postTranslate(cx, cy);
+            rawPath.transform(matrix, drawPath);
+            canvas.drawPath(drawPath, indicatorPaint);
+
+            if (animate && isAttachedToWindow() && getVisibility() == VISIBLE && isShown()) {
+                postInvalidateOnAnimation();
+            }
+        }
+
+        @Override protected void onVisibilityChanged(View changedView, int visibility) {
+            super.onVisibilityChanged(changedView, visibility);
+            if (visibility == VISIBLE && isAttachedToWindow()) postInvalidateOnAnimation();
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (getVisibility() == VISIBLE) postInvalidateOnAnimation();
         }
     }
 }

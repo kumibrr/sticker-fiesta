@@ -910,17 +910,13 @@ public final class MainActivity extends AppCompatActivity {
         if (!busy && !libraryLoading) revealNames.clear();
     }
 
-    private com.google.android.material.loadingindicator.LoadingIndicator expressiveSpinner(int indicatorDp, boolean contained) {
-        var indicator = new com.google.android.material.loadingindicator.LoadingIndicator(this);
-        indicator.setIndicatorSize(dp(indicatorDp));
+    private ExpressiveShapes.ExpressiveLoadingView expressiveSpinner(int indicatorDp, boolean contained) {
         int containerDp = contained ? indicatorDp + 14 : indicatorDp;
-        indicator.setContainerWidth(dp(containerDp));
-        indicator.setContainerHeight(dp(containerDp));
         int onPrimaryCont = color(com.google.android.material.R.attr.colorOnPrimaryContainer, cachedOnSurface);
         int primaryCont = color(com.google.android.material.R.attr.colorPrimaryContainer, Color.WHITE);
-        indicator.setContainerColor(contained ? primaryCont : Color.TRANSPARENT);
-        indicator.setIndicatorColor(onPrimaryCont);
-        return indicator;
+        return new ExpressiveShapes.ExpressiveLoadingView(
+                this, dp(indicatorDp), dp(containerDp),
+                onPrimaryCont, contained ? primaryCont : Color.TRANSPARENT);
     }
 
     private int packTint(int index) {
