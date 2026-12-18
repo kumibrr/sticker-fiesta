@@ -164,6 +164,38 @@ final class AnimatedWebp {
         return riff.toByteArray();
     }
 
+    interface FrameConsumer {
+        void accept(byte[] webp, int x, int y, int duration, boolean replace, boolean dispose) throws IOException;
+    }
+
+    // Android decodes standalone WebP images. Rebuild each ANMF payload as a still
+    // and let the caller composite the partial frames on the animation canvas.
+    static void frames(byte[] data, FrameConsumer consumer) throws IOException {
+        if (!isValid(data, LEGACY_ANIMATED_LIMIT)) throw new IOException("Invalid animation");
+        for (int pos = 12; pos < data.length; ) {
+            int size = chunkSize(data, pos);
+            if (tag(data, pos, "ANMF")) {
+                int start = pos + 8;
+                int payload = start + FRAME_HEADER_SIZE;
+                var frame = new ByteArrayOutputStream();
+                boolean alpha = tag(data, payload, "ALPH");
+                writeHeader(frame, "RIFF", 4 + (alpha ? 18 : 0) + size - FRAME_HEADER_SIZE);
+                writeTag(frame, "WEBP");
+                if (alpha) {
+                    writeHeader(frame, "VP8X", 10);
+                    writeInt(frame, ALPHA_FLAG, 4);
+                    frame.write(data, start + 6, 6);
+                }
+                frame.write(data, payload, size - FRAME_HEADER_SIZE);
+                int flags = data[start + 15];
+                consumer.accept(frame.toByteArray(), readInt(data, start, 3) * 2,
+                        readInt(data, start + 3, 3) * 2, readInt(data, start + 12, 3),
+                        (flags & 2) != 0, (flags & 1) != 0);
+            }
+            pos += 8 + size + (size & 1);
+        }
+    }
+
     static boolean isWebp(byte[] bytes) {
         return bytes.length >= 12 && tag(bytes, 0, "RIFF") && tag(bytes, 8, "WEBP")
                 && readInt(bytes, 4, 4) == bytes.length - 8;

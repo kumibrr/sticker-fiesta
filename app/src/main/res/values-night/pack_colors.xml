@@ -1,0 +1,8 @@
+<resources>
+    <color name="pack_mint">#22483A</color>
+    <color name="pack_rose">#512C41</color>
+    <color name="pack_sky">#243D54</color>
+    <color name="telegram_ink">#83D6FF</color>
+    <color name="whatsapp_action">#81E4AD</color>
+    <color name="whatsapp_on_action">#00391F</color>
+</resources>

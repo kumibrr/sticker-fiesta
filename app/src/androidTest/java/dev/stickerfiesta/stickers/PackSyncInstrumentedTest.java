@@ -343,6 +343,7 @@ public class PackSyncInstrumentedTest {
             server.enqueue(new MockResponse().setBody(revised));
             server.enqueue(new MockResponse().setBody(new okio.Buffer().write(artwork)));
             server.enqueue(new MockResponse().setBody(revised));
+            server.enqueue(new MockResponse().setBody("{\"items\":[]}"));
             server.enqueue(new MockResponse().setBody(String.format(fixture, "Fixture Final")));
             SyncEngine.saveSession(context, null);
             SyncJob.schedule(context);
@@ -351,7 +352,7 @@ public class PackSyncInstrumentedTest {
             try (var scenario = ActivityScenario.launch(MainActivity.class)) {
                 SyncEngine.saveSession(context, new SyncEngine.Session(server.url("/").toString(), "fixture", "Tester"));
                 SyncEngine.notifyChange(context);
-                click(scenario, "⋯");
+                openFixture(scenario, "Fixture");
                 click(scenario, "Sync now");
                 withText(scenario, "Fixture Revised", view -> {});
                 var updated = store.find(name);
@@ -359,7 +360,7 @@ public class PackSyncInstrumentedTest {
                 assertNotEquals(initial.packs().get(0).version(), updated.packs().get(0).version());
                 withText(scenario, "Updated Fixture Revised.", view -> {});
 
-                click(scenario, "⋯");
+                openFixture(scenario, "Fixture Revised");
                 click(scenario, "Sync now");
                 withText(scenario, "Fixture Revised is up to date.", view -> {});
                 assertEquals(updated.packs(), store.find(name).packs());
@@ -367,7 +368,7 @@ public class PackSyncInstrumentedTest {
                 click(scenario, "Sync all");
                 withText(scenario, "Updated 1 pack.", view -> {});
                 assertEquals("Fixture Final", store.find(name).title());
-                assertEquals(4, server.getRequestCount());
+                assertEquals(5, server.getRequestCount());
             }
         } finally {
             SyncEngine.saveServerUrl(context, previousUrl);
@@ -400,8 +401,8 @@ public class PackSyncInstrumentedTest {
             SyncEngine.publish(context, PackStore.pending(name), remote(name, remoteStickers(1)),
                     sticker -> new TelegramClient.Download(png, "fixture.png"), () -> false);
             try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-                withText(scenario, "Import file", view -> {});
-                click(scenario, "Add from a link");
+                withText(scenario, "Add pack", view -> {});
+                openLinkMenu(scenario);
                 withText(scenario, "Choose a source", view -> {});
                 withText(scenario, "Telegram", view -> {});
                 withText(scenario, "Discord", view -> {});
@@ -410,13 +411,13 @@ public class PackSyncInstrumentedTest {
                 withText(scenario, "Pick file", view -> {});
             }
             try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-                click(scenario, "Send to…");
+                openLibrarySendMenu(scenario);
                 withText(scenario, "Add to WhatsApp", view -> {});
                 click(scenario, "Publish to a provider");
                 withText(scenario, "Sticker Fiesta server", view -> {});
                 click(scenario, "Cancel");
 
-                click(scenario, "Send to…");
+                openLibrarySendMenu(scenario);
                 click(scenario, "Export a file");
                 withText(scenario, "Save Sticker Fiesta backup", view -> {});
                 click(scenario, "Set up server for conversion");
@@ -430,7 +431,7 @@ public class PackSyncInstrumentedTest {
                 withText(scenario, "WhatsApp (.wastickers)", view -> {});
                 click(scenario, "Cancel");
 
-                click(scenario, "Send to…");
+                openLibrarySendMenu(scenario);
                 click(scenario, "Publish to a provider");
                 withText(scenario, "Telegram (Create set)", view -> {});
                 withText(scenario, "Telegram (Update set)", view -> {});
@@ -465,24 +466,24 @@ public class PackSyncInstrumentedTest {
             server.enqueue(new MockResponse().setResponseCode(404));
             SyncEngine.saveServerUrl(context, server.url("/").toString());
             try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-                click(scenario, "Add from a link");
+                openLinkMenu(scenario);
                 withText(scenario, "Fixture source", view -> {});
                 withText(scenario, "Telegram · Setup required", view -> {});
                 click(scenario, "Slack · Setup required");
                 withText(scenario, "Ask your Sticker Fiesta server operator to configure Slack before importing.", view -> {});
                 click(scenario, "OK");
 
-                click(scenario, "Add from a link");
+                openLinkMenu(scenario);
                 click(scenario, "Fixture source");
                 withText(scenario, "Get from Fixture source", view -> {});
                 click(scenario, "Cancel");
 
-                click(scenario, "Add from a link");
+                openLinkMenu(scenario);
                 click(scenario, "WhatsApp");
                 withText(scenario, "Pick file", view -> {});
                 click(scenario, "Cancel");
 
-                click(scenario, "Add from a link");
+                openLinkMenu(scenario);
                 click(scenario, "Signal");
                 withText(scenario, "Get from Signal", view -> {});
                 assertEquals(4, server.getRequestCount());
@@ -505,7 +506,7 @@ public class PackSyncInstrumentedTest {
         var releaseDownload = new CountDownLatch(1);
         SyncEngine.saveServerUrl(context, "");
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-            click(scenario, "Add from a link");
+            openLinkMenu(scenario);
             click(scenario, "WhatsApp");
             withText(scenario, "Get pack", view -> {
                 EditText field = findEditText(view.getRootView());
@@ -523,11 +524,11 @@ public class PackSyncInstrumentedTest {
             withText(scenario, "Fetching WhatsApp sticker pack…", view -> {});
             scenario.recreate();
             withText(scenario, "Fetching WhatsApp sticker pack…", view -> {});
-            withText(scenario, "Import file", view -> assertFalse(view.isEnabled()));
+            withText(scenario, "Add pack", view -> assertFalse(view.isEnabled()));
 
             releaseDownload.countDown();
             withText(scenario, "Enter a WhatsApp https://wa.me/stickerpack/ link.", view -> {});
-            withText(scenario, "Import file", view -> assertTrue(view.isEnabled()));
+            withText(scenario, "Add pack", view -> assertTrue(view.isEnabled()));
         } finally {
             releaseDownload.countDown();
             SyncEngine.saveServerUrl(context, previousUrl);
@@ -575,7 +576,7 @@ public class PackSyncInstrumentedTest {
                     sticker -> new TelegramClient.Download(artwork, "fixture.png"), () -> false);
             int previousExports = stagedExportCount();
             try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-                click(scenario, "Send to…");
+                openLibrarySendMenu(scenario);
                 click(scenario, "Publish to a provider");
                 withText(scenario, "Fixture Publisher", view -> {});
                 click(scenario, "Slack Enterprise · Setup required");
@@ -611,13 +612,13 @@ public class PackSyncInstrumentedTest {
                 withText(scenario, "Copy report", view -> assertTrue(view.isEnabled()));
                 withText(scenario, "Download export", view -> assertTrue(view.isEnabled()));
                 click(scenario, "Close");
-                click(scenario, "Send to…");
+                openLibrarySendMenu(scenario);
                 click(scenario, "Export a file");
                 click(scenario, "Convert for another app");
                 click(scenario, "Future Format · Setup required");
                 withText(scenario, "Ask your Sticker Fiesta server operator to configure Future Format before converting files.", view -> {});
                 click(scenario, "OK");
-                click(scenario, "Send to…");
+                openLibrarySendMenu(scenario);
                 click(scenario, "Export a file");
                 click(scenario, "Convert for another app");
                 click(scenario, "Fixture Export");
@@ -641,7 +642,7 @@ public class PackSyncInstrumentedTest {
                 assertEquals("/api/upload?filename=pack.stickerfiesta&receiver=fixture-export&title=Fixture",
                         conversion.getPath());
                 click(scenario, "Close");
-                click(scenario, "Send to…");
+                openLibrarySendMenu(scenario);
                 click(scenario, "Export a file");
                 click(scenario, "Convert for another app");
                 click(scenario, "Fixture Export");
@@ -649,7 +650,8 @@ public class PackSyncInstrumentedTest {
                 withText(scenario, "The server could not convert this fixture.",
                         view -> assertEquals(previousExports, stagedExportCount()));
                 click(scenario, "Close");
-                withText(scenario, "Send to…", view -> assertTrue(view.isEnabled()));
+                openFixture(scenario, "Fixture");
+                withText(scenario, "Export a file", view -> assertTrue(view.isEnabled()));
                 assertEquals(12, server.getRequestCount());
             }
         } finally {
@@ -774,7 +776,7 @@ public class PackSyncInstrumentedTest {
             SyncEngine.publish(context, PackStore.pending(source), remote(source, remoteStickers(31)),
                     sticker -> new TelegramClient.Download(artwork, "fixture.png"), () -> false);
             try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-                click(scenario, "Send to…");
+                openLibrarySendMenu(scenario);
                 click(scenario, "Export a file");
                 click(scenario, "Convert for another app");
                 click(scenario, "WhatsApp (.wastickers)");
@@ -787,7 +789,7 @@ public class PackSyncInstrumentedTest {
                 assertEquals("/api/exports/abc/file/pack-02.wastickers", destination.get().getPath());
                 assertEquals(2, server.getRequestCount());
 
-                click(scenario, "Send to…");
+                openLibrarySendMenu(scenario);
                 click(scenario, "Export a file");
                 click(scenario, "Convert for another app");
                 click(scenario, "WhatsApp (.wastickers)");
@@ -835,7 +837,7 @@ public class PackSyncInstrumentedTest {
             SyncEngine.publish(context, PackStore.pending(source), remote(source, remoteStickers(31)),
                     sticker -> new TelegramClient.Download(artwork, "fixture.png"), () -> false);
             try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-                click(scenario, "Send to…");
+                openLibrarySendMenu(scenario);
                 click(scenario, "Export a file");
                 click(scenario, "Save Sticker Fiesta backup");
                 withText(scenario, "Saved \"Fixture\".", view -> {});
@@ -860,7 +862,7 @@ public class PackSyncInstrumentedTest {
     }
 
     private static void publishTo(ActivityScenario<MainActivity> scenario, String provider, String target) {
-        click(scenario, "Send to…");
+        openLibrarySendMenu(scenario);
         click(scenario, "Publish to a provider");
         click(scenario, provider);
         withText(scenario, "Publish", view -> {
@@ -900,7 +902,7 @@ public class PackSyncInstrumentedTest {
             SyncEngine.saveSession(context, null);
             SyncEngine.saveServerUrl(context, server.url("/").toString());
             try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-                click(scenario, "Add from a link");
+                openLinkMenu(scenario);
                 click(scenario, "Telegram");
                 click(scenario, "Connect with Telegram");
                 withText(scenario, "Sign-in expired. Open Add from a link to reconnect Telegram.", view -> {});
@@ -1076,7 +1078,7 @@ public class PackSyncInstrumentedTest {
             SyncEngine.saveServerUrl(context, server.url("/").toString());
             var launch = new Intent(Intent.ACTION_SEND).setClass(context, MainActivity.class).setType("text/plain");
             try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(launch)) {
-                click(scenario, "Add from a link");
+                openLinkMenu(scenario);
                 click(scenario, "Telegram");
                 click(scenario, "Connect with Telegram");
                 withText(scenario, "Finish in Telegram", title -> {});
@@ -1102,6 +1104,19 @@ public class PackSyncInstrumentedTest {
             SyncEngine.saveSession(context, previousSession);
             SyncJob.schedule(context);
         }
+    }
+
+    private static void openLinkMenu(ActivityScenario<MainActivity> scenario) {
+        click(scenario, "Add pack");
+        click(scenario, "Add from a link");
+    }
+
+    private static void openFixture(ActivityScenario<MainActivity> scenario, String title) {
+        withText(scenario, title, view -> assertTrue(((View) view.getParent()).performClick()));
+    }
+
+    private static void openLibrarySendMenu(ActivityScenario<MainActivity> scenario) {
+        withText(scenario, "Fixture", view -> assertTrue(((View) view.getParent()).performLongClick()));
     }
 
     private static void click(ActivityScenario<MainActivity> scenario, String text) {
@@ -1138,6 +1153,7 @@ public class PackSyncInstrumentedTest {
 
     private static View findText(View view, String text) {
         if (!view.isShown()) return null;
+        if (text.contentEquals(String.valueOf(view.getContentDescription()))) return view;
         if (view instanceof TextView label && text.contentEquals(label.getText())) return view;
         if (view instanceof ViewGroup group) {
             for (int index = 0; index < group.getChildCount(); index++) {

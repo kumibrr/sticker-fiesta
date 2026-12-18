@@ -70,6 +70,25 @@ public final class StickerMediaInstrumentedTest {
     }
 
     @Test
+    public void exportsClipboardGifAndOriginalWebp() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        File animation = new File(directory, "held.webp");
+        StickerMedia.convert(redRectangle(), "source.png", animation, true);
+        File gif = StickerShare.prepare(context, animation, true);
+        File original = StickerShare.prepare(context, animation, false);
+        try {
+            assertNotNull(BitmapFactory.decodeFile(gif.getPath()));
+            assertEquals("GIF", new String(Files.readAllBytes(gif.toPath()), 0, 3, java.nio.charset.StandardCharsets.US_ASCII));
+            org.junit.Assert.assertArrayEquals(Files.readAllBytes(animation.toPath()), Files.readAllBytes(original.toPath()));
+            var uri = androidx.core.content.FileProvider.getUriForFile(context, context.getPackageName() + ".share", original);
+            assertEquals("image/webp", context.getContentResolver().getType(uri));
+        } finally {
+            gif.delete();
+            original.delete();
+        }
+    }
+
+    @Test
     public void keepsStillArtworkWhenAddingItToAnAnimatedPack() throws Exception {
         byte[] source = redRectangle();
         File still = new File(directory, "static.webp");

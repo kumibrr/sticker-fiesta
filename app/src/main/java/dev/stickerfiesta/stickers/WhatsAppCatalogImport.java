@@ -11,7 +11,7 @@ import java.io.IOException;
 public final class WhatsAppCatalogImport extends ViewModel {
     static final String FETCHING_MESSAGE = "Fetching WhatsApp sticker pack…";
 
-    record Result(String message, boolean error, String retryPackId) {}
+    record Result(String message, boolean error, String retryPackId, String name) {}
 
     private final MutableLiveData<Result> completion = new MutableLiveData<>();
     private boolean running;
@@ -38,12 +38,12 @@ public final class WhatsAppCatalogImport extends ViewModel {
     private static Result download(Context context, String reference) {
         try {
             PackStore.Source saved = WhatsAppPackClient.importCatalogLink(context, reference);
-            return new Result("Imported \"" + saved.title() + "\" from WhatsApp.", false, null);
+            return new Result("Imported \"" + saved.title() + "\" from WhatsApp.", false, null, saved.name());
         } catch (WhatsAppPackClient.CatalogConnectionException interrupted) {
-            return new Result(interrupted.getMessage(), true, interrupted.packId);
+            return new Result(interrupted.getMessage(), true, interrupted.packId, null);
         } catch (IOException | IllegalArgumentException failure) {
             String message = failure.getMessage();
-            return new Result(message == null ? "Couldn’t load the WhatsApp pack." : message, true, null);
+            return new Result(message == null ? "Couldn’t load the WhatsApp pack." : message, true, null, null);
         }
     }
 }

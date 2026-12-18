@@ -1618,7 +1618,6 @@ public final class MainActivity extends AppCompatActivity {
         bar.setNavigationOnClickListener(v -> dialog.dismiss());
         page.addView(bar);
         page.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
-        int surfaceColor = color(com.google.android.material.R.attr.colorSurface, Color.WHITE);
         FrameLayout container = new FrameLayout(this);
         container.setClipChildren(false);
         container.setClipToPadding(false);
@@ -1631,195 +1630,127 @@ public final class MainActivity extends AppCompatActivity {
         dialog.create();
         dialog.setContentView(container);
         if (Build.VERSION.SDK_INT >= 34) {
-            final float[] cornerRadiusPx = {0f};
-            page.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            // One clock keeps the outgoing page, shadow and destination in sync.
+            class BackMotion extends android.view.ViewOutlineProvider
+                    implements android.window.OnBackAnimationCallback, View.OnAttachStateChangeListener {
+                final android.view.animation.Interpolator easing =
+                        new android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f);
+                android.animation.ValueAnimator settling;
+                View destination;
+                float radius, startY, direction, initialScale, initialX, initialY;
+                boolean dragging, closing;
+
                 @Override public void getOutline(View view, android.graphics.Outline outline) {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), cornerRadiusPx[0]);
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
                 }
-            });
-            page.setClipToOutline(true);
-            var progressInterpolator = new android.view.animation.PathInterpolator(0.1f, 0.1f, 0f, 1f);
-            var settleInterpolator = new android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f);
-            final boolean[] started = {false};
-            final boolean[] committing = {false};
-            final float[] startY = {0f};
-            final float[] lastDir = {1f};
-            final View[] underRef = {null};
-            final View[] underHostRef = {null};
-            final android.animation.ValueAnimator[] cornerAnimator = {null};
 
-            Runnable beginGesture = () -> {
-                if (cornerAnimator[0] != null) {
-                    cornerAnimator[0].cancel();
-                    cornerAnimator[0] = null;
-                }
-                page.animate().cancel();
-                scrim.animate().cancel();
-                View under = previousScreenPage(dialog);
-                underRef[0] = under;
-                underHostRef[0] = null;
-                if (under != null) {
-                    under.animate().cancel();
-                    if (under.getParent() instanceof View host && host != rootFrame) {
-                        underHostRef[0] = host;
-                        host.setBackgroundColor(surfaceColor);
+                void render(float scale, float x, float y, float alpha, float depth) {
+                    page.setScaleX(scale);
+                    page.setScaleY(scale);
+                    page.setTranslationX(x);
+                    page.setTranslationY(y);
+                    page.setAlpha(alpha);
+                    radius = dp(28) * depth;
+                    page.invalidateOutline();
+                    page.setElevation(dp(10) * depth);
+                    scrim.setAlpha(0.16f * depth * alpha);
+                    if (destination != null) {
+                        // Keep the destination covering the window throughout the peek.
+                        float zoom = 1f + 0.04f * depth * alpha;
+                        destination.setScaleX(zoom);
+                        destination.setScaleY(zoom);
+                        destination.setTranslationX(-direction * destination.getWidth() * (zoom - 1f) * 0.4f);
                     }
                 }
-            };
 
-            Runnable clearUnderHost = () -> {
-                if (underHostRef[0] != null) {
-                    underHostRef[0].setBackground(null);
-                    underHostRef[0] = null;
+                void stopSettling() {
+                    var previous = settling;
+                    settling = null;
+                    if (previous != null) previous.cancel();
                 }
-            };
 
-            container.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-                @Override public void onViewAttachedToWindow(View v) {}
-                @Override public void onViewDetachedFromWindow(View v) {
-                    if (cornerAnimator[0] != null) {
-                        cornerAnimator[0].cancel();
-                        cornerAnimator[0] = null;
-                    }
-                    if (!committing[0] && started[0]) {
-                        started[0] = false;
-                        View under = underRef[0];
-                        if (under != null) {
-                            under.animate().cancel();
-                            under.setScaleX(1f);
-                            under.setScaleY(1f);
-                            under.setTranslationX(0f);
-                        }
-                        clearUnderHost.run();
-                    }
+                @Override public void onBackStarted(android.window.BackEvent event) {
+                    if (closing) return;
+                    stopSettling();
+                    dragging = true;
+                    startY = event.getTouchY();
+                    direction = event.getSwipeEdge() == android.window.BackEvent.EDGE_LEFT ? 1f : -1f;
+                    initialScale = page.getScaleX();
+                    initialX = page.getTranslationX();
+                    initialY = page.getTranslationY();
+                    destination = previousScreenPage(dialog);
                 }
-            });
 
-            dialog.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                    new android.window.OnBackAnimationCallback() {
-                        @Override public void onBackStarted(android.window.BackEvent backEvent) {
-                            if (committing[0]) return;
-                            started[0] = true;
-                            startY[0] = backEvent.getTouchY();
-                            lastDir[0] = backEvent.getSwipeEdge() == android.window.BackEvent.EDGE_LEFT ? 1f : -1f;
-                            beginGesture.run();
-                        }
+                @Override public void onBackProgressed(android.window.BackEvent event) {
+                    if (closing) return;
+                    if (!dragging) onBackStarted(event);
+                    float progress = Math.max(0f, Math.min(1f, event.getProgress()));
+                    float p = progress * (2f - progress);
+                    float scale = initialScale + (0.90f - initialScale) * p;
+                    float travel = Math.max(0f, page.getWidth() * 0.05f - dp(8));
+                    float dy = (event.getTouchY() - startY) * 0.10f;
+                    float limit = Math.min(dp(20), page.getHeight() * 0.025f);
+                    render(scale, initialX + (direction * travel - initialX) * p,
+                            initialY + (Math.max(-limit, Math.min(limit, dy)) - initialY) * p,
+                            1f, Math.min(1f, (1f - scale) * 10f));
+                }
 
-                        @Override public void onBackProgressed(android.window.BackEvent backEvent) {
-                            if (committing[0]) return;
-                            if (!started[0]) {
-                                started[0] = true;
-                                startY[0] = backEvent.getTouchY();
-                                beginGesture.run();
-                            }
-                            float p = progressInterpolator.getInterpolation(backEvent.getProgress());
-                            float dir = backEvent.getSwipeEdge() == android.window.BackEvent.EDGE_LEFT ? 1f : -1f;
-                            lastDir[0] = dir;
-                            int w = page.getWidth();
-                            int h = page.getHeight();
-                            float scale = 1f - 0.10f * p;
-                            float halfShrink = w * (1f - scale) / 2f;
-                            float shiftX = Math.max(dp(12) * p, halfShrink - dp(8) * p);
-                            float dy = backEvent.getTouchY() - startY[0];
-                            float normY = h > 0 ? Math.max(-1f, Math.min(1f, dy / (h * 0.35f))) : 0f;
-                            float shiftY = normY * Math.min(dp(20), h * 0.025f) * p;
-
-                            cornerRadiusPx[0] = dp(28) * p;
-                            page.invalidateOutline();
-                            page.setElevation(dp(12) * p);
-                            page.setPivotX(w / 2f);
-                            page.setPivotY(h / 2f);
-                            page.setScaleX(scale);
-                            page.setScaleY(scale);
-                            page.setTranslationX(dir * shiftX);
-                            page.setTranslationY(shiftY);
-                            scrim.setAlpha(0.22f * (1f - 0.40f * p));
-
-                            View under = underRef[0];
-                            if (under != null) {
-                                float underScale = 0.94f + 0.03f * p;
-                                float underShift = -dir * Math.max(dp(28), w * 0.08f) * (1f - 0.5f * p);
-                                under.setPivotX(under.getWidth() / 2f);
-                                under.setPivotY(under.getHeight() / 2f);
-                                under.setScaleX(underScale);
-                                under.setScaleY(underScale);
-                                under.setTranslationX(underShift);
-                            }
-                        }
-
-                        @Override public void onBackCancelled() {
-                            if (committing[0]) return;
-                            started[0] = false;
-                            float fromCorner = cornerRadiusPx[0];
-                            float fromElevation = page.getElevation();
-                            if (fromCorner > 0f || fromElevation > 0f) {
-                                var anim = android.animation.ValueAnimator.ofFloat(1f, 0f);
-                                anim.setDuration(180);
-                                anim.setInterpolator(settleInterpolator);
-                                anim.addUpdateListener(a -> {
-                                    float f = (float) a.getAnimatedValue();
-                                    cornerRadiusPx[0] = fromCorner * f;
-                                    page.setElevation(fromElevation * f);
-                                    page.invalidateOutline();
-                                });
-                                cornerAnimator[0] = anim;
-                                anim.start();
-                            }
-                            page.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
-                                    .setDuration(180)
-                                    .setInterpolator(settleInterpolator)
-                                    .withEndAction(() -> page.setElevation(0f))
-                                    .start();
-                            scrim.animate().alpha(0f).setDuration(180).setInterpolator(settleInterpolator).start();
-                            View under = underRef[0];
-                            if (under != null) {
-                                under.animate().scaleX(1f).scaleY(1f).translationX(0f)
-                                        .setDuration(180)
-                                        .setInterpolator(settleInterpolator)
-                                        .withEndAction(clearUnderHost)
-                                        .start();
-                            } else {
-                                clearUnderHost.run();
-                            }
-                        }
-
-                        @Override public void onBackInvoked() {
-                            if (committing[0]) return;
-                            committing[0] = true;
-                            if (!started[0]) {
-                                clearUnderHost.run();
-                                dialog.dismiss();
-                                return;
-                            }
-                            var w = dialog.getWindow();
-                            if (w != null) w.setWindowAnimations(0);
-                            int width = page.getWidth();
-                            float exitX = lastDir[0] * Math.max(dp(96), width * 0.28f);
-                            View under = underRef[0];
-                            if (under != null) {
-                                under.animate().scaleX(1f).scaleY(1f).translationX(0f)
-                                        .setDuration(190)
-                                        .setInterpolator(settleInterpolator)
-                                        .withEndAction(clearUnderHost)
-                                        .start();
-                            } else {
-                                clearUnderHost.run();
-                            }
-                            scrim.animate().alpha(0f).setDuration(170).setInterpolator(settleInterpolator).start();
-                            page.animate()
-                                    .translationX(exitX)
-                                    .scaleX(0.85f)
-                                    .scaleY(0.85f)
-                                    .alpha(0f)
-                                    .setDuration(180)
-                                    .setInterpolator(settleInterpolator)
-                                    .withEndAction(() -> {
-                                        if (dialog.isShowing()) dialog.dismiss();
-                                    })
-                                    .start();
+                void settle(boolean dismiss) {
+                    dragging = false;
+                    closing = dismiss;
+                    float scale = page.getScaleX();
+                    float x = page.getTranslationX(), y = page.getTranslationY();
+                    float depth = radius / dp(28);
+                    float endX = dismiss ? x + direction * page.getWidth() * 0.15f : 0f;
+                    float endScale = dismiss ? scale - 0.045f : 1f;
+                    settling = android.animation.ValueAnimator.ofFloat(0f, 1f);
+                    settling.setDuration(dismiss ? 200 : 170);
+                    settling.setInterpolator(easing);
+                    settling.addUpdateListener(animation -> {
+                        float t = animation.getAnimatedFraction();
+                        render(scale + (endScale - scale) * t, x + (endX - x) * t,
+                                y * (1f - t), dismiss ? 1f - t : 1f,
+                                dismiss ? depth + (1f - depth) * t : depth * (1f - t));
+                    });
+                    settling.addListener(new android.animation.AnimatorListenerAdapter() {
+                        @Override public void onAnimationEnd(android.animation.Animator animation) {
+                            if (animation != settling) return;
+                            settling = null;
+                            destination = null;
+                            if (dismiss && dialog.isShowing()) dialog.dismiss();
                         }
                     });
+                    settling.start();
+                }
+
+                @Override public void onBackCancelled() {
+                    if (dragging) settle(false);
+                }
+
+                @Override public void onBackInvoked() {
+                    if (closing) return;
+                    if (!dragging) {
+                        dialog.dismiss();
+                        return;
+                    }
+                    var window = dialog.getWindow();
+                    if (window != null) window.setWindowAnimations(0);
+                    settle(true);
+                }
+
+                @Override public void onViewAttachedToWindow(View view) {}
+                @Override public void onViewDetachedFromWindow(View view) {
+                    stopSettling();
+                    if (destination != null) render(1f, 0f, 0f, 1f, 0f);
+                    destination = null;
+                }
+            }
+            BackMotion motion = new BackMotion();
+            page.setOutlineProvider(motion);
+            page.setClipToOutline(true);
+            container.addOnAttachStateChangeListener(motion);
+            dialog.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, motion);
         }
         var window = dialog.getWindow();
         if (window != null) {

@@ -60,6 +60,7 @@ final class SyncEngine {
     static final String DEFAULT_PUBLIC_SERVER_URL = "https://sticker-fiesta-api.fly.dev";
 
     static String bundledServerUrl() {
+        if (BuildConfig.SERVER_URL.trim().isEmpty()) return "";
         String configured = usableServerUrl(BuildConfig.SERVER_URL);
         return configured.isEmpty() ? DEFAULT_PUBLIC_SERVER_URL : configured;
     }
@@ -136,10 +137,15 @@ final class SyncEngine {
 
     static SyncResult sync(Context context, PackStore.Source previous, Session session, BooleanSupplier cancelled)
             throws IOException {
+        return sync(context, previous, session, cancelled, false);
+    }
+
+    static SyncResult sync(Context context, PackStore.Source previous, Session session, BooleanSupplier cancelled,
+                           boolean recreate) throws IOException {
         PackStore store = new PackStore(context);
         PackStore.Source latest = store.find(previous.name());
         if (latest == null) return null;
-        return syncSource(context, store, latest, session, cancelled);
+        return syncSource(context, store, latest, session, cancelled, recreate);
     }
 
     static synchronized List<String> savedPackOrder(Context context) {
@@ -204,6 +210,11 @@ final class SyncEngine {
 
     private static SyncResult syncSource(Context context, PackStore store, PackStore.Source latest,
                                          Session session, BooleanSupplier cancelled) throws IOException {
+        return syncSource(context, store, latest, session, cancelled, false);
+    }
+
+    private static SyncResult syncSource(Context context, PackStore store, PackStore.Source latest,
+                                         Session session, BooleanSupplier cancelled, boolean recreate) throws IOException {
         try {
             checkCancelled(cancelled);
             if (session == null) {
@@ -215,7 +226,7 @@ final class SyncEngine {
             } catch (IllegalArgumentException invalidUrl) {
                 throw new IOException(invalidUrl.getMessage(), invalidUrl);
             }
-            PackStore.Source saved = publish(context, latest, client.getSet(latest.name()), client::download, cancelled);
+            PackStore.Source saved = publish(context, latest, client.getSet(latest.name()), client::download, cancelled, recreate);
             boolean updated = !latest.packs().equals(saved.packs())
                     || !latest.title().equals(saved.title()) || latest.stickerCount() != saved.stickerCount();
             return new SyncResult(saved.title(), updated);
@@ -249,6 +260,12 @@ final class SyncEngine {
     static PackStore.Source publish(Context context, PackStore.Source previous,
                                     TelegramClient.RemoteSet remote, Fetcher fetcher,
                                     BooleanSupplier cancelled) throws IOException {
+        return publish(context, previous, remote, fetcher, cancelled, false);
+    }
+
+    private static PackStore.Source publish(Context context, PackStore.Source previous,
+                                    TelegramClient.RemoteSet remote, Fetcher fetcher,
+                                    BooleanSupplier cancelled, boolean recreate) throws IOException {
         if (remote.stickers().isEmpty()) {
             throw new IOException("This Telegram pack contains no stickers.");
         }
@@ -264,7 +281,7 @@ final class SyncEngine {
         List<PackStore.Pack> packs = new ArrayList<>();
         for (var group : groups) {
             packs.add(buildPack(name, remote.title(), store, directory, group,
-                    animated, packs.size() + 1, groups.size(), fetcher, cancelled));
+                    animated, packs.size() + 1, groups.size(), fetcher, cancelled, recreate));
         }
 
         checkCancelled(cancelled);
@@ -281,7 +298,7 @@ final class SyncEngine {
         PackStore.Source result = new PackStore.Source(name, remote.title(), System.currentTimeMillis(),
                 "", Math.max(previous.retiredParts(), retired), packs, previous.provider(), remote.stickers().size());
         store.write(result);
-        if (!packs.equals(previous.packs())) {
+        if (recreate || !packs.equals(previous.packs())) {
             notifyProvider(context, packs, previous.packs());
         }
         return result;
@@ -290,7 +307,7 @@ final class SyncEngine {
     private static PackStore.Pack buildPack(String name, String remoteTitle, PackStore store, File directory,
                                             List<TelegramClient.RemoteSticker> group, boolean animated,
                                             int number, int total, Fetcher fetcher,
-                                            BooleanSupplier cancelled) throws IOException {
+                                            BooleanSupplier cancelled, boolean recreate) throws IOException {
         String id = name.toLowerCase(Locale.ROOT) + (animated ? "-animated-" : "-static-") + number;
         String title = PackRules.displayName(remoteTitle, total == 1 ? "" : " (" + number + "/" + total + ")");
         List<PackStore.Sticker> stickers = new ArrayList<>(group.size());
@@ -308,7 +325,7 @@ final class SyncEngine {
             String filename = occurrence == 1 ? originalFilename
                     : "sticker-" + PackRules.digest(key, Integer.toString(occurrence)) + ".webp";
             File file = store.asset(name, filename);
-            boolean needsWrite = !file.isFile();
+            boolean needsWrite = recreate || !file.isFile();
             var asset = new StickerAsset(remote, file, originalFilename, needsWrite);
             assets.add(asset);
             if (needsWrite && occurrence == 1) missing.addLast(asset);
@@ -361,7 +378,7 @@ final class SyncEngine {
         String coverSticker = stickers.get(0).file();
         String tray = "tray-" + PackRules.digest(coverSticker) + ".png";
         File trayFile = store.asset(name, tray);
-        if (!trayFile.isFile()) {
+        if (recreate || !trayFile.isFile()) {
             File sticker = store.asset(name, coverSticker);
             writeMedia(directory, trayFile, temp -> StickerMedia.tray(sticker, temp));
         }

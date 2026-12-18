@@ -825,34 +825,20 @@ public class PackFileInstrumentedTest {
         try {
             importFile(pack(31, Color.BLUE).put("title", title));
             try (var scenario = ActivityScenario.launch(MainActivity.class)) {
+                openDetails(scenario, title);
                 await(() -> {
                     boolean[] laidOut = {false};
                     scenario.onActivity(activity -> {
-                        View root = activity.getWindow().getDecorView();
-                        View send = findView(root, view ->
-                                ("Send " + title + " to a provider").contentEquals(
-                                        String.valueOf(view.getContentDescription())));
-                        if (send == null || send.getHeight() == 0) return;
-                        var footer = (View) send.getParent();
-                        View source = findView(footer, view -> view instanceof TextView text
-                                && text.getText().toString().startsWith("From Pack file"));
-                        assertNotNull("The card should show where the pack came from", source);
-                        var configuration = activity.getResources().getConfiguration();
-                        boolean stacked = configuration.screenWidthDp < 360 || configuration.fontScale > 1.2f;
-                        if (stacked) {
-                            TextView heading = (TextView) findView(root, view -> view instanceof TextView text
-                                    && title.contentEquals(text.getText()));
-                            assertNotNull("The card should show the pack title", heading);
-                            assertNotNull(heading.getLayout());
-                            int lastLine = heading.getLayout().getLineCount() - 1;
-                            assertEquals("The title should wrap without truncation in the stacked layout",
-                                    0, heading.getLayout().getEllipsisCount(lastLine));
-                            assertTrue("Send should appear below the source at larger text sizes",
-                                    send.getTop() >= source.getBottom());
-                        } else {
-                            assertTrue("Send should stay beside the source when it fits",
-                                    send.getLeft() >= source.getRight());
-                        }
+                        View root = windowWithText("Add to WhatsApp");
+                        if (root == null) return;
+                        var heading = (TextView) findText(root, title);
+                        if (heading == null || heading.getLayout() == null) return;
+                        assertEquals(0, heading.getLayout().getEllipsisCount(heading.getLineCount() - 1));
+                        assertNotNull(findView(root, view -> view instanceof TextView text
+                                && text.getText().toString().startsWith("From Pack file")));
+                        assertNotNull(findText(root, "Export a file"));
+                        assertNull(findText(root, "More options"));
+                        assertNotNull(findText(root, "Remove pack"));
                         laidOut[0] = true;
                     });
                     return laidOut[0];
@@ -876,13 +862,8 @@ public class PackFileInstrumentedTest {
             assertEquals(3, source.packs().get(1).stickers().size());
             try (var scenario = ActivityScenario.launch(MainActivity.class)) {
                 var openGrid = new GridView[1];
-                scenario.onActivity(activity -> {
-                    var artwork = findView(activity.getWindow().getDecorView(),
-                            view -> "View stickers in Test Pack".contentEquals(
-                                    String.valueOf(view.getContentDescription())));
-                    assertNotNull("Pack artwork must open the sticker grid", artwork);
-                    assertTrue(artwork.performClick());
-                });
+                openDetails(scenario, "Test Pack");
+                scenario.onActivity(activity -> assertTrue(findText(windowWithText("View all stickers"), "View all stickers").performClick()));
                 scenario.onActivity(activity -> {
                     var grid = findStickerGrid();
                     assertNotNull(grid);
@@ -929,6 +910,35 @@ public class PackFileInstrumentedTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
+    public void opensExpandedSticker() throws Exception {
+        store.remove(SOURCE);
+        try {
+            importFile(pack(3, Color.BLUE));
+            try (var scenario = ActivityScenario.launch(MainActivity.class)) {
+                openDetails(scenario, "Test Pack");
+                scenario.onActivity(activity -> assertTrue(findText(windowWithText("View all stickers"), "View all stickers").performClick()));
+                scenario.onActivity(activity -> {
+                    var grid = findStickerGrid();
+                    assertTrue(grid.performItemClick(grid.getChildAt(1), 1, 1));
+                });
+                scenario.onActivity(activity -> {
+                    var preview = windowWithText("Copy sticker");
+                    assertNotNull(preview);
+                    assertNotNull(findText(preview, "Share"));
+                    assertNotNull(findView(preview, view -> view instanceof TextView text
+                            && text.getText().toString().startsWith("2 of 3")));
+                    assertTrue(findView(preview, view -> "Next sticker".contentEquals(
+                            String.valueOf(view.getContentDescription()))).performClick());
+                    assertNotNull(findView(preview, view -> view instanceof TextView text
+                            && text.getText().toString().startsWith("3 of 3")));
+                });
+            }
+        } finally {
+            store.remove(SOURCE);
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
     public void filtersGalleryBySavedPartAndResetsScroll() throws Exception {
         store.remove(SOURCE);
         try {
@@ -936,13 +946,8 @@ public class PackFileInstrumentedTest {
             try (var scenario = ActivityScenario.launch(MainActivity.class)) {
                 var openGrid = new GridView[1];
                 var selector = new Spinner[1];
-                scenario.onActivity(activity -> {
-                    var artwork = findView(activity.getWindow().getDecorView(),
-                            view -> "View stickers in Test Pack".contentEquals(
-                                    String.valueOf(view.getContentDescription())));
-                    assertNotNull(artwork);
-                    assertTrue(artwork.performClick());
-                });
+                openDetails(scenario, "Test Pack");
+                scenario.onActivity(activity -> assertTrue(findText(windowWithText("View all stickers"), "View all stickers").performClick()));
                 scenario.onActivity(activity -> {
                     openGrid[0] = findStickerGrid();
                     assertNotNull(openGrid[0]);
@@ -1132,6 +1137,27 @@ public class PackFileInstrumentedTest {
             }
         }
         return null;
+    }
+
+    private static View findText(View root, String value) {
+        return findView(root, view -> value.contentEquals(String.valueOf(view.getContentDescription()))
+                || (view instanceof TextView text && value.contentEquals(text.getText())));
+    }
+
+    private static View windowWithText(String text) {
+        for (var window : WindowInspector.getGlobalWindowViews()) if (findText(window, text) != null) return window;
+        return null;
+    }
+
+    private static void openDetails(ActivityScenario<MainActivity> scenario, String title) {
+        await(() -> {
+            boolean[] opened = {false};
+            scenario.onActivity(activity -> {
+                View heading = findText(activity.getWindow().getDecorView(), title);
+                if (heading != null) opened[0] = ((View) heading.getParent()).performClick();
+            });
+            return opened[0];
+        });
     }
 
     private static GridView findStickerGrid() {
