@@ -289,6 +289,7 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        configureEdgeToEdge(getWindow());
         if (state != null) {
             pendingImportProvider = state.getString(STATE_IMPORT_PROVIDER, "files");
             pendingBackupSource = state.getString(STATE_BACKUP_SOURCE);
@@ -410,16 +411,10 @@ public final class MainActivity extends AppCompatActivity {
             }
         };
         scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
         scroll.setBackgroundColor(surface);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(surface);
-        root.setOnApplyWindowInsetsListener((view, insets) -> {
-            if (Build.VERSION.SDK_INT >= 30) {
-                var system = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                view.setPadding(system.left, system.top, system.right, system.bottom);
-            }
-            return insets;
-        });
 
         LinearLayout page = column();
 
@@ -465,6 +460,15 @@ public final class MainActivity extends AppCompatActivity {
         pill.bottomMargin = dp(18);
         root.addView(progress, pill);
         page.setPadding(dp(18), dp(14), dp(18), dp(92));
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
+            var bars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars()
+                    | androidx.core.view.WindowInsetsCompat.Type.displayCutout());
+            page.setPadding(dp(18) + bars.left, dp(14) + bars.top, dp(18) + bars.right, dp(92) + bars.bottom);
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) progress.getLayoutParams();
+            lp.bottomMargin = dp(18) + bars.bottom;
+            progress.setLayoutParams(lp);
+            return insets;
+        });
 
         statusBanner = surfaceCard(
                 color(com.google.android.material.R.attr.colorSecondaryContainer, Color.rgb(205, 232, 219)),
@@ -1534,17 +1538,44 @@ public final class MainActivity extends AppCompatActivity {
         return screen(title, content, false);
     }
 
+    private void configureEdgeToEdge(android.view.Window window) {
+        if (window == null) return;
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false);
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= 28) {
+            var attrs = window.getAttributes();
+            attrs.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            window.setAttributes(attrs);
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.setNavigationBarContrastEnforced(false);
+            window.setStatusBarContrastEnforced(false);
+        }
+        boolean night = (getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        var controller = androidx.core.view.WindowCompat.getInsetsController(window, window.getDecorView());
+        if (controller != null) {
+            controller.setAppearanceLightStatusBars(!night);
+            controller.setAppearanceLightNavigationBars(!night);
+        }
+    }
+
     private AlertDialog screen(String title, View content, boolean lightSheet) {
         AlertDialog dialog = new AlertDialog.Builder(this, R.style.StickerFiestaTheme).create();
         LinearLayout page = column();
         page.setBackgroundColor(color(com.google.android.material.R.attr.colorSurface, Color.WHITE));
+        ScrollView innerScroll = content instanceof ScrollView s ? s
+                : (content instanceof FrameLayout f && f.getChildCount() > 0 && f.getChildAt(0) instanceof ScrollView s ? s : null);
+        if (innerScroll != null) innerScroll.setClipToPadding(false);
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(page, (view, insets) -> {
             var bars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars()
                     | androidx.core.view.WindowInsetsCompat.Type.displayCutout()
                     | androidx.core.view.WindowInsetsCompat.Type.ime());
-            view.setPadding(bars.left, bars.top, bars.right, lightSheet ? 0 : bars.bottom);
-            if (lightSheet && content instanceof ScrollView scroll) {
-                var body = scroll.getChildAt(0);
+            view.setPadding(bars.left, bars.top, bars.right, innerScroll != null ? 0 : bars.bottom);
+            if (innerScroll != null && innerScroll.getChildCount() > 0) {
+                var body = innerScroll.getChildAt(0);
                 body.setPadding(body.getPaddingLeft(), body.getPaddingTop(), body.getPaddingRight(), dp(24) + bars.bottom);
             }
             return insets;
@@ -1559,7 +1590,11 @@ public final class MainActivity extends AppCompatActivity {
         page.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         dialog.create();
         dialog.setContentView(page);
-        dialog.getWindow().setLayout(-1, -1);
+        var window = dialog.getWindow();
+        if (window != null) {
+            window.setLayout(-1, -1);
+            configureEdgeToEdge(window);
+        }
         return dialog;
     }
 
