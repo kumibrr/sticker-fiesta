@@ -84,6 +84,19 @@ enum WhatsAppInstallStatus {
         return added + " of " + total + " stickers " + (unverified ? "confirmed in " : "added to ") + clientName;
     }
 
+    static String rowStatusLabel(List<Part> parts) {
+        int total = 0;
+        int added = 0;
+        for (Part part : parts) {
+            int count = part.stickerCount();
+            total += count;
+            if (part.status() == ADDED) added += count;
+        }
+        if (added == 0) return "Ready to add";
+        if (total > 0 && added >= total) return "Added to WhatsApp";
+        return added + " of " + total + " stickers added";
+    }
+
     static WhatsAppInstallStatus query(ContentResolver resolver, String client, String authority, String packId) {
         try (Cursor cursor = resolver.query(queryUri(client, authority, packId), null, null, null, null)) {
             return fromCursor(cursor);

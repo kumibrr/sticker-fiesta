@@ -149,6 +149,25 @@ public class ServerClientTest {
         assertEquals("Part 2 · 3 stickers", result.downloads().get(1).label());
     }
 
+    @Test public void parsesTrackedTelegramPacksWithCoverUrlAndStickerCount() throws Exception {
+        var packs = ServerClient.parseTrackedTelegramPacks(new JSONObject("""
+                {"items": [
+                    {"id": 7, "source": "telegram", "reference": "cats_pack", "title": "Cute Cats",
+                     "from_telegram_bot": true, "sticker_count": 24, "cover_url": "/api/telegram/cover/cats_pack"},
+                    {"id": 8, "source": "signal", "reference": "signal_ref", "title": "Ignored"},
+                    {"id": 9, "source": "telegram", "reference": "bad/name", "title": "Invalid"}
+                ]}
+                """));
+        assertEquals(1, packs.size());
+        var pack = packs.get(0);
+        assertEquals(7L, pack.id());
+        assertEquals("cats_pack", pack.reference());
+        assertEquals("Cute Cats", pack.title());
+        assertTrue(pack.fromTelegramBot());
+        assertEquals(24, pack.stickerCount());
+        assertEquals("/api/telegram/cover/cats_pack", pack.coverUrl());
+    }
+
     @Test public void retainsValidFilesWhenTheBundleOrAnotherEntryIsMissing() throws Exception {
         var result = client().parseSendResult(new JSONObject("""
                 {"bundle_url": "//another.example/bundle.zip", "files": [

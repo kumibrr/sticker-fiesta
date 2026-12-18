@@ -4,6 +4,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 
+import org.json.JSONArray;
+import org.json.JSONException;
+
 import java.io.File;
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -11,17 +14,18 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -31,11 +35,17 @@ import java.util.function.BooleanSupplier;
 final class SyncEngine {
     static final String CHANGED = "dev.stickerfiesta.stickers.LIBRARY_CHANGED";
     static final ExecutorService QUEUE = Executors.newSingleThreadExecutor();
+    static final int PACK_SYNC_CONCURRENCY = 4;
+    static final ExecutorService PACK_SYNC_POOL = Executors.newFixedThreadPool(PACK_SYNC_CONCURRENCY);
+    private static final ExecutorService REGISTRATION_POOL = Executors.newCachedThreadPool();
 
     private static final int DOWNLOAD_CONCURRENCY = 6;
     private static final ThreadPoolExecutor DOWNLOADS = new ThreadPoolExecutor(
-            DOWNLOAD_CONCURRENCY, DOWNLOAD_CONCURRENCY, 0, TimeUnit.MILLISECONDS,
-            new ArrayBlockingQueue<>(DOWNLOAD_CONCURRENCY));
+            DOWNLOAD_CONCURRENCY * 2, DOWNLOAD_CONCURRENCY * 2, 30, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>());
+    static {
+        DOWNLOADS.allowCoreThreadTimeOut(true);
+    }
 
     // Increment when the transcoding rules change so old assets get regenerated on the next check.
     private static final String CONVERTER_VERSION = "1";
@@ -132,10 +142,64 @@ final class SyncEngine {
         return syncSource(context, store, latest, session, cancelled);
     }
 
+    static synchronized List<String> savedPackOrder(Context context) {
+        String raw = preferences(context).getString("pack_order", "");
+        if (raw == null || raw.isEmpty()) return Collections.emptyList();
+        try {
+            JSONArray array = new JSONArray(raw);
+            List<String> order = new ArrayList<>(array.length());
+            for (int i = 0; i < array.length(); i++) {
+                String key = array.optString(i, "").trim().toLowerCase(Locale.ROOT);
+                if (!key.isEmpty()) order.add(key);
+            }
+            return Collections.unmodifiableList(order);
+        } catch (JSONException ignored) {
+            return Collections.emptyList();
+        }
+    }
+
+    static synchronized List<String> recordPackOrder(Context context, List<String> keys) {
+        List<String> order = new ArrayList<>(savedPackOrder(context));
+        Set<String> seen = new HashSet<>(order);
+        boolean changed = false;
+        for (String raw : keys) {
+            if (raw == null) continue;
+            String key = raw.trim().toLowerCase(Locale.ROOT);
+            if (!key.isEmpty() && seen.add(key)) {
+                order.add(key);
+                changed = true;
+            }
+        }
+        if (changed) {
+            JSONArray array = new JSONArray();
+            for (String key : order) array.put(key);
+            preferences(context).edit().putString("pack_order", array.toString()).apply();
+        }
+        return Collections.unmodifiableList(order);
+    }
+
     static void addTelegramPack(Context context, String name, Session session, BooleanSupplier cancelled)
             throws IOException {
         PackStore store = new PackStore(context);
-        syncSource(context, store, store.prepareTelegramImport(name), session, cancelled);
+        SyncResult result = syncSource(context, store, store.prepareTelegramImport(name), session, cancelled);
+        if (session != null && result != null) {
+            PackStore.Source saved = store.find(name);
+            String title = saved != null ? saved.title() : result.title();
+            int count = saved != null ? saved.stickerCount() : 0;
+            REGISTRATION_POOL.execute(() -> {
+                try {
+                    new ServerClient(session.serverUrl(), session.sessionToken())
+                            .registerTrackedTelegramPack(name, title, count);
+                } catch (IllegalArgumentException ignored) {
+                }
+            });
+        }
+    }
+
+    static SyncResult syncRemoteTelegramPack(Context context, String name, Session session, BooleanSupplier cancelled)
+            throws IOException {
+        PackStore store = new PackStore(context);
+        return syncSource(context, store, store.prepareTelegramImport(name), session, cancelled);
     }
 
     private static SyncResult syncSource(Context context, PackStore store, PackStore.Source latest,
@@ -186,7 +250,7 @@ final class SyncEngine {
                                     TelegramClient.RemoteSet remote, Fetcher fetcher,
                                     BooleanSupplier cancelled) throws IOException {
         if (remote.stickers().isEmpty()) {
-            throw new IOException("This Telegram set contains no stickers.");
+            throw new IOException("This Telegram pack contains no stickers.");
         }
         boolean animated = false;
         for (var sticker : remote.stickers()) {

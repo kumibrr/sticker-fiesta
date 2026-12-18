@@ -29,6 +29,7 @@ import java.util.stream.Collectors;
 
 final class ServerClient {
     private static final int JSON_LIMIT = 1024 * 1024;
+    private static final int COVER_LIMIT = 512 * 1024;
     private static final int STICKER_LIMIT = 2 * 1024 * 1024;
     private static final int PACK_LIMIT = PackFile.MAX_FILE_BYTES;
     private static final int MAX_STICKERS = 200;
@@ -123,6 +124,9 @@ final class ServerClient {
             return "";
         }
     }
+
+    record TrackedBotPack(long id, String source, String reference, String title,
+                          boolean fromTelegramBot, int stickerCount, String coverUrl) {}
 
     record AuthenticatedUser(long id, String username, String name) {
         String displayName() {
@@ -245,6 +249,70 @@ final class ServerClient {
         request("/api/auth/account", "DELETE", true, JSON_LIMIT);
     }
 
+    List<TrackedBotPack> trackedTelegramPacks() throws IOException {
+        byte[] bytes = request("/api/tracked", "GET", true, 512 * 1024);
+        try {
+            return parseTrackedTelegramPacks(new JSONObject(new String(bytes, StandardCharsets.UTF_8)));
+        } catch (JSONException error) {
+            throw new IOException("The Sticker Fiesta server returned an unexpected tracked pack list.");
+        }
+    }
+
+    static List<TrackedBotPack> parseTrackedTelegramPacks(JSONObject root) throws JSONException {
+        JSONArray items = root.getJSONArray("items");
+        List<TrackedBotPack> result = new ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.getJSONObject(i);
+            String source = optString(item, "source");
+            String reference = optString(item, "reference");
+            if (!"telegram".equals(source) || !isValidTelegramReference(reference)) continue;
+            String title = optString(item, "title");
+            if (title.isEmpty()) title = reference;
+            long id = item.optLong("id", 0L);
+            boolean fromTelegramBot = item.optBoolean("from_telegram_bot", false);
+            int stickerCount = Math.max(0, item.optInt("sticker_count", 0));
+            String coverUrl = optString(item, "cover_url");
+            result.add(new TrackedBotPack(id, source, reference, title, fromTelegramBot,
+                    stickerCount, coverUrl.isEmpty() ? null : coverUrl));
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    private static boolean isValidTelegramReference(String reference) {
+        if (reference == null || reference.isEmpty()) return false;
+        try {
+            TelegramClient.packName(reference);
+            return true;
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    byte[] fetchCover(String path) throws IOException {
+        if (path == null || !path.startsWith("/") || path.startsWith("//")) {
+            throw new IOException("Invalid cover thumbnail path.");
+        }
+        return request(path, "GET", true, COVER_LIMIT);
+    }
+
+    void registerTrackedTelegramPack(String reference, String title, int stickerCount) {
+        if (sessionToken.isEmpty() || reference == null || reference.trim().isEmpty()) return;
+        try {
+            JSONObject body = new JSONObject().put("reference", reference.trim());
+            if (title != null && !title.trim().isEmpty()) {
+                body.put("title", title.trim());
+            }
+            if (stickerCount > 0) {
+                body.put("sticker_count", stickerCount);
+            }
+            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+            request("/api/tracked/register", "POST", true, 64 * 1024,
+                    payload, "application/json; charset=utf-8", 15_000);
+        } catch (JSONException | IOException ignored) {
+            // Best-effort registration; never fail the local pack import.
+        }
+    }
+
     TelegramClient.RemoteSet getSet(String slug) throws IOException {
         String name = TelegramClient.packName(slug);
         byte[] bytes = request("/api/telegram/sticker-set/" + name, "GET", true, JSON_LIMIT);
@@ -268,7 +336,7 @@ final class ServerClient {
             }
             return new TelegramClient.RemoteSet(name, title, Collections.unmodifiableList(stickers));
         } catch (JSONException error) {
-            throw new IOException("The Sticker Fiesta server returned an unexpected sticker set.");
+            throw new IOException("The Sticker Fiesta server returned an unexpected pack.");
         }
     }
 
