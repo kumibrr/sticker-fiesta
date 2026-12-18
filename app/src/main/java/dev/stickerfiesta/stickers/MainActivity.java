@@ -503,9 +503,13 @@ public final class MainActivity extends AppCompatActivity {
                 }
                 if (libraryState != null && !busy) {
                     Set<String> previous = new LinkedHashSet<>();
-                    for (var item : libraryState.rows()) previous.add(item.source().name());
-                    for (var item : loaded.rows()) {
-                        if (!previous.contains(item.source().name())) revealNames.add(item.source().name());
+                    for (var item : libraryState.items()) {
+                        if (!item.isPending()) previous.add(item.ready().source().name());
+                    }
+                    for (var item : loaded.items()) {
+                        if (!item.isPending() && !previous.contains(item.ready().source().name())) {
+                            revealNames.add(item.ready().source().name());
+                        }
                     }
                 }
                 libraryState = loaded;
