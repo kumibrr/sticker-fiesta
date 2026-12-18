@@ -18,8 +18,14 @@ public final class SyncJob extends JobService {
     private AtomicBoolean cancellation;
 
     static synchronized void schedule(Context context) {
+        boolean connected = SyncEngine.session(context) != null;
+        boolean hasTracked = connected && !new PackStore(context).tracked().isEmpty();
+        schedule(context, connected, hasTracked);
+    }
+
+    static synchronized void schedule(Context context, boolean telegramConnected, boolean hasTracked) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        if (SyncEngine.session(context) == null || new PackStore(context).tracked().isEmpty()) {
+        if (!telegramConnected || !hasTracked) {
             scheduler.cancel(JOB_ID);
         } else if (scheduler.getPendingJob(JOB_ID) == null) {
             JobInfo job = new JobInfo.Builder(JOB_ID, new ComponentName(context, SyncJob.class))

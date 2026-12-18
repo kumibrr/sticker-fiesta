@@ -12,6 +12,7 @@
         <item name="colorTertiary">#FF5E9C</item>
         <item name="colorTertiaryContainer">#FFD9E6</item>
         <item name="colorSurface">#FFFBF2</item>
+        <item name="android:windowBackground">#FFFBF2</item>
         <item name="colorOnSurface">#281811</item>
         <item name="colorOnSurfaceVariant">#665246</item>
         <item name="colorSurfaceContainerLowest">#FFFFFF</item>

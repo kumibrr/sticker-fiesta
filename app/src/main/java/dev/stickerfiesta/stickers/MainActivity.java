@@ -101,6 +101,85 @@ public final class MainActivity extends AppCompatActivity {
             return bitmap.getAllocationByteCount();
         }
     };
+    private static final Map<Integer, Bitmap> ARTWORK_CACHE = new ConcurrentHashMap<>();
+    private static final java.util.concurrent.ThreadPoolExecutor PREVIEW_POOL = createPreviewPool();
+    private static volatile Future<LibraryState> startupPreload;
+
+    private static java.util.concurrent.ThreadPoolExecutor createPreviewPool() {
+        int threads = Math.max(4, Math.min(6, Runtime.getRuntime().availableProcessors()));
+        var pool = new java.util.concurrent.ThreadPoolExecutor(
+                threads, threads, 20, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<>());
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
+    static void preloadAtAppStart(Context appContext) {
+        Context app = appContext.getApplicationContext();
+        startupPreload = PREVIEW_POOL.submit(() -> {
+            PackStore packStore = new PackStore(app);
+            WhatsAppResumeStore resumeStore = new WhatsAppResumeStore(app);
+            LibraryState state = loadLibraryState(app, packStore, resumeStore, Collections.emptyList(), 0);
+            // Warm tiny badge/logo bitmaps and first screen of cover thumbnails in parallel before Frame 1.
+            PREVIEW_POOL.execute(() -> {
+                cachedArtworkBitmap(app, R.drawable.party_panda, 160);
+                cachedArtworkBitmap(app, R.drawable.brand_telegram, 96);
+                cachedArtworkBitmap(app, R.drawable.brand_whatsapp, 96);
+            });
+            int warmed = 0;
+            for (var item : state.items()) {
+                if (item.isPending() || item.ready().previews().isEmpty()) continue;
+                String path = item.ready().previews().get(0).getPath();
+                if (PREVIEWS.get(path) == null) {
+                    PREVIEW_POOL.execute(() -> {
+                        if (PREVIEWS.get(path) == null) {
+                            Bitmap bitmap = decodePreview(path);
+                            if (bitmap != null) PREVIEWS.put(path, bitmap);
+                        }
+                    });
+                }
+                if (++warmed >= 12) break;
+            }
+            return state;
+        });
+    }
+
+    private static Bitmap cachedArtworkBitmap(Context context, int resId, int targetPx) {
+        Bitmap existing = ARTWORK_CACHE.get(resId);
+        if (existing != null) return existing;
+        var opts = new BitmapFactory.Options();
+        opts.inJustDecodeBounds = true;
+        BitmapFactory.decodeResource(context.getResources(), resId, opts);
+        int longest = Math.max(opts.outWidth, opts.outHeight);
+        int sample = 1;
+        while (longest / (sample * 2) >= targetPx) sample *= 2;
+        opts.inJustDecodeBounds = false;
+        opts.inSampleSize = sample;
+        Bitmap decoded = BitmapFactory.decodeResource(context.getResources(), resId, opts);
+        if (decoded != null) ARTWORK_CACHE.putIfAbsent(resId, decoded);
+        return decoded != null ? ARTWORK_CACHE.get(resId) : null;
+    }
+
+    private static LibraryState loadLibraryState(
+            Context context, PackStore store, WhatsAppResumeStore whatsAppResume,
+            List<ServerClient.TrackedBotPack> pendingRemote, int coverRev) {
+        var snapshot = store.snapshot();
+        boolean telegramConnected = SyncEngine.session(context) != null;
+        List<LibraryRow> rows = new ArrayList<>(snapshot.sources().size());
+        for (var source : snapshot.sources()) {
+            rows.add(new LibraryRow(source, previewFilesFor(store, source, 1),
+                    whatsAppResume.clientFor(source.name()) != null, ""));
+        }
+        List<String> savedOrder = SyncEngine.savedPackOrder(context);
+        var items = PackOrder.mergeAndSort(
+                rows,
+                row -> row.source().name(),
+                row -> row.source().title(),
+                row -> !row.source().packs().isEmpty(),
+                pendingRemote,
+                savedOrder);
+        return new LibraryState(items, snapshot.hasUnreadablePacks(), telegramConnected, coverRev);
+    }
 
     private record LibraryRow(PackStore.Source source, List<File> previews, boolean whatsAppInProgress,
                               String checkedAgo) {}
@@ -276,8 +355,14 @@ public final class MainActivity extends AppCompatActivity {
             new ActivityResultContracts.CreateDocument(PACK_MIME), this::saveOfflinePack);
     private final ExecutorService authExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService libraryExecutor = Executors.newSingleThreadExecutor();
-    private final ExecutorService previewExecutor = Executors.newFixedThreadPool(2);
+    private final ExecutorService previewExecutor = PREVIEW_POOL;
     private final ExecutorService coverExecutor = Executors.newFixedThreadPool(4);
+    private boolean skipFirstStartRefresh;
+    private int cachedOnSurface;
+    private int cachedOnSurfaceVariant;
+    private int[] cachedPackPalette;
+    private boolean cachedNightMode;
+    private int cachedDarkBase;
     private final List<ServerClient.TrackedBotPack> pendingRemotePacks = new CopyOnWriteArrayList<>();
     private final Map<String, Bitmap> remoteCoverImages = new ConcurrentHashMap<>();
     private volatile int coverRevision;
@@ -312,6 +397,7 @@ public final class MainActivity extends AppCompatActivity {
         whatsAppResume = new WhatsAppResumeStore(this);
         catalogImport = new ViewModelProvider(this).get(WhatsAppCatalogImport.class);
         createScreen();
+        startInitialLibraryLoad();
         if (catalogImport.isRunning()) setBusy(true, WhatsAppCatalogImport.FETCHING_MESSAGE);
         catalogImport.completion().observe(this, result -> {
             if (result == null || isFinishing()) return;
@@ -361,7 +447,6 @@ public final class MainActivity extends AppCompatActivity {
         }
         authExecutor.shutdownNow();
         libraryExecutor.shutdownNow();
-        previewExecutor.shutdownNow();
         coverExecutor.shutdownNow();
         whatsappExecutor.shutdownNow();
         super.onDestroy();
@@ -371,6 +456,10 @@ public final class MainActivity extends AppCompatActivity {
         super.onStart();
         IntentFilter filter = new IntentFilter(SyncEngine.CHANGED);
         ContextCompat.registerReceiver(this, updated, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
+        if (skipFirstStartRefresh) {
+            skipFirstStartRefresh = false;
+            return;
+        }
         renderLibrary();
     }
 
@@ -397,6 +486,22 @@ public final class MainActivity extends AppCompatActivity {
         int surface = color(com.google.android.material.R.attr.colorSurface, Color.rgb(244, 247, 245));
         int onSurface = color(com.google.android.material.R.attr.colorOnSurface, Color.rgb(20, 30, 26));
         int onSurfaceVariant = color(com.google.android.material.R.attr.colorOnSurfaceVariant, Color.rgb(67, 81, 75));
+        cachedOnSurface = onSurface;
+        cachedOnSurfaceVariant = onSurfaceVariant;
+        cachedNightMode = (getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        cachedDarkBase = cachedNightMode
+                ? color(com.google.android.material.R.attr.colorSurfaceContainerHigh, Color.rgb(49, 38, 32))
+                : 0;
+        cachedPackPalette = new int[]{
+                getColor(R.color.pack_mint),
+                getColor(R.color.pack_rose),
+                getColor(R.color.pack_sky),
+                Color.rgb(255, 241, 184),
+                Color.rgb(235, 224, 255),
+                Color.rgb(255, 228, 209),
+        };
         ScrollView scroll = new ScrollView(this) {
             private float start;
             private boolean pulling;
@@ -435,7 +540,9 @@ public final class MainActivity extends AppCompatActivity {
         boolean stackActions = shouldStackLibraryControls();
         LinearLayout topBar = row();
         ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.party_panda);
+        Bitmap cachedPanda = cachedArtworkBitmap(this, R.drawable.party_panda, 160);
+        if (cachedPanda != null) logo.setImageBitmap(cachedPanda);
+        else logo.setImageResource(R.drawable.party_panda);
         logo.setContentDescription("Celebrate");
         rootFrame = root;
         brandLogo = logo;
@@ -581,7 +688,29 @@ public final class MainActivity extends AppCompatActivity {
         return configuration.screenWidthDp < 360 || configuration.fontScale > 1.2f;
     }
 
+    private void startInitialLibraryLoad() {
+        skipFirstStartRefresh = true;
+        Future<LibraryState> preloaded = startupPreload;
+        startupPreload = null;
+        if (preloaded != null && preloaded.isDone()) {
+            try {
+                LibraryState loaded = preloaded.get();
+                if (loaded != null) {
+                    applyLoadedLibrary(loaded, true);
+                    return;
+                }
+            } catch (Exception ignored) {
+                // Fall back to regular async load below.
+            }
+        }
+        renderLibrary(preloaded);
+    }
+
     private void renderLibrary() {
+        renderLibrary(null);
+    }
+
+    private void renderLibrary(Future<LibraryState> preloaded) {
         if (isDestroyed() || isFinishing()) return;
         if (libraryLoading) {
             libraryRefreshPending = true;
@@ -590,25 +719,19 @@ public final class MainActivity extends AppCompatActivity {
         libraryLoading = true;
         boolean initialLoad = libraryState == null;
         libraryExecutor.execute(() -> {
-            var snapshot = store.snapshot();
-            boolean telegramConnected = SyncEngine.session(this) != null;
-            List<LibraryRow> rows = new ArrayList<>(snapshot.sources().size());
-            long now = System.currentTimeMillis();
-            for (var source : snapshot.sources()) {
-                String checkedAgo = source.checkedAt() == 0 ? "" : DateUtils.getRelativeTimeSpanString(
-                        source.checkedAt(), now, DateUtils.MINUTE_IN_MILLIS).toString();
-                rows.add(new LibraryRow(source, previewFilesFor(source, 5),
-                        whatsAppResume.clientFor(source.name()) != null, checkedAgo));
+            LibraryState loaded = null;
+            if (preloaded != null) {
+                try {
+                    loaded = preloaded.get();
+                } catch (Exception ignored) {
+                    loaded = null;
+                }
             }
-            List<String> savedOrder = SyncEngine.savedPackOrder(this);
-            var items = PackOrder.mergeAndSort(
-                    rows,
-                    row -> row.source().name(),
-                    row -> row.source().title(),
-                    row -> !row.source().packs().isEmpty(),
-                    new ArrayList<>(pendingRemotePacks),
-                    savedOrder);
-            var loaded = new LibraryState(items, snapshot.hasUnreadablePacks(), telegramConnected, coverRevision);
+            if (loaded == null) {
+                loaded = loadLibraryState(this, store, whatsAppResume,
+                        new ArrayList<>(pendingRemotePacks), coverRevision);
+            }
+            LibraryState result = loaded;
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
                 libraryLoading = false;
@@ -617,36 +740,47 @@ public final class MainActivity extends AppCompatActivity {
                     renderLibrary();
                     if (!initialLoad) return;
                 }
-                if (libraryState != null && !busy) {
-                    Set<String> previous = new LinkedHashSet<>();
-                    for (var item : libraryState.items()) {
-                        if (!item.isPending()) previous.add(item.ready().source().name());
-                    }
-                    for (var item : loaded.items()) {
-                        if (!item.isPending() && !previous.contains(item.ready().source().name())) {
-                            revealNames.add(item.ready().source().name());
-                        }
-                    }
-                }
-                libraryState = loaded;
-                if (!busy && !revealNames.isEmpty()) displayedLibrary = null;
-                if (openGallery != null) {
-                    StickerGallery gallery = openGallery;
-                    gallery.refresh(loaded.items().stream()
-                            .filter(item -> !item.isPending())
-                            .map(item -> item.ready().source())
-                            .filter(source -> source.name().equals(gallery.sourceName))
-                            .findFirst().orElse(null));
-                }
-                drawLibrary();
-                finishNavigation(loaded);
-                if (initialLoad) {
-                    drainPendingImports();
-                    if (telegramConnected) syncBotPacks();
-                }
+                applyLoadedLibrary(result, initialLoad);
             });
-            if (initialLoad) SyncJob.schedule(getApplicationContext());
         });
+    }
+
+    private void applyLoadedLibrary(LibraryState loaded, boolean initialLoad) {
+        if (libraryState != null && !busy) {
+            Set<String> previous = new LinkedHashSet<>();
+            for (var item : libraryState.items()) {
+                if (!item.isPending()) previous.add(item.ready().source().name());
+            }
+            for (var item : loaded.items()) {
+                if (!item.isPending() && !previous.contains(item.ready().source().name())) {
+                    revealNames.add(item.ready().source().name());
+                }
+            }
+        }
+        libraryState = loaded;
+        if (!busy && !revealNames.isEmpty()) displayedLibrary = null;
+        if (openGallery != null) {
+            StickerGallery gallery = openGallery;
+            gallery.refresh(loaded.items().stream()
+                    .filter(item -> !item.isPending())
+                    .map(item -> item.ready().source())
+                    .filter(source -> source.name().equals(gallery.sourceName))
+                    .findFirst().orElse(null));
+        }
+        drawLibrary();
+        finishNavigation(loaded);
+        if (initialLoad) {
+            drainPendingImports();
+            boolean hasTracked = loaded.items().stream()
+                    .anyMatch(item -> item.isPending() || !item.ready().source().isFile());
+            boolean connected = loaded.telegramConnected();
+            // Defer background sync & JobScheduler IPC until after the first frame is on screen.
+            rootFrame.postDelayed(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                libraryExecutor.execute(() -> SyncJob.schedule(getApplicationContext(), connected, hasTracked));
+                if (connected) syncBotPacks();
+            }, 350);
+        }
     }
 
     private void drawLibrary() {
@@ -711,21 +845,9 @@ public final class MainActivity extends AppCompatActivity {
 
     private int packTint(int index) {
         return tileColorCache.computeIfAbsent(index, k -> {
-            int[] palette = {
-                    getColor(R.color.pack_mint),
-                    getColor(R.color.pack_rose),
-                    getColor(R.color.pack_sky),
-                    Color.rgb(255, 241, 184),
-                    Color.rgb(235, 224, 255),
-                    Color.rgb(255, 228, 209),
-            };
-            int picked = palette[Math.floorMod(k * 31 + colorSeed * 17, palette.length)];
-            boolean night = (getResources().getConfiguration().uiMode
-                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
-                    == android.content.res.Configuration.UI_MODE_NIGHT_YES;
-            if (night) {
-                int darkBase = color(com.google.android.material.R.attr.colorSurfaceContainerHigh, Color.rgb(49, 38, 32));
-                return androidx.core.graphics.ColorUtils.blendARGB(darkBase, picked, 0.24f);
+            int picked = cachedPackPalette[Math.floorMod(k * 31 + colorSeed * 17, cachedPackPalette.length)];
+            if (cachedNightMode) {
+                return androidx.core.graphics.ColorUtils.blendARGB(cachedDarkBase, picked, 0.24f);
             }
             return picked;
         });
@@ -743,7 +865,10 @@ public final class MainActivity extends AppCompatActivity {
 
     private ImageView artwork(int resource, int radius) {
         ImageView icon = new ImageView(this);
-        icon.setImageResource(resource);
+        int targetPx = resource == R.drawable.party_panda ? 160 : 96;
+        Bitmap cached = cachedArtworkBitmap(this, resource, targetPx);
+        if (cached != null) icon.setImageBitmap(cached);
+        else icon.setImageResource(resource);
         icon.setBackground(roundedRect(Color.WHITE, radius, 0));
         icon.setClipToOutline(true);
         icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -797,8 +922,7 @@ public final class MainActivity extends AppCompatActivity {
             cover.addView(syncRing(36), new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         }
         addCover(tile, cover, source.effectiveProvider());
-        TextView title = styledText(source.title(), 14,
-                color(com.google.android.material.R.attr.colorOnSurface, Color.BLACK), true);
+        TextView title = styledText(source.title(), 14, cachedOnSurface, true);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setGravity(Gravity.CENTER);
@@ -806,8 +930,7 @@ public final class MainActivity extends AppCompatActivity {
         String label = syncing ? "Syncing…" : !source.error().isEmpty() ? "Needs attention"
                 : item.whatsAppInProgress() ? "Resume import" : source.retiredParts() > 0 ? "Parts replaced"
                 : source.packs().isEmpty() ? "Waiting for sync" : source.stickerCount() + " stickers";
-        TextView meta = styledText(label, 12,
-                color(com.google.android.material.R.attr.colorOnSurfaceVariant, Color.GRAY), false);
+        TextView meta = styledText(label, 12, cachedOnSurfaceVariant, false);
         meta.setGravity(Gravity.CENTER);
         addFull(tile, meta, 2);
         tile.setContentDescription(source.title() + ", " + label);
@@ -952,6 +1075,8 @@ public final class MainActivity extends AppCompatActivity {
         cover.setPadding(dp(4), dp(4), dp(4), dp(4));
         if (!row.previews().isEmpty()) {
             File main = row.previews().get(0);
+            Bitmap cachedCover = PREVIEWS.get(main.getPath());
+            if (cachedCover != null) cover.setImageBitmap(cachedCover);
             previewExecutor.execute(() -> {
                 Bitmap bitmap = BitmapFactory.decodeFile(main.getPath());
                 if (bitmap != null) runOnUiThread(() -> { if (detail.isShowing()) cover.setImageBitmap(bitmap); });
@@ -972,11 +1097,12 @@ public final class MainActivity extends AppCompatActivity {
         addFull(summary, origin, 6);
         addWeighted(header, summary, 18);
         body.addView(header);
-        if (!row.previews().isEmpty()) {
+        List<File> stripPreviews = previewFilesFor(store, source, 5);
+        if (!stripPreviews.isEmpty()) {
             var strip = row();
             strip.setBackground(roundedRect(androidx.core.graphics.ColorUtils.blendARGB(paper, tint, .62f), 18, 0));
             strip.setPadding(dp(6), dp(8), dp(6), dp(8));
-            for (File file : row.previews()) {
+            for (File file : stripPreviews) {
                 var image = new ImageView(this);
                 image.setScaleType(ImageView.ScaleType.FIT_CENTER);
                 image.setPadding(dp(3), 0, dp(3), 0);
@@ -1161,7 +1287,7 @@ public final class MainActivity extends AppCompatActivity {
         return sampleSize;
     }
 
-    private List<File> previewFilesFor(PackStore.Source source, int maxCount) {
+    private static List<File> previewFilesFor(PackStore store, PackStore.Source source, int maxCount) {
         List<File> result = new ArrayList<>();
         int remaining = source.stickerCount();
         originals:

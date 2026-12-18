@@ -25,6 +25,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 final class PackStore {
@@ -109,6 +114,16 @@ final class PackStore {
 
     private static final LruCache<File, CachedSource> INDEX_CACHE = new LruCache<>(64);
     private static final Object LOCK = new Object();
+    private static final ThreadPoolExecutor SNAPSHOT_READERS = createSnapshotPool();
+
+    private static ThreadPoolExecutor createSnapshotPool() {
+        int threads = Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors()));
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                threads, threads, 15, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
     private final Context context;
     private volatile File root;
 
@@ -147,13 +162,40 @@ final class PackStore {
             File[] directories = root().listFiles(file -> file.isDirectory()
                     && SOURCE_DIRECTORY.matcher(file.getName()).matches());
             if (directories != null) {
-                for (File directory : directories) {
-                    try {
-                        Source source = read(directory);
-                        if (source != null) sources.add(source);
-                    } catch (IOException | JSONException error) {
-                        hasUnreadablePacks = true;
-                        Log.w("StickerFiesta", "Could not read saved sticker pack metadata", error);
+                if (directories.length >= 4) {
+                    List<Future<Source>> tasks = new ArrayList<>(directories.length);
+                    for (File directory : directories) {
+                        tasks.add(SNAPSHOT_READERS.submit(() -> read(directory)));
+                    }
+                    for (Future<Source> task : tasks) {
+                        try {
+                            Source source = task.get();
+                            if (source != null) sources.add(source);
+                        } catch (ExecutionException error) {
+                            Throwable cause = error.getCause();
+                            if (cause instanceof IOException || cause instanceof JSONException) {
+                                hasUnreadablePacks = true;
+                                Log.w("StickerFiesta", "Could not read saved sticker pack metadata", cause);
+                            } else if (cause instanceof RuntimeException runtime) {
+                                throw runtime;
+                            } else {
+                                hasUnreadablePacks = true;
+                                Log.w("StickerFiesta", "Could not read saved sticker pack metadata", error);
+                            }
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                } else {
+                    for (File directory : directories) {
+                        try {
+                            Source source = read(directory);
+                            if (source != null) sources.add(source);
+                        } catch (IOException | JSONException error) {
+                            hasUnreadablePacks = true;
+                            Log.w("StickerFiesta", "Could not read saved sticker pack metadata", error);
+                        }
                     }
                 }
             }

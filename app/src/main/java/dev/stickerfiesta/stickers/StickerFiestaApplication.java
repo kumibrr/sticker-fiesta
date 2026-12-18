@@ -7,9 +7,13 @@ public final class StickerFiestaApplication extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        // Start loading saved pack metadata & cover thumbnails immediately on a background thread
+        // so MainActivity renders the populated grid on its very first frame.
+        MainActivity.preloadAtAppStart(this);
         if (BuildConfig.GLITCHTIP_DSN.isEmpty()) return;
 
-        SentryAndroid.init(this, options -> {
+        // Defer Sentry initialization off the main thread so crash reporting never slows launch.
+        Thread initThread = new Thread(() -> SentryAndroid.init(this, options -> {
             options.setDsn(BuildConfig.GLITCHTIP_DSN);
             options.setRelease("sticker-fiesta-android@" + BuildConfig.VERSION_NAME + "+" + BuildConfig.VERSION_CODE);
             options.setEnvironment(BuildConfig.DEBUG ? "development" : "production");
@@ -34,6 +38,8 @@ public final class StickerFiestaApplication extends Application {
                 }
                 return event;
             });
-        });
+        }), "sentry-init");
+        initThread.setDaemon(true);
+        initThread.start();
     }
 }

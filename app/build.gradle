@@ -3,6 +3,7 @@ plugins {
 }
 
 def previewInstall = providers.gradleProperty('stickerFiestaPreview').map { it.toBoolean() }.getOrElse(false)
+def abiOverride = providers.gradleProperty('stickerFiestaAbi').getOrElse('').trim()
 def glitchTipDsn = providers.gradleProperty('stickerFiestaGlitchTipDsn')
         .orElse(providers.environmentVariable('STICKER_FIESTA_ANDROID_GLITCHTIP_DSN')).getOrElse('').trim()
 def serverUrl = providers.gradleProperty('stickerFiestaServerUrl').getOrElse('https://sticker-fiesta-api.fly.dev')
@@ -68,7 +69,11 @@ android {
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         buildConfigField 'String', 'GLITCHTIP_DSN', groovy.json.JsonOutput.toJson(glitchTipDsn)
         ndk {
-            abiFilters 'arm64-v8a', 'x86_64'
+            if (abiOverride) {
+                abiFilters(*abiOverride.split(',').collect { it.trim() }.findAll { it })
+            } else {
+                abiFilters 'arm64-v8a', 'x86_64'
+            }
         }
         manifestPlaceholders = [appLabel: 'Sticker Fiesta']
         buildConfigField 'String', 'SERVER_URL', "\"${serverUrl.replace('\\', '\\\\').replace('"', '\\"')}\""
@@ -93,7 +98,15 @@ android {
             }
         }
         release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (signRelease) signingConfig signingConfigs.release
+        }
+        fast {
+            initWith release
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release', 'debug']
         }
     }
 
