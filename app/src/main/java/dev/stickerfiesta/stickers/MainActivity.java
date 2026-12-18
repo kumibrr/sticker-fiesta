@@ -683,6 +683,58 @@ public final class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void celebrateBar(FrameLayout root, View bar) {
+        bar.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return;
+        int[] origin = new int[2], offset = new int[2];
+        bar.getLocationInWindow(origin);
+        root.getLocationInWindow(offset);
+        float barLeft = origin[0] - offset[0];
+        float barWidth = Math.max(1, bar.getWidth());
+        float barY = origin[1] - offset[1] + bar.getHeight() / 2f;
+        int[] colors = {
+                getColor(R.color.fiesta_purple),
+                color(com.google.android.material.R.attr.colorTertiary, Color.MAGENTA),
+                color(com.google.android.material.R.attr.colorSecondary, Color.YELLOW),
+                getColor(R.color.whatsapp_action),
+        };
+        int count = 48;
+        float gravity = Math.max(dp(480), root.getHeight() * 0.65f);
+        for (int i = 0; i < count; i++) {
+            var piece = new View(this);
+            piece.setBackground(roundedRect(colors[i % colors.length], 2, Color.TRANSPARENT));
+            int w = dp(5 + (i % 3));
+            int h = dp(8 + (i % 4));
+            root.addView(piece, new FrameLayout.LayoutParams(w, h));
+            float frac = (i + (float) Math.random()) / count;
+            float startX = barLeft + barWidth * frac - w / 2f;
+            float startY = barY + (float) ((Math.random() - 0.5) * Math.max(dp(4), bar.getHeight())) - h / 2f;
+            piece.setX(startX);
+            piece.setY(startY);
+            float dx = (frac - 0.5f) * dp(120) + (float) ((Math.random() - 0.5) * dp(110));
+            float lift = dp(90) + (float) Math.random() * dp(180);
+            float spin = ((i & 1) == 0 ? 1f : -1f) * (420f + (float) Math.random() * 480f);
+            float wobbleAmp = dp(8) + (float) Math.random() * dp(14);
+            float wobbleFreq = 4f + (float) Math.random() * 4f;
+            var anim = android.animation.ValueAnimator.ofFloat(0, 1);
+            anim.setDuration(900 + (long) (Math.random() * 450));
+            anim.setStartDelay((long) (Math.random() * 90));
+            anim.setInterpolator(new android.view.animation.LinearInterpolator());
+            anim.addUpdateListener(value -> {
+                float t = (float) value.getAnimatedValue();
+                float sway = (float) Math.sin(t * wobbleFreq * Math.PI) * wobbleAmp * t;
+                piece.setX(startX + dx * t + sway);
+                piece.setY(startY - lift * t + gravity * t * t);
+                piece.setRotation(spin * t);
+                piece.setAlpha(Math.min(1f, (1f - t) * 4f));
+            });
+            anim.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(android.animation.Animator animation) { root.removeView(piece); }
+            });
+            anim.start();
+        }
+    }
+
     private boolean shouldStackLibraryControls() {
         var configuration = getResources().getConfiguration();
         return configuration.screenWidthDp < 360 || configuration.fontScale > 1.2f;
@@ -1174,7 +1226,7 @@ public final class MainActivity extends AppCompatActivity {
                     });
                 });
                 refreshOpenPackWhatsAppStatus = refreshStatus;
-                celebrateOpenPackDetail = () -> detailRoot.post(() -> celebrate(detailRoot, whatsapp));
+                celebrateOpenPackDetail = () -> detailRoot.post(() -> celebrateBar(detailRoot, whatsapp));
                 if (!row.whatsAppInProgress()) refreshStatus.run();
             }
             addWeighted(whatsapp, target, 12);
@@ -2244,12 +2296,19 @@ public final class MainActivity extends AppCompatActivity {
                     var progressAnim = android.animation.ObjectAnimator.ofInt(bar, "progress", scaledFrom, scaledTo);
                     progressAnim.setDuration(460);
                     progressAnim.setInterpolator(new androidx.interpolator.view.animation.FastOutSlowInInterpolator());
+                    if (celebrateCompletion) {
+                        progressAnim.addListener(new android.animation.AnimatorListenerAdapter() {
+                            @Override public void onAnimationEnd(android.animation.Animator animation) {
+                                if (bar.isAttachedToWindow()) celebrateBar(dialogRoot, bar);
+                            }
+                        });
+                    }
                     bar.post(progressAnim::start);
                 } else {
                     bar.setProgress(scaledTo);
-                }
-                if (celebrateCompletion) {
-                    dialogRoot.post(() -> celebrate(dialogRoot, bar));
+                    if (celebrateCompletion) {
+                        dialogRoot.post(() -> celebrateBar(dialogRoot, bar));
+                    }
                 }
                 boolean allAddedBeforeClick = parts.stream().allMatch(part -> part.status() == WhatsAppInstallStatus.ADDED);
                 int first = 1;
