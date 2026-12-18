@@ -244,6 +244,10 @@ public final class MainActivity extends AppCompatActivity {
     private FrameLayout rootFrame;
     private View brandLogo;
     private Runnable refreshOpenPackWhatsAppStatus;
+    private Runnable celebrateOpenPackDetail;
+    private AlertDialog openWhatsAppDialog;
+    private FrameLayout openWhatsAppRoot;
+    private LinearLayout openWhatsAppPage;
     private final int colorSeed = new java.util.Random().nextInt(10_000);
     private final Map<Integer, Integer> tileColorCache = new java.util.HashMap<>();
     private boolean checkingWhatsAppParts;
@@ -916,8 +920,10 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void showPackDetail(LibraryRow row) {
+        FrameLayout detailRoot = new FrameLayout(this);
         ScrollView scroll = new ScrollView(this);
-        AlertDialog detail = screen("", scroll, true);
+        detailRoot.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        AlertDialog detail = screen("", detailRoot, true);
         PackStore.Source source = row.source();
         int paper = color(com.google.android.material.R.attr.colorSurfaceContainerLowest, Color.WHITE);
         int ink = color(com.google.android.material.R.attr.colorOnSurface, Color.BLACK);
@@ -1032,11 +1038,7 @@ public final class MainActivity extends AppCompatActivity {
                     });
                 });
                 refreshOpenPackWhatsAppStatus = refreshStatus;
-                detail.setOnDismissListener(d -> {
-                    if (refreshOpenPackWhatsAppStatus == refreshStatus) {
-                        refreshOpenPackWhatsAppStatus = null;
-                    }
-                });
+                celebrateOpenPackDetail = () -> detailRoot.post(() -> celebrate(detailRoot, whatsapp));
                 if (!row.whatsAppInProgress()) refreshStatus.run();
             }
             addWeighted(whatsapp, target, 12);
@@ -1069,7 +1071,12 @@ public final class MainActivity extends AppCompatActivity {
         packDetail = detail;
         detailSource = source;
         showDialog(detail, () -> {
-            if (packDetail == detail) { packDetail = null; detailSource = null; }
+            if (packDetail == detail) {
+                packDetail = null;
+                detailSource = null;
+                refreshOpenPackWhatsAppStatus = null;
+                celebrateOpenPackDetail = null;
+            }
         });
     }
 
@@ -1805,7 +1812,8 @@ public final class MainActivity extends AppCompatActivity {
         chooseWhatsAppClient(parts.get(0), client -> {
             WhatsAppHandoff handoff = new WhatsAppHandoff(source.name(), client);
             boolean resuming = client.equals(whatsAppResume.clientFor(source.name()));
-            if (parts.size() > 1 && Build.VERSION.SDK_INT >= 33 && !resuming
+            if (parts.size() == 1 && !resuming) launchWhatsAppImport(parts.get(0), handoff);
+            else if (parts.size() > 1 && Build.VERSION.SDK_INT >= 33 && !resuming
                     && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
                     && !getPreferences(MODE_PRIVATE).getBoolean("askedProgress", false)) {
                 getPreferences(MODE_PRIVATE).edit().putBoolean("askedProgress", true).apply();
@@ -1876,6 +1884,14 @@ public final class MainActivity extends AppCompatActivity {
                     ImportNotification.clear(this, handoff.source());
                     renderLibrary();
                 }
+                if (returningFromWhatsApp && parts.size() == 1
+                        && (openWhatsAppDialog == null || !openWhatsAppDialog.isShowing())) {
+                    showStatus(null, false);
+                    if (celebrateCompletion && celebrateOpenPackDetail != null) {
+                        celebrateOpenPackDetail.run();
+                    }
+                    return;
+                }
                 boolean reviewUpdate = returnState == WhatsAppInstallStatus.ReturnState.REVIEW_UPDATE;
                 boolean canFinishReview = reviewUpdate
                         && parts.stream().allMatch(part -> part.status() == WhatsAppInstallStatus.ADDED);
@@ -1885,16 +1901,28 @@ public final class MainActivity extends AppCompatActivity {
                 boolean installed = whatsAppImportIntent(latest.packs().get(0)).setPackage(client)
                         .resolveActivity(getPackageManager()) != null;
                 showStatus(null, false);
-                FrameLayout dialogRoot = new FrameLayout(this);
-                ScrollView scroll = new ScrollView(this);
-                dialogRoot.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
-                var dialog = screen(clientName, dialogRoot);
-                dialog.setOnDismissListener(d -> {
-                    if (refreshOpenPackWhatsAppStatus != null) refreshOpenPackWhatsAppStatus.run();
-                });
-                var page = column();
-                page.setPadding(dp(20), dp(12), dp(20), dp(32));
-                scroll.addView(page);
+                boolean reusing = openWhatsAppDialog != null && openWhatsAppDialog.isShowing()
+                        && openWhatsAppRoot != null && openWhatsAppPage != null;
+                FrameLayout dialogRoot;
+                AlertDialog dialog;
+                LinearLayout page;
+                if (reusing) {
+                    dialogRoot = openWhatsAppRoot;
+                    dialog = openWhatsAppDialog;
+                    page = openWhatsAppPage;
+                    page.removeAllViews();
+                } else {
+                    dialogRoot = new FrameLayout(this);
+                    ScrollView scroll = new ScrollView(this);
+                    dialogRoot.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+                    dialog = screen(clientName, dialogRoot);
+                    page = column();
+                    page.setPadding(dp(20), dp(12), dp(20), dp(32));
+                    scroll.addView(page);
+                    openWhatsAppDialog = dialog;
+                    openWhatsAppRoot = dialogRoot;
+                    openWhatsAppPage = page;
+                }
                 int ink = color(com.google.android.material.R.attr.colorOnSurface, Color.BLACK);
                 page.addView(styledText(latest.title(), 26, ink, true));
                 if (notice != null) addFull(page, styledText(notice, 14, ink, false), 8);
@@ -1922,7 +1950,6 @@ public final class MainActivity extends AppCompatActivity {
                 for (int i = 0; i < parts.size(); i++) {
                     int index = i;
                     Runnable open = () -> {
-                        dialog.dismiss();
                         launchWhatsAppImport(parts.get(index).pack(), handoff);
                         if (checkingWhatsAppParts) ImportNotification.update(this, latest, parts, clientName);
                     };
@@ -1971,7 +1998,17 @@ public final class MainActivity extends AppCompatActivity {
                         renderLibrary();
                     }), 16);
                 }
-                showDialog(dialog);
+                if (!reusing) {
+                    AlertDialog finalDialog = dialog;
+                    showDialog(dialog, () -> {
+                        if (openWhatsAppDialog == finalDialog) {
+                            openWhatsAppDialog = null;
+                            openWhatsAppRoot = null;
+                            openWhatsAppPage = null;
+                        }
+                        if (refreshOpenPackWhatsAppStatus != null) refreshOpenPackWhatsAppStatus.run();
+                    });
+                }
             });
         });
     }
