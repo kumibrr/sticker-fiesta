@@ -1,12 +1,15 @@
 package dev.stickerfiesta.stickers;
 
 import android.app.Application;
+import com.google.android.material.color.DynamicColors;
 import io.sentry.android.core.SentryAndroid;
 
 public final class StickerFiestaApplication extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        // Follow the user's Material You / Dynamic Color wallpaper palette on Android 12+.
+        DynamicColors.applyToActivitiesIfAvailable(this);
         // Start loading saved pack metadata & cover thumbnails immediately on a background thread
         // so MainActivity renders the populated grid on its very first frame.
         MainActivity.preloadAtAppStart(this);
