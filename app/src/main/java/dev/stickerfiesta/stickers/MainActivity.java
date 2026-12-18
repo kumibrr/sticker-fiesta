@@ -245,6 +245,8 @@ public final class MainActivity extends AppCompatActivity {
     private View brandLogo;
     private Runnable refreshOpenPackWhatsAppStatus;
     private Runnable celebrateOpenPackDetail;
+    private boolean openPackAlreadyUpToDate;
+    private boolean pendingWhatsAppWasAlreadyComplete;
     private AlertDialog openWhatsAppDialog;
     private FrameLayout openWhatsAppRoot;
     private LinearLayout openWhatsAppPage;
@@ -1031,9 +1033,11 @@ public final class MainActivity extends AppCompatActivity {
                         checked.add(new WhatsAppInstallStatus.Part(pack, partStatus));
                     }
                     String label = WhatsAppInstallStatus.rowStatusLabel(checked);
-                    if (parts > 1 && !"Up to date".equals(label)) label += " · " + parts + " parts";
+                    boolean isUpToDate = "Up to date".equals(label);
+                    if (parts > 1 && !isUpToDate) label += " · " + parts + " parts";
                     String finalLabel = label;
                     runOnUiThread(() -> {
+                        openPackAlreadyUpToDate = isUpToDate;
                         if (!isDestroyed() && statusView.isAttachedToWindow()) {
                             statusView.setText(finalLabel);
                         }
@@ -1078,6 +1082,7 @@ public final class MainActivity extends AppCompatActivity {
                 detailSource = null;
                 refreshOpenPackWhatsAppStatus = null;
                 celebrateOpenPackDetail = null;
+                openPackAlreadyUpToDate = false;
             }
         });
     }
@@ -1814,8 +1819,10 @@ public final class MainActivity extends AppCompatActivity {
         chooseWhatsAppClient(parts.get(0), client -> {
             WhatsAppHandoff handoff = new WhatsAppHandoff(source.name(), client);
             boolean resuming = client.equals(whatsAppResume.clientFor(source.name()));
-            if (parts.size() == 1 && !resuming) launchWhatsAppImport(parts.get(0), handoff);
-            else if (parts.size() > 1 && Build.VERSION.SDK_INT >= 33 && !resuming
+            if (parts.size() == 1 && !resuming) {
+                pendingWhatsAppWasAlreadyComplete = openPackAlreadyUpToDate;
+                launchWhatsAppImport(parts.get(0), handoff);
+            } else if (parts.size() > 1 && Build.VERSION.SDK_INT >= 33 && !resuming
                     && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
                     && !getPreferences(MODE_PRIVATE).getBoolean("askedProgress", false)) {
                 getPreferences(MODE_PRIVATE).edit().putBoolean("askedProgress", true).apply();
@@ -1880,8 +1887,11 @@ public final class MainActivity extends AppCompatActivity {
                 if (returningFromWhatsApp && refreshOpenPackWhatsAppStatus != null) {
                     refreshOpenPackWhatsAppStatus.run();
                 }
-                boolean celebrateCompletion = returningFromWhatsApp && returnState == WhatsAppInstallStatus.ReturnState.COMPLETE;
-                if (celebrateCompletion) {
+                boolean wasAlreadyComplete = pendingWhatsAppWasAlreadyComplete;
+                if (returningFromWhatsApp) pendingWhatsAppWasAlreadyComplete = false;
+                boolean celebrateCompletion = returningFromWhatsApp && !wasAlreadyComplete
+                        && returnState == WhatsAppInstallStatus.ReturnState.COMPLETE;
+                if (returningFromWhatsApp && returnState == WhatsAppInstallStatus.ReturnState.COMPLETE) {
                     whatsAppResume.clear(handoff.source(), client);
                     ImportNotification.clear(this, handoff.source());
                     renderLibrary();
@@ -1948,10 +1958,12 @@ public final class MainActivity extends AppCompatActivity {
                 if (celebrateCompletion) {
                     dialogRoot.post(() -> celebrate(dialogRoot, bar));
                 }
+                boolean allAddedBeforeClick = parts.stream().allMatch(part -> part.status() == WhatsAppInstallStatus.ADDED);
                 int first = 1;
                 for (int i = 0; i < parts.size(); i++) {
                     int index = i;
                     Runnable open = () -> {
+                        pendingWhatsAppWasAlreadyComplete = allAddedBeforeClick;
                         launchWhatsAppImport(parts.get(index).pack(), handoff);
                         if (checkingWhatsAppParts) ImportNotification.update(this, latest, parts, clientName);
                     };
@@ -1973,6 +1985,23 @@ public final class MainActivity extends AppCompatActivity {
                     boolean added = part.status() == WhatsAppInstallStatus.ADDED;
                     if (added && !reviewUpdate) {
                         line.addView(styledText("Added", 14, getColor(R.color.whatsapp_action), true));
+                        if (installed) {
+                            var chevron = new ImageView(this);
+                            chevron.setImageResource(R.drawable.ic_next);
+                            chevron.setColorFilter(muted);
+                            chevron.setAlpha(.6f);
+                            var chevronLp = new LinearLayout.LayoutParams(dp(16), dp(16));
+                            chevronLp.setMarginStart(dp(6));
+                            line.addView(chevron, chevronLp);
+                            line.setPadding(dp(4), dp(6), dp(4), dp(6));
+                            TypedValue ripple = new TypedValue();
+                            if (getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)) {
+                                line.setBackgroundResource(ripple.resourceId);
+                            }
+                            line.setFocusable(true);
+                            line.setContentDescription("Part " + (i + 1) + ", added, open in " + clientName);
+                            line.setOnClickListener(v -> open.run());
+                        }
                     } else if (installed) {
                         var button = filledButton((added ? "Review in " : "Add to ") + clientName, open);
                         button.setBackgroundTintList(ColorStateList.valueOf(getColor(R.color.whatsapp_action)));
