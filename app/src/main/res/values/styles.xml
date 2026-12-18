@@ -25,4 +25,8 @@
         <item name="android:windowActionModeOverlay">true</item>
     </style>
     <style name="StickerFiestaTheme" parent="StickerFiestaBaseTheme" />
+    <style name="StickerFiestaFadeAnimations">
+        <item name="android:windowEnterAnimation">@anim/screen_fade_in</item>
+        <item name="android:windowExitAnimation">@anim/screen_fade_out</item>
+    </style>
 </resources>

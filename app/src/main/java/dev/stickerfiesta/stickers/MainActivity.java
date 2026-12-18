@@ -1639,6 +1639,7 @@ public final class MainActivity extends AppCompatActivity {
         var window = dialog.getWindow();
         if (window != null) {
             window.setLayout(-1, -1);
+            window.setWindowAnimations(R.style.StickerFiestaFadeAnimations);
             window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             configureEdgeToEdge(window);
