@@ -147,6 +147,8 @@ class ReleaseArchiveTests(unittest.TestCase):
                 info["NSExtension"] = {"NSExtensionPointIdentifier": (
                     "com.apple.widgetkit-extension" if bundle == self.widget else "com.apple.message-payload-provider"
                 )}
+            if bundle == self.messages:
+                info = plistlib.loads((IOS_DIR / "StickerFiestaMessages/Info.plist").read_bytes()) | info
             entitlements = {"com.apple.developer.team-identifier": "TEST123456"}
             if bundle != self.widget:
                 info[GROUP_KEY] = GROUP
@@ -179,6 +181,12 @@ class ReleaseArchiveTests(unittest.TestCase):
 
     def test_accepts_complete_signed_ios_archive(self):
         self.assertEqual(self.check(), [])
+
+    def test_rejects_missing_drawer_contexts_and_static_provider(self):
+        self.change_info(self.messages, MSSupportedPresentationContexts=[], LSApplicationIsStickerProvider=True)
+        errors = self.check()
+        self.assertTrue(any("plist root" in error for error in errors))
+        self.assertTrue(any("static sticker provider" in error for error in errors))
 
     def test_requires_whatsapp_query_and_live_activity_resume_schemes(self):
         self.change_info(self.app, LSApplicationQueriesSchemes="whatsapp", CFBundleURLTypes=[])

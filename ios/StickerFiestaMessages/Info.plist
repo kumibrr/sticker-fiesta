@@ -22,14 +22,6 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>NSExtension</key>
 	<dict>
-		<key>NSExtensionAttributes</key>
-		<dict>
-			<key>MSSupportedPresentationContexts</key>
-			<array>
-				<string>MSMessagesAppPresentationContextMessages</string>
-				<string>MSMessagesAppPresentationContextMedia</string>
-			</array>
-		</dict>
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.message-payload-provider</string>
 		<key>NSExtensionPrincipalClass</key>
@@ -39,5 +31,10 @@
 	<string>OS</string>
 	<key>StickerFiestaMessagesAppGroup</key>
 	<string>$(STICKER_FIESTA_MESSAGES_APP_GROUP)</string>
+	<key>MSSupportedPresentationContexts</key>
+	<array>
+		<string>MSMessagesAppPresentationContextMessages</string>
+		<string>MSMessagesAppPresentationContextMedia</string>
+	</array>
 </dict>
 </plist>

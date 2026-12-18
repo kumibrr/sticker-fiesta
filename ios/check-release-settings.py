@@ -211,6 +211,15 @@ def check_archive(archive):
             extension = plist.get("NSExtension")
             if not isinstance(extension, dict) or extension.get("NSExtensionPointIdentifier") != EXTENSION_POINTS[target]:
                 errors.append(f"{target}: unexpected extension point in the archive.")
+        if target == MESSAGES:
+            contexts = plist.get("MSSupportedPresentationContexts")
+            if not isinstance(contexts, list) or sorted(map(str, contexts)) != [
+                "MSMessagesAppPresentationContextMedia",
+                "MSMessagesAppPresentationContextMessages",
+            ]:
+                errors.append(f"{target}: declare both presentation contexts at the plist root.")
+            if plist.get("LSApplicationIsStickerProvider"):
+                errors.append(f"{target}: the dynamic extension cannot use the static sticker provider flag.")
 
     if len(set(identifiers.values())) != len(identifiers):
         errors.append("The archived app and extensions must have unique bundle identifiers.")
