@@ -1,14 +1,15 @@
 <resources>
+    <color name="fiesta_purple">#7C3AED</color>
     <style name="StickerFiestaBaseTheme" parent="Theme.Material3Expressive.DayNight.NoActionBar">
         <item name="colorPrimary">#7A2EE6</item>
         <item name="colorOnPrimary">#FFFFFF</item>
-        <item name="colorPrimaryContainer">#FFE99E</item>
+        <item name="colorPrimaryContainer">#EBDEFF</item>
         <item name="colorOnPrimaryContainer">#331B12</item>
         <item name="colorSecondary">#8A5A00</item>
         <item name="colorOnSecondary">#FFFFFF</item>
         <item name="colorSecondaryContainer">#FFF2C6</item>
         <item name="colorOnSecondaryContainer">#331B12</item>
-        <item name="colorTertiary">#D83878</item>
+        <item name="colorTertiary">#FF5E9C</item>
         <item name="colorTertiaryContainer">#FFD9E6</item>
         <item name="colorSurface">#FFFBF2</item>
         <item name="colorOnSurface">#281811</item>
