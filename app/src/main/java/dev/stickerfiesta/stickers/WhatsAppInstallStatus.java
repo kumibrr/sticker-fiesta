@@ -93,7 +93,7 @@ enum WhatsAppInstallStatus {
             if (part.status() == ADDED) added += count;
         }
         if (added == 0) return "Ready to add";
-        if (total > 0 && added >= total) return "Added to WhatsApp";
+        if (total > 0 && added >= total) return "Up to date";
         return added + " of " + total + " stickers added";
     }
 

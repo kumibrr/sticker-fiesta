@@ -89,7 +89,7 @@ public class WhatsAppInstallStatusTest {
     @Test public void formatsRowStatusLabelsMatchingIos() {
         assertEquals("Ready to add", WhatsAppInstallStatus.rowStatusLabel(List.of(
                 part(20, WhatsAppInstallStatus.NOT_ADDED))));
-        assertEquals("Added to WhatsApp", WhatsAppInstallStatus.rowStatusLabel(List.of(
+        assertEquals("Up to date", WhatsAppInstallStatus.rowStatusLabel(List.of(
                 part(20, WhatsAppInstallStatus.ADDED))));
         assertEquals("20 of 31 stickers added", WhatsAppInstallStatus.rowStatusLabel(List.of(
                 part(20, WhatsAppInstallStatus.ADDED),
