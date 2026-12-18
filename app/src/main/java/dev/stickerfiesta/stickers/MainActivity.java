@@ -55,7 +55,8 @@ import com.google.android.material.button.MaterialButton;
 import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.android.material.progressindicator.LinearProgressIndicator;
+import android.widget.FrameLayout;
+import com.google.android.material.progressindicator.CircularProgressIndicator;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 
@@ -201,7 +202,11 @@ public final class MainActivity extends AppCompatActivity {
     private TextView libraryWarning;
     private LinearLayout librarySectionHeader;
     private LinearLayout library;
-    private LinearProgressIndicator progress;
+    private LinearLayout progress;
+    private TextView progressLabel;
+    private AlertDialog packDetail;
+    private final Set<String> syncingNames = new LinkedHashSet<>();
+    private final Set<String> revealNames = new LinkedHashSet<>();
     private MaterialCardView statusBanner;
     private TextView operationStatus;
     private MaterialButton retryWhatsAppButton;
@@ -326,7 +331,9 @@ public final class MainActivity extends AppCompatActivity {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(surface);
-        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(surface);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 var system = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 view.setPadding(system.left, system.top, system.right, system.bottom);
@@ -335,14 +342,15 @@ public final class MainActivity extends AppCompatActivity {
         });
 
         LinearLayout page = column();
-        page.setPadding(dp(18), dp(14), dp(18), dp(28));
+
         scroll.addView(page);
-        setContentView(scroll);
+        root.addView(scroll);
+        setContentView(root);
 
         boolean stackActions = shouldStackLibraryControls();
         LinearLayout topBar = row();
         ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.ic_sticker_fiesta);
+        logo.setImageResource(R.drawable.party_panda);
         logo.setContentDescription(null);
         topBar.addView(logo, new LinearLayout.LayoutParams(dp(36), dp(36)));
         TextView brand = styledText("Sticker Fiesta", 24, onSurface, true);
@@ -375,11 +383,21 @@ public final class MainActivity extends AppCompatActivity {
             addFull(page, actions, 16);
         }
 
-        progress = new LinearProgressIndicator(this);
-        progress.setIndeterminate(true);
-        progress.setTrackCornerRadius(dp(999));
+        progress = row();
+        progress.setBackground(roundedRect(color(com.google.android.material.R.attr.colorPrimaryContainer,
+                surface), 40, Color.TRANSPARENT));
+        progress.setElevation(dp(6));
+        progress.setPadding(dp(18), dp(12), dp(18), dp(12));
+        progress.addView(syncRing(22));
+        progressLabel = styledText("Working…", 14,
+                color(com.google.android.material.R.attr.colorOnPrimaryContainer, onSurface), true);
+        progressLabel.setPadding(dp(10), 0, 0, 0);
+        progress.addView(progressLabel);
         progress.setVisibility(View.GONE);
-        addFull(page, progress, 12);
+        FrameLayout.LayoutParams pill = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        pill.bottomMargin = dp(18);
+        root.addView(progress, pill);
+        page.setPadding(dp(18), dp(14), dp(18), dp(92));
 
         statusBanner = surfaceCard(
                 color(com.google.android.material.R.attr.colorSecondaryContainer, Color.rgb(205, 232, 219)),
@@ -411,7 +429,7 @@ public final class MainActivity extends AppCompatActivity {
 
         librarySectionHeader = stackActions ? column() : row();
         LinearLayout sectionTitle = column();
-        sectionTitle.addView(styledText("Your sticker packs", 18, onSurface, true));
+        sectionTitle.addView(styledText("Library", 28, onSurface, true));
         sectionCount = styledText("", 13, onSurfaceVariant, false);
         addFull(sectionTitle, sectionCount, 2);
         syncAllButton = tonalButton("Sync all", this::syncAll);
@@ -464,7 +482,15 @@ public final class MainActivity extends AppCompatActivity {
                     renderLibrary();
                     if (!initialLoad) return;
                 }
+                if (libraryState != null && !busy) {
+                    Set<String> previous = new LinkedHashSet<>();
+                    for (var item : libraryState.rows()) previous.add(item.source().name());
+                    for (var item : loaded.rows()) {
+                        if (!previous.contains(item.source().name())) revealNames.add(item.source().name());
+                    }
+                }
                 libraryState = loaded;
+                if (!busy && !revealNames.isEmpty()) displayedLibrary = null;
                 if (openGallery != null) {
                     StickerGallery gallery = openGallery;
                     gallery.refresh(loaded.rows().stream().map(LibraryRow::source)
@@ -497,6 +523,7 @@ public final class MainActivity extends AppCompatActivity {
         sectionCount.setText(getResources().getQuantityString(
                 R.plurals.library_pack_count, rows.size(), rows.size()));
 
+        if (packDetail != null) packDetail.dismiss();
         galleryRevision = new Object();
         library.removeAllViews();
         if (rows.isEmpty()) {
@@ -504,22 +531,116 @@ public final class MainActivity extends AppCompatActivity {
             return;
         }
 
-        for (int i = 0; i < rows.size(); i++) {
-            renderGalleryCard(rows.get(i), i > 0 ? 14 : 0);
+        int columns = shouldStackLibraryControls() ? 2 : 3;
+        for (int i = 0; i < rows.size(); i += columns) {
+            LinearLayout strip = row();
+            strip.setGravity(Gravity.TOP);
+            strip.setWeightSum(columns);
+            strip.setBaselineAligned(false);
+            for (int j = 0; j < columns && i + j < rows.size(); j++) {
+                addWeighted(strip, packTile(rows.get(i + j), i + j), j == 0 ? 0 : 8);
+            }
+            addFull(library, strip, i == 0 ? 0 : 10);
         }
+        if (!busy && !libraryLoading) revealNames.clear();
+    }
+
+    private CircularProgressIndicator syncRing(int size) {
+        CircularProgressIndicator ring = new CircularProgressIndicator(this);
+        ring.setTrackThickness(dp(3));
+        ring.setIndicatorSize(dp(size));
+        ring.setIndicatorInset(0);
+        ring.setIndeterminate(true);
+        return ring;
+    }
+
+    private View packTile(LibraryRow item, int index) {
+        var source = item.source();
+        LinearLayout tile = column();
+        tile.setGravity(Gravity.CENTER_HORIZONTAL);
+        FrameLayout cover = new FrameLayout(this);
+        int fill = color(com.google.android.material.R.attr.colorSurfaceContainerLow, Color.WHITE);
+        if (index % 3 != 0) {
+            int tint = index % 3 == 1 ? color(com.google.android.material.R.attr.colorTertiary, fill)
+                    : getColor(R.color.fiesta_purple);
+            fill = androidx.core.graphics.ColorUtils.blendARGB(fill, tint, .13f);
+        }
+        GradientDrawable shape = roundedRect(fill, 16, Color.TRANSPARENT);
+        float big = dp(36), small = dp(12);
+        shape.setCornerRadii(switch (index % 3) {
+            case 0 -> new float[]{big,big,big,big,small,small,small,small};
+            case 1 -> new float[]{small,small,big,big,small,small,big,big};
+            default -> new float[]{big,big,small,small,big,big,small,small};
+        });
+        cover.setBackground(shape);
+        ImageView art = new ImageView(this);
+        art.setPadding(dp(12), dp(12), dp(12), dp(12));
+        art.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        cover.addView(art);
+        if (item.previews().isEmpty()) art.setImageResource(R.drawable.party_panda);
+        else if (revealNames.contains(source.name()) && source.error().isEmpty()) {
+            Object revision = galleryRevision;
+            loadStickerPreview(art, item.previews().get(0), () -> revision == galleryRevision,
+                    () -> revealCover(art));
+        } else loadStickerPreview(art, item.previews().get(0));
+        boolean syncing = syncingNames.contains(source.name());
+        if (syncing) {
+            art.setAlpha(.28f);
+            cover.addView(syncRing(36), new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        }
+        tile.addView(cover, new LinearLayout.LayoutParams(-1, dp(104)));
+        TextView title = styledText(source.title(), 14,
+                color(com.google.android.material.R.attr.colorOnSurface, Color.BLACK), true);
+        title.setSingleLine();
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setGravity(Gravity.CENTER);
+        addFull(tile, title, 6);
+        String label = syncing ? "Syncing…" : !source.error().isEmpty() ? "Needs attention"
+                : item.whatsAppInProgress() ? "Resume import" : source.retiredParts() > 0 ? "Parts replaced"
+                : source.packs().isEmpty() ? "Waiting for sync" : source.stickerCount() + " stickers";
+        TextView meta = styledText(label, 12,
+                color(com.google.android.material.R.attr.colorOnSurfaceVariant, Color.GRAY), false);
+        meta.setGravity(Gravity.CENTER);
+        addFull(tile, meta, 2);
+        tile.setOnClickListener(v -> showPackDetail(item));
+        tile.setFocusable(true);
+        return tile;
+    }
+
+    private void revealCover(ImageView art) {
+        art.post(() -> {
+            if (!art.isAttachedToWindow()) return;
+            int x = art.getWidth() / 2, y = art.getHeight() / 2;
+            android.view.ViewAnimationUtils.createCircularReveal(art, x, y, 0,
+                    (float) Math.hypot(x, y)).setDuration(420).start();
+            art.setScaleX(.85f);
+            art.setScaleY(.85f);
+            art.animate().scaleX(1).scaleY(1).setDuration(420)
+                    .setInterpolator(new android.view.animation.OvershootInterpolator()).start();
+        });
     }
 
     private void renderEmptyState() {
-        int onSurface = color(com.google.android.material.R.attr.colorOnSurface, Color.rgb(20, 30, 26));
-
-        TextView title = styledText("No packs yet", 18, onSurface, true);
+        int ink = color(com.google.android.material.R.attr.colorOnSurface, Color.BLACK);
+        ImageView panda = new ImageView(this);
+        panda.setImageResource(R.drawable.party_panda);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(152), dp(152));
+        params.gravity = Gravity.CENTER_HORIZONTAL;
+        params.topMargin = dp(36);
+        library.addView(panda, params);
+        TextView title = styledText("Start your library", 26, ink, true);
         title.setGravity(Gravity.CENTER);
-        addFull(library, title, 30);
+        addFull(library, title, 18);
+        TextView hint = styledText("Add a sticker pack from a link or import a file to get started.", 16, ink, false);
+        hint.setGravity(Gravity.CENTER);
+        addFull(library, hint, 8);
     }
 
-    private void renderGalleryCard(LibraryRow row, int topMarginDp) {
+    private void showPackDetail(LibraryRow row) {
+        ScrollView scroll = new ScrollView(this);
+        AlertDialog detail = new MaterialAlertDialogBuilder(this).setView(scroll)
+                .setPositiveButton("Close", null).create();
         PackStore.Source source = row.source();
-        boolean stackActions = shouldStackLibraryControls();
         int cardBg = color(com.google.android.material.R.attr.colorSurfaceContainerLowest, Color.WHITE);
         int outline = color(com.google.android.material.R.attr.colorOutlineVariant, Color.rgb(197, 211, 203));
         int mosaicBg = color(com.google.android.material.R.attr.colorSurfaceContainerLow, Color.rgb(236, 242, 238));
@@ -536,10 +657,6 @@ public final class MainActivity extends AppCompatActivity {
         LinearLayout headerRow = row();
         LinearLayout titleCol = column();
         TextView heading = styledText(source.title(), 18, onSurface, true);
-        if (!stackActions) {
-            heading.setMaxLines(2);
-            heading.setEllipsize(TextUtils.TruncateAt.END);
-        }
         titleCol.addView(heading);
 
         int totalStickers = source.stickerCount();
@@ -594,6 +711,7 @@ public final class MainActivity extends AppCompatActivity {
             }
             mosaic.setWeightSum(4f);
             addFull(body, mosaic, 10);
+            addFull(body, tonalButton("View all stickers", () -> showStickerGallery(source)), 8);
         }
 
         if (!source.error().isEmpty()) {
@@ -614,54 +732,38 @@ public final class MainActivity extends AppCompatActivity {
         String sourceLabel = "From " + source.providerLabel();
         if (!row.checkedAgo().isEmpty()) sourceLabel += " · " + row.checkedAgo();
 
-        LinearLayout footer = stackActions ? column() : row();
+        LinearLayout footer = column();
         TextView srcView = styledText(sourceLabel, 12, onSurfaceVariant, false);
-        if (stackActions) {
-            addFull(footer, srcView, 0);
-        } else {
-            srcView.setMaxLines(1);
-            srcView.setEllipsize(TextUtils.TruncateAt.END);
-            addWeighted(footer, srcView, 0);
-        }
+        addFull(footer, srcView, 0);
 
         if (!source.packs().isEmpty()) {
             if (!source.isFile()) {
-                MaterialButton syncBtn = tonalButton("Sync", () -> syncOne(source));
+                MaterialButton syncBtn = tonalButton("Sync", () -> { detail.dismiss(); syncOne(source); });
                 syncBtn.setContentDescription("Sync " + source.title());
                 syncBtn.setMinHeight(dp(48));
                 syncBtn.setEnabled(!busy);
-                if (stackActions) {
-                    addFull(footer, syncBtn, 8);
-                } else {
-                    LinearLayout.LayoutParams syncParams = new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    syncParams.setMarginStart(dp(8));
-                    footer.addView(syncBtn, syncParams);
-                }
+                addFull(footer, syncBtn, 8);
             }
             MaterialButton sendBtn = filledButton("Send to…", () -> showSendDestinations(source));
             sendBtn.setContentDescription("Send " + source.title() + " to a provider");
             sendBtn.setMinHeight(dp(48));
             sendBtn.setEnabled(!busy);
-            if (stackActions) {
-                addFull(footer, sendBtn, 8);
-            } else {
-                LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                btnParams.setMarginStart(dp(8));
-                footer.addView(sendBtn, btnParams);
-            }
+            addFull(footer, sendBtn, 8);
         }
         addFull(body, footer, 12);
         if (!source.packs().isEmpty() && row.whatsAppInProgress()) {
-            MaterialButton resume = tonalButton("Resume WhatsApp import", () -> resumeWhatsAppImport(source.name()));
+            MaterialButton resume = tonalButton("Resume WhatsApp import", () -> { detail.dismiss(); resumeWhatsAppImport(source.name()); });
             resume.setMinHeight(dp(48));
             resume.setEnabled(!busy);
             addFull(body, resume, 8);
         }
 
         card.addView(body);
-        addFull(library, card, topMarginDp);
+        scroll.addView(card);
+        packDetail = detail;
+        showDialog(detail, () -> {
+            if (packDetail == detail) packDetail = null;
+        });
     }
 
     private void loadStickerPreview(ImageView preview, File file) {
@@ -680,10 +782,15 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void loadStickerPreview(ImageView preview, File file, BooleanSupplier current) {
+        loadStickerPreview(preview, file, current, () -> {});
+    }
+
+    private void loadStickerPreview(ImageView preview, File file, BooleanSupplier current, Runnable ready) {
         String key = file.getPath();
         Bitmap cached = PREVIEWS.get(key);
         if (cached != null) {
             preview.setImageBitmap(cached);
+            ready.run();
             return;
         }
         var request = new PreviewRequest();
@@ -700,6 +807,7 @@ public final class MainActivity extends AppCompatActivity {
             runOnUiThread(() -> {
                 if (!isDestroyed() && !request.replaced && current.getAsBoolean()) {
                     preview.setImageBitmap(loaded);
+                    ready.run();
                 }
             });
         });
@@ -1762,6 +1870,7 @@ public final class MainActivity extends AppCompatActivity {
             showTelegramSettings(() -> syncOne(source));
             return;
         }
+        syncingNames.add(source.name());
         runWork("Checking " + source.title() + "…", () -> {
             var result = SyncEngine.sync(this, source, session, () -> false);
             if (result == null) throw new IOException("This pack is no longer in your library.");
@@ -1781,6 +1890,7 @@ public final class MainActivity extends AppCompatActivity {
             showStatus("No tracked Telegram packs yet.", false);
             return;
         }
+        for (var source : sources) syncingNames.add(source.name());
         runWork("Checking all tracked packs…", () -> {
             IOException firstError = null;
             int checked = 0;
@@ -2499,13 +2609,17 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void finishWork(String message, boolean error, String retryPackId) {
+        var completed = new LinkedHashSet<>(syncingNames);
+        syncingNames.clear();
         setBusy(false, null);
+        if (!error) revealNames.addAll(completed);
         showStatus(message, error, retryPackId);
         drainPendingImports();
     }
 
     private void setBusy(boolean active, String message) {
         busy = active;
+        progressLabel.setText(syncingNames.isEmpty() ? "Working…" : "Syncing packs…");
         progress.setVisibility(active ? View.VISIBLE : View.GONE);
         showStatus(message, false);
         drawLibrary();
