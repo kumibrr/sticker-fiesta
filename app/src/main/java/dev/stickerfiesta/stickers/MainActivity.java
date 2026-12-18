@@ -250,6 +250,7 @@ public final class MainActivity extends AppCompatActivity {
     private AlertDialog openWhatsAppDialog;
     private FrameLayout openWhatsAppRoot;
     private LinearLayout openWhatsAppPage;
+    private int lastWhatsAppProgress;
     private final int colorSeed = new java.util.Random().nextInt(10_000);
     private final Map<Integer, Integer> tileColorCache = new java.util.HashMap<>();
     private boolean checkingWhatsAppParts;
@@ -1607,6 +1608,7 @@ public final class MainActivity extends AppCompatActivity {
         var window = dialog.getWindow();
         if (window != null) {
             window.setLayout(-1, -1);
+            window.setWindowAnimations(R.style.StickerFiestaScreenAnimations);
             configureEdgeToEdge(window);
         }
         return dialog;
@@ -1688,8 +1690,9 @@ public final class MainActivity extends AppCompatActivity {
         } else {
             addFull(page, actionRow("Connect with Telegram", R.drawable.ic_plane, accent, true, () -> {
                 try {
-                    String url = SyncEngine.bundledServerUrl();
-                    if (url.isEmpty()) url = ServerClient.normalizeServerUrl(field.getText().toString().trim());
+                    String entered = field.getText() == null ? "" : field.getText().toString().trim();
+                    String url = entered.isEmpty() ? SyncEngine.bundledServerUrl() : ServerClient.normalizeServerUrl(entered);
+                    if (url.isEmpty()) throw new IllegalArgumentException("Enter a Sticker Fiesta server address.");
                     dialog.dismiss();
                     startTelegramSignIn(url, null);
                 } catch (IllegalArgumentException error) {
@@ -1697,29 +1700,30 @@ public final class MainActivity extends AppCompatActivity {
                 }
             }), 16);
         }
-        if (SyncEngine.bundledServerUrl().isEmpty()) {
-            settingsSection(page, "Sticker Fiesta server");
-            input.setHint("Server address");
-            field.setSingleLine(true);
-            field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-            field.setText(SyncEngine.lastServerUrl(this));
-            input.addView(field);
-            addFull(page, input, 12);
-            addFull(page, actionRow("Save server address", R.drawable.ic_check, accent, false, () -> {
-                try {
-                    SyncEngine.saveServerUrl(this, field.getText().toString().trim());
-                    SyncJob.schedule(this);
-                    renderLibrary();
-                    dialog.dismiss();
-                    showSettings();
-                    Toast.makeText(this, "Server settings saved", Toast.LENGTH_SHORT).show();
-                } catch (IOException | IllegalArgumentException error) {
-                    input.setError(error.getMessage());
-                }
-            }), 12);
-            addFull(page, styledText("Public WhatsApp links and local pack files work without a server."
-                    + (session == null ? "" : " Changing servers signs you out."), 14, muted, false), 12);
-        }
+        settingsSection(page, "Sticker Fiesta server");
+        input.setHint("Server address");
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        field.setText(SyncEngine.lastServerUrl(this));
+        input.addView(field);
+        addFull(page, input, 12);
+        addFull(page, actionRow("Save server address", R.drawable.ic_check, accent, false, () -> {
+            try {
+                SyncEngine.saveServerUrl(this, field.getText().toString().trim());
+                SyncJob.schedule(this);
+                renderLibrary();
+                dialog.dismiss();
+                showSettings();
+                Toast.makeText(this, "Server settings saved", Toast.LENGTH_SHORT).show();
+            } catch (IOException | IllegalArgumentException error) {
+                input.setError(error.getMessage());
+            }
+        }), 12);
+        String defaultHint = SyncEngine.bundledServerUrl().isEmpty()
+                ? "Public WhatsApp links and local pack files work without a server."
+                : "Leave blank to use the default Sticker Fiesta server.";
+        addFull(page, styledText(defaultHint
+                + (session == null ? "" : " Changing servers signs you out."), 14, muted, false), 12);
         settingsSection(page, "Privacy");
         addFull(page, actionRow("Privacy policy", R.drawable.ic_shield, ink, true, this::showPrivacyPolicy), 4);
         showDialog(dialog);
@@ -1946,15 +1950,29 @@ public final class MainActivity extends AppCompatActivity {
                 panel.setBackground(roundedRect(color(com.google.android.material.R.attr.colorSurfaceContainerLowest, Color.WHITE), 26, 0));
                 addFull(page, panel, 18);
                 addFull(panel, styledText(progress, 16, ink, true), 0);
+                int totalStickers = parts.stream().mapToInt(WhatsAppInstallStatus.Part::stickerCount).sum();
+                int addedStickers = parts.stream().filter(part -> part.status() == WhatsAppInstallStatus.ADDED)
+                        .mapToInt(WhatsAppInstallStatus.Part::stickerCount).sum();
+                int scaledMax = Math.max(1, totalStickers * 100);
+                int scaledFrom = reusing ? Math.min(scaledMax, lastWhatsAppProgress * 100) : 0;
+                int scaledTo = addedStickers * 100;
+                lastWhatsAppProgress = addedStickers;
                 var bar = new com.google.android.material.progressindicator.LinearProgressIndicator(this);
-                bar.setMax(parts.stream().mapToInt(WhatsAppInstallStatus.Part::stickerCount).sum());
-                bar.setProgress(parts.stream().filter(part -> part.status() == WhatsAppInstallStatus.ADDED)
-                        .mapToInt(WhatsAppInstallStatus.Part::stickerCount).sum());
+                bar.setMax(scaledMax);
+                bar.setProgress(scaledFrom);
                 bar.setTrackThickness(dp(8));
                 bar.setTrackCornerRadius(dp(4));
                 bar.setIndicatorColor(getColor(R.color.whatsapp_action));
                 bar.setTrackColor(getColor(R.color.pack_mint));
                 addFull(panel, bar, 12);
+                if (scaledTo != scaledFrom) {
+                    var progressAnim = android.animation.ObjectAnimator.ofInt(bar, "progress", scaledFrom, scaledTo);
+                    progressAnim.setDuration(460);
+                    progressAnim.setInterpolator(new androidx.interpolator.view.animation.FastOutSlowInInterpolator());
+                    bar.post(progressAnim::start);
+                } else {
+                    bar.setProgress(scaledTo);
+                }
                 if (celebrateCompletion) {
                     dialogRoot.post(() -> celebrate(dialogRoot, bar));
                 }
@@ -2036,6 +2054,7 @@ public final class MainActivity extends AppCompatActivity {
                             openWhatsAppDialog = null;
                             openWhatsAppRoot = null;
                             openWhatsAppPage = null;
+                            lastWhatsAppProgress = 0;
                         }
                         if (refreshOpenPackWhatsAppStatus != null) refreshOpenPackWhatsAppStatus.run();
                     });

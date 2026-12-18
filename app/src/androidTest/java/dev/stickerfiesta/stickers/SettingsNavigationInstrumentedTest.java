@@ -29,35 +29,23 @@ public class SettingsNavigationInstrumentedTest {
         try (var scenario = ActivityScenario.launch(MainActivity.class)) {
             scenario.onActivity(activity -> {
                 var settings = openSettings(activity);
-                var options = settings.getListView();
-                assertEquals("Telegram account", options.getAdapter().getItem(0));
-                if (usesCustomServer) {
-                    assertEquals("Sticker Fiesta server", options.getAdapter().getItem(1));
-                    assertTrue(options.performItemClick(null, 1, options.getItemIdAtPosition(1)));
-                } else {
-                    assertEquals(2, options.getCount());
-                }
+                assertNotNull(find(settings, "Telegram account"));
+                assertNotNull(find(settings, "Privacy policy"));
+                assertNotNull(find(settings, "Save server address"));
             });
-            if (usesCustomServer) {
-                scenario.onActivity(activity -> assertEquals("Save",
-                        onlyDialog(activity).getButton(AlertDialog.BUTTON_POSITIVE).getText().toString()));
-            }
         }
     }
 
     @Test public void opensTheBundledPrivacyPolicyFromSettings() {
         try (var scenario = ActivityScenario.launch(MainActivity.class)) {
             scenario.onActivity(activity -> {
-                var options = openSettings(activity).getListView();
-                int last = options.getCount() - 1;
-                assertEquals("Privacy policy", options.getAdapter().getItem(last));
-                assertTrue(options.performItemClick(null, last, options.getItemIdAtPosition(last)));
+                assertTrue(find(openSettings(activity), "Privacy policy").performClick());
             });
             var title = new AtomicReference<String>();
             long deadline = SystemClock.elapsedRealtime() + 20_000;
             do {
                 scenario.onActivity(activity -> {
-                    var web = findWebView(onlyDialog(activity).getWindow().getDecorView());
+                    var web = findWebView(lastDialog(activity).getWindow().getDecorView());
                     assertNotNull(web);
                     assertFalse(web.getSettings().getJavaScriptEnabled());
                     assertTrue(web.getSettings().getBlockNetworkLoads());
@@ -89,17 +77,12 @@ public class SettingsNavigationInstrumentedTest {
         SyncEngine.saveSession(context, fixture);
         try (var scenario = ActivityScenario.launch(MainActivity.class)) {
             scenario.onActivity(activity -> {
-                var options = openSettings(activity).getListView();
-                assertTrue(options.performItemClick(null, 0, options.getItemIdAtPosition(0)));
-            });
-            scenario.onActivity(activity -> {
-                var account = onlyDialog(activity);
-                var delete = account.getButton(AlertDialog.BUTTON_NEUTRAL);
+                var delete = (android.widget.TextView) find(openSettings(activity), "Delete account");
                 assertEquals("Delete account", delete.getText().toString());
                 assertTrue(delete.performClick());
             });
             scenario.onActivity(activity -> {
-                var confirmation = onlyDialog(activity);
+                var confirmation = lastDialog(activity);
                 assertEquals("Delete account", confirmation.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
                 assertTrue(confirmation.getButton(AlertDialog.BUTTON_NEGATIVE).performClick());
             });
@@ -110,22 +93,27 @@ public class SettingsNavigationInstrumentedTest {
         }
     }
 
+    private static View find(AlertDialog dialog, String label) {
+        var views = new ArrayList<View>();
+        dialog.getWindow().getDecorView().findViewsWithText(views, label, View.FIND_VIEWS_WITH_TEXT);
+        return views.isEmpty() ? null : views.get(0);
+    }
+
     private static AlertDialog openSettings(MainActivity activity) {
         var buttons = new ArrayList<View>();
         activity.findViewById(android.R.id.content)
-                .findViewsWithText(buttons, "Settings", View.FIND_VIEWS_WITH_TEXT);
+                .findViewsWithText(buttons, "Settings", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
         assertEquals(1, buttons.size());
         assertTrue(buttons.get(0).performClick());
-        return onlyDialog(activity);
+        return lastDialog(activity);
     }
 
-    private static AlertDialog onlyDialog(MainActivity activity) {
+    private static AlertDialog lastDialog(MainActivity activity) {
         try {
             var field = MainActivity.class.getDeclaredField("dialogs");
             field.setAccessible(true);
             var dialogs = (Set<?>) field.get(activity);
-            assertEquals(1, dialogs.size());
-            return (AlertDialog) dialogs.iterator().next();
+            return (AlertDialog) new ArrayList<>(dialogs).get(dialogs.size() - 1);
         } catch (ReflectiveOperationException error) {
             throw new AssertionError(error);
         }
