@@ -1606,25 +1606,28 @@ public final class MainActivity extends AppCompatActivity {
         dialog.create();
         dialog.setContentView(page);
         if (Build.VERSION.SDK_INT >= 34) {
+            int surfaceColor = color(com.google.android.material.R.attr.colorSurface, Color.WHITE);
+            page.setClipToOutline(true);
             dialog.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
                     new android.window.OnBackAnimationCallback() {
                         @Override public void onBackProgressed(android.window.BackEvent backEvent) {
                             float p = backEvent.getProgress();
-                            float scale = 1f - 0.08f * p;
+                            float scale = 1f - 0.10f * p;
                             float dir = backEvent.getSwipeEdge() == android.window.BackEvent.EDGE_LEFT ? 1f : -1f;
+                            page.setBackground(roundedRect(surfaceColor, Math.round(28 * p), Color.TRANSPARENT));
                             page.setPivotX(page.getWidth() / 2f);
                             page.setPivotY(page.getHeight() / 2f);
                             page.setScaleX(scale);
                             page.setScaleY(scale);
-                            page.setTranslationX(dir * dp(24) * p);
-                            page.setAlpha(1f - 0.18f * p);
+                            page.setTranslationX(dir * dp(28) * p);
                         }
 
                         @Override public void onBackCancelled() {
-                            page.animate().scaleX(1f).scaleY(1f).translationX(0f).alpha(1f)
+                            page.animate().scaleX(1f).scaleY(1f).translationX(0f)
                                     .setDuration(180)
                                     .setInterpolator(new androidx.interpolator.view.animation.FastOutSlowInInterpolator())
+                                    .withEndAction(() -> page.setBackgroundColor(surfaceColor))
                                     .start();
                         }
 
@@ -1636,7 +1639,8 @@ public final class MainActivity extends AppCompatActivity {
         var window = dialog.getWindow();
         if (window != null) {
             window.setLayout(-1, -1);
-            window.setWindowAnimations(R.style.StickerFiestaScreenAnimations);
+            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             configureEdgeToEdge(window);
         }
         return dialog;
