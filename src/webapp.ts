@@ -2400,7 +2400,7 @@ async function handleRequest(store: FiestaStore, pendingUploads: PendingArchiveU
     const packName = openPackMatch[1];
     const deepLink = `stickerfiesta://pack/${encodeURIComponent(packName)}`;
     const appStoreUrl = storeLink(process.env.APP_STORE_URL, "https://apps.apple.com/search?term=Sticker+Fiesta");
-    const playStoreUrl = storeLink(process.env.PLAY_STORE_URL, "https://play.google.com/store/apps/details?id=dev.stickerfiesta.stickers");
+    const playStoreUrl = storeLink(process.env.PLAY_STORE_URL, "https://play.google.com/store/apps/details?id=com.kumibrr.stickerfiesta");
     const html = `<!doctype html>
 <html lang="en">
 <head>

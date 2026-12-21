@@ -1,10 +1,10 @@
 # Keep Android entrypoints & ContentProviders
--keep public class dev.stickerfiesta.stickers.StickerFiestaApplication { *; }
--keep public class dev.stickerfiesta.stickers.MainActivity { *; }
--keep public class dev.stickerfiesta.stickers.WhatsAppStickerProvider { *; }
--keep public class dev.stickerfiesta.stickers.SyncJob { *; }
--keep public class dev.stickerfiesta.stickers.StickerKeyboardService { *; }
--keep class dev.stickerfiesta.stickers.WhatsAppCatalogImport { *; }
+-keep public class com.kumibrr.stickerfiesta.StickerFiestaApplication { *; }
+-keep public class com.kumibrr.stickerfiesta.MainActivity { *; }
+-keep public class com.kumibrr.stickerfiesta.WhatsAppStickerProvider { *; }
+-keep public class com.kumibrr.stickerfiesta.SyncJob { *; }
+-keep public class com.kumibrr.stickerfiesta.StickerKeyboardService { *; }
+-keep class com.kumibrr.stickerfiesta.WhatsAppCatalogImport { *; }
 
 # Keep FFmpegKit native JNI hooks
 -keep class com.arthenica.ffmpegkit.** { *; }

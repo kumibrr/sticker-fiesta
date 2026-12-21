@@ -25,7 +25,7 @@ This file is the authoritative technical reference for coding agents working in 
 - `ios/check-release-settings.py` & `ios/test_release_settings.py` — Release build/archive preflight script and its unit tests.
 
 ### Android (`app/`)
-- `app/src/main/java/dev/stickerfiesta/stickers/` — Native Android app (Java, minSdk 26 / Android 8.0, 64-bit, compileSdk 36):
+- `app/src/main/java/com/kumibrr/stickerfiesta/` — Native Android app (Java, minSdk 26 / Android 8.0, 64-bit, compileSdk 36):
   - `MainActivity.java`, `PackStore.java`, `PackFile.java`, `PackRules.java`, `SyncEngine.java`, `SyncJob.java`, `ServerClient.java`, `TelegramClient.java`, `WhatsAppStickerProvider.java`, `WhatsAppPackClient.java`, `WhatsAppCatalogImport.java`, `WhatsAppInstallStatus.java`, `WhatsAppResumeStore.java`, `StickerMedia.java`, `AnimatedWebp.java`, `ImportBatch.java`, `SharedPackLink.java`.
 - `app/CheckReleaseBundle.java` — Verifies signed AAB payload files against the Play upload certificate SHA-256.
 
@@ -69,8 +69,8 @@ python3 -m unittest ios/test_release_settings.py
 
 3. **WhatsApp Store Links Pre-Submission Checklist (`docs/app-store-release.md`)**
    - Before App Store / Google Play submission (once live store IDs are assigned), populate the WhatsApp "View Sticker Pack" store links:
-     - iOS: `ios/Core/Sources/StickerFiestaCore/StickerLibrary.swift` — add `ios_app_store_link` (`https://apps.apple.com/app/id<APP_STORE_ID>`) and `android_play_store_link` (`https://play.google.com/store/apps/details?id=dev.stickerfiesta.stickers`) to the WhatsApp pasteboard `Payload`.
-     - Android: `app/src/main/java/dev/stickerfiesta/stickers/WhatsAppStickerProvider.java` — populate `android_play_store_link` and `ios_app_download_link` in `addPack()`.
+     - iOS: `ios/Core/Sources/StickerFiestaCore/StickerLibrary.swift` — add `ios_app_store_link` (`https://apps.apple.com/app/id<APP_STORE_ID>`) and `android_play_store_link` (`https://play.google.com/store/apps/details?id=com.kumibrr.stickerfiesta`) to the WhatsApp pasteboard `Payload`.
+     - Android: `app/src/main/java/com/kumibrr/stickerfiesta/WhatsAppStickerProvider.java` — populate `android_play_store_link` and `ios_app_download_link` in `addPack()`.
    - WhatsApp strictly validates official store domains (`apps.apple.com` / `itunes.apple.com` and `play.google.com`) and rejects custom `https://` redirect URLs.
 
 4. **Fly.io Deploy & `.dockerignore` Allowlist**

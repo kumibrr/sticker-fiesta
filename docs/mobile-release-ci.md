@@ -28,7 +28,7 @@ Add these under **Settings → Secrets and variables → Actions → Secrets**. 
 | `APPLE_API_ISSUER_ID` | Issuer ID for the App Store Connect API key |
 | `APPLE_API_PRIVATE_KEY` | Entire contents of the team's App Store Connect `.p8` key, including the header and footer |
 
-Use the upload certificate from the Play Console app for `dev.stickerfiesta.stickers`. Create the app and grant the service account access in Play Console before the first CI run. Google Play may require the first bundle upload through the console. For Apple, set up the app record and all three App IDs. Use one Apple Distribution certificate for the three profiles and enable the same App Group on the main app and Messages profiles. [Play Developer API setup](https://developers.google.com/android-publisher/getting_started) · [Apple signing setup](app-store-release.md) · [App Store Connect upload](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
+Use the upload certificate from the Play Console app for `com.kumibrr.stickerfiesta`. Create the app and grant the service account access in Play Console before the first CI run. Google Play may require the first bundle upload through the console. For Apple, set up the app record and all three App IDs. Use one Apple Distribution certificate for the three profiles and enable the same App Group on the main app and Messages profiles. [Play Developer API setup](https://developers.google.com/android-publisher/getting_started) · [Apple signing setup](app-store-release.md) · [App Store Connect upload](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
 
 ## GitHub Actions variables
 
