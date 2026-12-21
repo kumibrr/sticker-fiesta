@@ -935,6 +935,7 @@ private struct Payload: Encodable {
     let name: String
     let publisher: String
     let iosAppStoreLink = "https://apps.apple.com/app/id6846768973"
+    let androidPlayStoreLink = "https://play.google.com/store/apps/details?id=com.kumibrr.stickerfiesta"
     let tray: Data
     let animated: Bool?
     let stickers: [Sticker]
@@ -942,6 +943,7 @@ private struct Payload: Encodable {
     enum CodingKeys: String, CodingKey {
         case identifier, name, publisher, stickers
         case iosAppStoreLink = "ios_app_store_link"
+        case androidPlayStoreLink = "android_play_store_link"
         case tray = "tray_image"
         case animated = "animated_sticker_pack"
     }

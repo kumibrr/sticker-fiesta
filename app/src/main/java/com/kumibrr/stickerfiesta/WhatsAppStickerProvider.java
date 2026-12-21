@@ -145,9 +145,15 @@ public final class WhatsAppStickerProvider extends ContentProvider {
         return matcher.matches() ? matcher.group(1) : null;
     }
 
+    private static final String ANDROID_PLAY_STORE_LINK =
+            "https://play.google.com/store/apps/details?id=com.kumibrr.stickerfiesta";
+    private static final String IOS_APP_DOWNLOAD_LINK =
+            "https://apps.apple.com/app/id6846768973";
+
     private static void addPack(MatrixCursor cursor, PackStore.Pack pack) {
         cursor.addRow(new Object[]{
-                pack.id(), pack.title(), pack.publisher(), pack.tray(), "", "", "", "", "", "",
+                pack.id(), pack.title(), pack.publisher(), pack.tray(),
+                ANDROID_PLAY_STORE_LINK, IOS_APP_DOWNLOAD_LINK, "", "", "", "",
                 pack.version(), 0, pack.animated() ? 1 : 0
         });
     }
