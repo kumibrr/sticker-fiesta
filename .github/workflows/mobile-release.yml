@@ -77,13 +77,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Install Android SDK packages
         run: |
-          SDKMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
-          if [[ -x "$SDKMANAGER" ]]; then
-            yes | "$SDKMANAGER" --licenses >/dev/null || true
-            "$SDKMANAGER" "platforms;android-36" "build-tools;35.0.0"
-          else
-            echo "sdkmanager not found on PATH; Gradle will download required SDK packages."
-          fi
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          NDK_VERSION=$(sed -n 's/^stickerFiestaNdkVersion=//p' gradle.properties)
+          : "${NDK_VERSION:?Missing pinned NDK version}"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;35.0.0" "ndk;$NDK_VERSION"
 
       - name: Build and verify signed Android bundle
         env:
@@ -105,6 +104,13 @@ jobs:
           ./gradlew --no-daemon "-PstickerFiestaReleaseVersion=$RELEASE_VERSION" testReleaseUnitTest bundleRelease
           bundle=app/build/outputs/bundle/release/app-release.aab
           java app/CheckReleaseBundle.java "$bundle" "$ANDROID_UPLOAD_CERT_SHA256"
+          metadata=BUNDLE-METADATA/com.android.tools.build
+          unzip -p "$bundle" "$metadata.obfuscation/proguard.map" > "$RUNNER_TEMP/mapping.txt"
+          test -s "$RUNNER_TEMP/mapping.txt"
+          for abi in arm64-v8a x86_64; do
+            unzip -p "$bundle" "$metadata.debugsymbols/$abi/libc++_shared.so.sym" > "$RUNNER_TEMP/$abi.sym"
+            readelf -SW "$RUNNER_TEMP/$abi.sym" | grep -F '.symtab'
+          done
           mkdir -p dist/mobile-release
           cp "$bundle" "dist/mobile-release/Sticker-Fiesta-$RELEASE_TAG.aab"
 

@@ -44,3 +44,9 @@ Add these in the **Variables** tab on the same settings page.
 | `GOOGLE_PLAY_RELEASE_STATUS` | Optional. Defaults to `draft`. Set `completed` to deliver to internal testers automatically. |
 
 The backend DSN stays in Fly.io, and the GlitchTip issue-read token stays on Devbox. Each store job uses the matching mobile DSN at build time.
+
+### Google Play crash reports
+
+Release bundles include the R8 mapping and available native symbol tables. CI installs the NDK pinned in `gradle.properties` and checks the signed bundle for the mapping and C++ runtime symbols on arm64-v8a and x86_64. The current FFmpegKit and Sentry binaries arrive stripped. Resolving their internal frames requires matching symbols from the library publishers.
+
+For local release builds, install the pinned NDK before building. If Gradle previously ran without it, add `:app:stripReleaseDebugSymbols --rerun :app:extractReleaseNativeSymbolTables --rerun` before `bundleRelease` to refresh cached outputs.

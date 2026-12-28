@@ -53,6 +53,7 @@ tasks.configureEach {
 android {
     namespace 'com.kumibrr.stickerfiesta'
     compileSdk 36
+    ndkVersion providers.gradleProperty('stickerFiestaNdkVersion').get()
 
     sourceSets.main.assets.srcDir rootProject.file('assets/privacy')
 
@@ -64,7 +65,7 @@ android {
         applicationId 'com.kumibrr.stickerfiesta'
         minSdk 26
         targetSdk 36
-        versionCode 3
+        versionCode 4
         versionName (releaseVersion ?: '1.0.12')
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         buildConfigField 'String', 'GLITCHTIP_DSN', groovy.json.JsonOutput.toJson(glitchTipDsn)
@@ -101,10 +102,16 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            ndk {
+                debugSymbolLevel = 'SYMBOL_TABLE'
+            }
             if (signRelease) signingConfig signingConfigs.release
         }
         fast {
             initWith release
+            ndk {
+                debugSymbolLevel = 'NONE'
+            }
             signingConfig signingConfigs.debug
             matchingFallbacks = ['release', 'debug']
         }
